@@ -7,6 +7,11 @@ import to.bitkit.models.msatCeilOf
 import to.bitkit.models.msatFloorOf
 
 fun LnurlPayData.commentAllowed(): Boolean = commentAllowed?.let { it > 0u } == true
+
+/** [comment], cut at a whole character to the length the LNURL-pay endpoint takes. */
+fun LnurlPayData.limitComment(comment: String): String =
+    comment.takeWhole((commentAllowed ?: 0u).coerceAtMost(Int.MAX_VALUE.toUInt()).toInt())
+
 fun LnurlPayData.maxSendableSat(): ULong = msatFloorOf(maxSendable)
 fun LnurlPayData.minSendableSat(): ULong = msatCeilOf(minSendable)
 
@@ -36,6 +41,9 @@ fun LnurlPayData.supportPaymentRequest(): String = "LNURL: $uri"
 
 fun LnurlWithdrawData.minWithdrawableSat(): ULong = msatCeilOf(minWithdrawable ?: 0u)
 fun LnurlWithdrawData.maxWithdrawableSat(): ULong = msatFloorOf(maxWithdrawable)
+
+/** True when only one amount in whole sats can be received: a fixed one, or a range that rounds to it. */
+fun LnurlWithdrawData.hasOneAmount(): Boolean = minWithdrawableSat() >= maxWithdrawableSat()
 
 /**
  * True when the LNURL-withdraw endpoint specifies a single exact amount,

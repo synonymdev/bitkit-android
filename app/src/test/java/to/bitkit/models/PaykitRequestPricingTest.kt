@@ -1,26 +1,20 @@
-@file:OptIn(ExperimentalTime::class)
-
 package to.bitkit.models
 
 import com.synonym.paykit.ConversionRate
-import com.synonym.paykit.PaymentConversion
-import com.synonym.paykit.PaymentConversionQuoteRecord
-import com.synonym.paykit.PaymentDeadline
 import org.junit.Test
-import to.bitkit.repositories.MethodId
-import to.bitkit.repositories.PaykitBillingPeriod
+import java.math.RoundingMode
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
-import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 class PaykitRequestPricingTest {
     private val now = Instant.fromEpochSeconds(1_800_000_000)
 
-    @Test fun `subscription methods respect selection and availability`() {
+    @Test
+    fun `subscription methods respect selection and availability`() {
         val savings = MethodId.P2wpkh.rawValue
         val spending = MethodId.Bolt11.rawValue
         val usdt = MethodId.UsdtArbitrum.rawValue
@@ -44,74 +38,8 @@ class PaykitRequestPricingTest {
         )
     }
 
-    @Test fun `fixed rates determine exact amounts without market rates`() {
-        val pricing = PaykitRequestPricing(
-            PaymentConversion.Fixed(
-                listOf(
-                    ConversionRate("btc", "0.000012345"),
-                    ConversionRate("usdt", "1"),
-                )
-            )
-        )
-        val requested = PaykitAmount.parse(PaykitAsset.USD, "0.05")
-        assertEquals(62uL, pricing.payment(requested, "btc-bitcoin-p2wpkh", null, now).amount.atomic)
-        assertEquals(50_000uL, pricing.payment(requested, "usdt-arbitrum-address", null, now).amount.atomic)
-        assertEquals(requested, pricing.payment(requested, "usd-bank-account", null, now).amount)
-        assertFails { pricing.payment(requested, "usdt-arbitrum-address", null, now, "unknown") }
-    }
-
-    @Test fun `fixed pricing selects the rail before the asset including same asset payments`() {
-        val requested = PaykitAmount.parse(PaykitAsset.BTC, "1")
-        val rates = listOf(ConversionRate("btc", "2"), ConversionRate("btc-lightning", "0.5"))
-        for (values in listOf(rates, rates.reversed())) {
-            val pricing = PaykitRequestPricing(PaymentConversion.Fixed(values))
-            assertEquals("0.5", pricing.payment(requested, "btc-lightning-bolt11", null, now).amount.value)
-            assertEquals("0.5", pricing.payment(requested, "btc-lightning-lnurl", null, now).amount.value)
-            assertEquals("2", pricing.payment(requested, "btc-bitcoin-p2wpkh", null, now).amount.value)
-        }
-        val pricing = PaykitRequestPricing(PaymentConversion.Fixed(listOf(rates[1])))
-        assertEquals(requested, pricing.payment(requested, "btc-bitcoin-p2wpkh", null, now).amount)
-    }
-
-    @Test fun `payment market value is independent of the requested value`() {
-        val pricing = PaykitRequestPricing(PaymentConversion.Fixed(listOf(ConversionRate("btc", "0.001"))))
-        val requested = PaykitAmount.parse(PaykitAsset.USD, "1000")
-        val payment = pricing.payment(requested, "btc-bitcoin-p2wpkh", null, now)
-        assertEquals("1", payment.amount.value)
-        val valuation = payment.amount.convertedTo(
-            PaykitAsset.USD,
-            PaykitExchangeRate("2000", now.toEpochMilliseconds()),
-            now.toEpochMilliseconds()
-        )
-        assertEquals("2000", valuation.value)
-        assertEquals("1000", requested.value)
-    }
-
-    @Test fun `same asset recurring payments use parity and optional quote validity`() {
-        val requested = PaykitAmount.parse(PaykitAsset.BTC, "1")
-        val period = PaykitBillingPeriod(now, now + 86400.seconds)
-        val quote = PaymentConversionQuoteRecord(
-            "quote",
-            period.sdkValue,
-            listOf(ConversionRate("usdt", "100000")),
-            now.toString(),
-            (now + 60.seconds).toString(),
-            null
-        )
-        val pricing = PaykitRequestPricing(PaymentConversion.PerPeriod, quotes = listOf(quote))
-        val unquoted = pricing.payment(requested, "btc-lightning-bolt11", period, now)
-        assertEquals(requested, unquoted.amount)
-        assertEquals(null, unquoted.quoteId)
-        val quoted = pricing.payment(requested, "btc-lightning-bolt11", period, now, "quote")
-        assertEquals(requested, quoted.amount)
-        assertEquals("quote", quoted.quoteId)
-        assertFalse(quoted.isValid(now - 1.seconds))
-        assertTrue(quoted.isValid(now + 60.seconds))
-        assertFalse(quoted.isValid(now + 61.seconds))
-        assertFails { pricing.payment(requested, "btc-lightning-bolt11", period, now, "unknown") }
-    }
-
-    @Test fun `subscriptions keep one payment currency across billing periods`() {
+    @Test
+    fun `subscriptions keep one payment currency across billing periods`() {
         val bitcoin = MethodId.P2wpkh.rawValue
         val lightning = MethodId.Bolt11.rawValue
         val usdt = MethodId.UsdtArbitrum.rawValue
@@ -123,31 +51,15 @@ class PaykitRequestPricingTest {
             val selected = PaykitRequestPricing.subscriptionEndpoints(asset, available)
             assertEquals(endpoints, selected)
             assertTrue(PaykitRequestPricing.subscriptionEndpoints(asset, available - endpoints.toSet()).isEmpty())
+            // Without a market rate, so no later period is priced at the rate of the day it was proposed.
             val rates = PaykitRequestPricing.rates(asset, selected, null, now)
-            val pricing = PaykitRequestPricing(rates.takeIf { it.isNotEmpty() }?.let(PaymentConversion::Fixed))
-            val requested = PaykitAmount.parse(asset, "5")
-            val period = PaykitBillingPeriod(now + (31 * 86400).seconds, now + (62 * 86400).seconds)
-            val payment = pricing.payment(requested, endpoints.first(), period, period.startsAt)
-            assertEquals("5", payment.amount.value)
-            assertEquals(null, payment.quoteId)
-            assertEquals(null, payment.expiresAt)
-            assertTrue(payment.isValid(period.endsAt))
+            assertTrue(rates.all { it.value == "1" })
         }
         assertTrue(PaykitRequestPricing.subscriptionEndpoints(PaykitAsset.USDT, available).isEmpty())
     }
 
-    @Test fun `missing terms or rate never implicitly enable conversion`() {
-        val requested = PaykitAmount.parse(PaykitAsset.USD, "5")
-        for (pricing in listOf(
-            PaykitRequestPricing(),
-            PaykitRequestPricing(PaymentConversion.Fixed(listOf(ConversionRate("btc", "0.00001"))))
-        )) {
-            assertFails { pricing.payment(requested, "usdt-arbitrum-address", null, now) }
-            assertEquals(requested, pricing.payment(requested, "usd-bank-account", null, now).amount)
-        }
-    }
-
-    @Test fun `quoted arithmetic rejects overflow and rounds only once`() {
+    @Test
+    fun `quoted arithmetic rejects overflow and rounds only once`() {
         val requested = PaykitAmount.parse(PaykitAsset.BTC, "0.00000001")
         assertEquals(1235uL, requested.quotedTo(PaykitAsset.USDT, "123456.789012345678").atomic)
         assertFails { PaykitAmount(PaykitAsset.USDT, ULong.MAX_VALUE).quotedTo(PaykitAsset.USDT, "2") }
@@ -156,7 +68,8 @@ class PaykitRequestPricingTest {
         }
     }
 
-    @Test fun `rates are required only when issuing bitcoin conversions`() {
+    @Test
+    fun `rates are required only when issuing bitcoin conversions`() {
         val usdt = MethodId.UsdtArbitrum.rawValue
         assertEquals(
             listOf(ConversionRate("usdt", "1")),
@@ -167,33 +80,54 @@ class PaykitRequestPricingTest {
         assertFails { PaykitRequestPricing.rates(PaykitAsset.BTC, listOf(usdt), stale, now) }
     }
 
-    @Test fun `recurring payments keep their chosen quote and inclusive deadline`() {
-        val period = PaykitBillingPeriod(now, now + 86400.seconds)
-        val first = PaymentConversionQuoteRecord(
-            "first",
-            period.sdkValue,
-            listOf(ConversionRate("usdt", "100000")),
-            now.toString(),
-            (now + 60.seconds).toString(),
-            null
-        )
-        val later = first.copy(eventId = "later", rates = listOf(ConversionRate("usdt", "110000")))
-        val pricing = PaykitRequestPricing(
-            PaymentConversion.PerPeriod,
-            PaymentDeadline.PeriodStart(30u),
-            listOf(first, later)
-        )
-        val requested = PaykitAmount.parse(PaykitAsset.BTC, "0.00001")
-        val selected = pricing.payment(requested, "usdt-arbitrum-address", period, now)
-        assertEquals("1.1", selected.amount.value)
-        assertEquals("later", selected.quoteId)
-        val pinned = pricing.payment(requested, "usdt-arbitrum-address", period, now, "first")
-        assertEquals("1", pinned.amount.value)
-        assertTrue(pinned.isValid(now + 30.seconds))
-        assertFalse(pinned.isValid(now + 31.seconds))
-        assertFalse(pinned.isValid(now - 1.seconds))
-        assertEquals(pinned, pricing.payment(requested, "usdt-arbitrum-address", period, now + 600.seconds, "first"))
-        assertFails { pricing.payment(requested, "usdt-arbitrum-address", period, now, "missing") }
-        assertFails { pricing.payment(requested, "usdt-arbitrum-address", null, now) }
+    @Test
+    fun `fixed pricing rejects requested amounts beyond currency precision`() {
+        for (amount in listOf("9.001", "9." + "0".repeat(35) + "1")) {
+            assertFails(amount) { PaykitAmount.parse(PaykitAsset.USD, amount) }
+        }
+    }
+
+    @Test
+    fun `a dollar request's bitcoin rate gives whole sats on chain and over lightning`() {
+        val endpoints = listOf(MethodId.Bolt11, MethodId.P2wpkh, MethodId.UsdtArbitrum).map { it.rawValue }
+        listOf("6", "0.01", "33.33", "25.5", "999999.99").forEach { dollars ->
+            listOf("99999.99", "63127.43", "6", "1234567.891").forEach { price ->
+                val requested = PaykitAmount.parse(PaykitAsset.USD, dollars)
+                val market = PaykitExchangeRate(price, now.toEpochMilliseconds())
+
+                val sut = PaykitRequestPrice.at(requested, endpoints, market, now)
+
+                val sats = checkNotNull(sut.sats)
+                assertEquals(requested.convertedTo(PaykitAsset.BTC, market, now.toEpochMilliseconds()).atomic, sats)
+                val rate = sut.rates.single { it.asset == "btc" }.value.toBigDecimal()
+                // The payer rounds up to the rail's smallest unit: a millisat over Lightning.
+                val msats = (dollars.toBigDecimal() * rate).movePointRight(11).setScale(0, RoundingMode.CEILING)
+                assertEquals((sats * 1_000uL).toString(), msats.toPlainString(), "$dollars at $price")
+                assertEquals("1", sut.rates.single { it.asset == "usdt" }.value)
+            }
+        }
+    }
+
+    @Test
+    fun `a bitcoin request needs a rate only when it also accepts USDT`() {
+        val requested = PaykitAmount(PaykitAsset.BTC, 25_000uL)
+        val bitcoinOnly = listOf(MethodId.Bolt11.rawValue)
+
+        assertEquals(PaykitRequestPrice(requested), PaykitRequestPrice.at(requested, bitcoinOnly, null, now))
+        assertEquals(25_000uL, PaykitRequestPrice(requested).sats)
+        assertNull(PaykitRequestPrice(requested).usdtUnits)
+        assertFailsWith<PaykitAmountError.RateUnavailable> {
+            PaykitRequestPrice.at(requested, bitcoinOnly + MethodId.UsdtArbitrum.rawValue, null, now)
+        }
+    }
+
+    @Test
+    fun `a dollar request paid only in USDT comes to no sats`() {
+        val requested = PaykitAmount(PaykitAsset.USD, 100uL)
+
+        val sut = PaykitRequestPrice.at(requested, listOf(MethodId.UsdtArbitrum.rawValue), null, now)
+
+        assertNull(sut.sats)
+        assertEquals(1_000_000uL, sut.usdtUnits)
     }
 }

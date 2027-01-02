@@ -142,4 +142,89 @@ class PendingPaymentRepoTest : BaseUnitTest() {
         sut.resolve(PendingPaymentResolution.Success("hash1"))
         assertEquals("hash1", sut.state.value.activeHash)
     }
+
+    @Test
+    fun `an end is told once, by the screen it was left to or when that closes`() = test {
+        for (isPaid in listOf(true, false)) {
+            val attemptId = "attempt $isPaid"
+            assertTrue(sut.tellsEnd(attemptId, isPaid, isScreenOpen = true))
+            sut.follow(attemptId)
+            assertEquals(listOf(isPaid), sut.leaveScreen())
+            assertEquals(emptyList(), sut.leaveScreen())
+            assertTrue(sut.tellsEnd(attemptId, isPaid), "Told as its screen closed")
+            assertFalse(sut.tellsEnd(attemptId, !isPaid), "The other end wasn't")
+
+            sut.showedEnd(attemptId, isPaid)
+            assertEquals(emptyList(), sut.leaveScreen())
+            assertTrue(sut.tellsEnd(attemptId, isPaid), "Shown")
+            assertFalse(sut.tellsEnd(attemptId, !isPaid), "The other end wasn't")
+        }
+    }
+
+    @Test
+    fun `an end that nothing here follows is left once to who asks`() = test {
+        for (isPaid in listOf(true, false)) {
+            val attemptId = "attempt $isPaid"
+
+            assertFalse(sut.tellsEnd(attemptId, isPaid))
+
+            assertTrue(sut.tellsEnd(attemptId, isPaid))
+            assertEquals(isPaid, sut.isToldPaid(attemptId))
+            assertEquals(emptyList(), sut.leaveScreen())
+        }
+    }
+
+    @Test
+    fun `whether an attempt was told as paid is looked up without ending it`() = test {
+        assertFalse(sut.isToldPaid("attempt"), "Not followed")
+        sut.track("hash", "attempt")
+        assertFalse(sut.isToldPaid("attempt"), "Still open")
+        assertTrue(sut.isPending("hash"))
+
+        sut.resolve(PendingPaymentResolution.Success("hash"))
+        assertTrue(sut.isToldPaid("attempt"))
+
+        sut.showedEnd("failed", isPaid = false)
+        assertFalse(sut.isToldPaid("failed"))
+    }
+
+    @Test
+    fun `a payment is followed before its screen does only while that is open`() = test {
+        sut.follow("open") { true }
+        assertTrue(sut.tellsEnd("open", isPaid = true))
+        assertEquals(listOf(true), sut.leaveScreen())
+
+        sut.follow("closed") { false }
+        assertFalse(sut.tellsEnd("closed", isPaid = true))
+
+        // The screen closes, and leaves, while the payment is about to be followed.
+        var isOpen = true
+        sut.follow("closing") {
+            isOpen.also {
+                isOpen = false
+                sut.leaveScreen()
+            }
+        }
+        assertFalse(sut.tellsEnd("closing", isPaid = true))
+    }
+
+    @Test
+    fun `an end that came before its pending screen goes to that screen`() = test {
+        for ((isPaid, end) in listOf(
+            true to PendingPaymentResolution.Success("hash"),
+            false to PendingPaymentResolution.Failure("hash"),
+        )) {
+            sut.track("hash", "attempt")
+            sut.resolveUnseenEnd("attempt")
+            assertTrue(sut.isPending("hash"), "Still open")
+
+            sut.tellsEnd("early $isPaid", isPaid, isScreenOpen = true)
+            sut.track("hash", "early $isPaid")
+            sut.resolveUnseenEnd("early $isPaid")
+
+            assertFalse(sut.isPending("hash"))
+            assertEquals(end, sut.consumeResolution("hash"))
+            assertEquals(emptyList(), sut.leaveScreen())
+        }
+    }
 }

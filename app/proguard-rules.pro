@@ -45,3 +45,8 @@
     <fields>;
     <init>(...);
 }
+
+# bitkit-core exports Java_to_bitkit_services_RustlsInit_nativeInit, so the class and method keep their names
+-keep class to.bitkit.services.RustlsInit {
+    native <methods>;
+}

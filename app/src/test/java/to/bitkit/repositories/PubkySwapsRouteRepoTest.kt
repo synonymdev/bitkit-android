@@ -5,24 +5,34 @@ import com.synonym.bitkitcore.PubkySwapRestoreReport
 import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteState
 import com.synonym.bitkitcore.PubkySwapRouteStatus
+import com.synonym.bitkitcore.PubkySwapSentPayment
 import com.synonym.bitkitcore.pubkySwapsAdvance
 import com.synonym.bitkitcore.pubkySwapsCommitRoute
 import com.synonym.bitkitcore.pubkySwapsRestore
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
@@ -43,11 +53,16 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.WipeDrainTimeout
 import to.bitkit.models.PubkyProfile
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.GivenAddressFixture
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -64,6 +79,10 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         private val CORE: Class<*> = Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")
     }
 
+    /** A swap polls until it ends, so one a failing test leaves behind would keep the whole run from ending. */
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(60)
+
     private val keychain = mock<Keychain>()
     private val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn contacts }
@@ -71,6 +90,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo> { on { nodeEvents } doReturn nodeEvents }
     private val cacheData = MutableStateFlow(AppCacheData())
     private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
+    private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private lateinit var sut: PubkySwapsRouteRepo
 
     @Before
@@ -80,14 +100,17 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
             cacheData.update(transform)
         }
-        sut = PubkySwapsRouteRepo(
-            ioDispatcher = testDispatcher,
-            keychain = keychain,
-            pubkyRepo = pubkyRepo,
-            lightningRepo = lightningRepo,
-            cacheStore = cacheStore,
-        )
+        sut = createSut(addressReservationRepo)
     }
+
+    private fun createSut(reservations: PrivatePaykitAddressReservationRepo) = PubkySwapsRouteRepo(
+        ioDispatcher = testDispatcher,
+        keychain = keychain,
+        pubkyRepo = pubkyRepo,
+        lightningRepo = lightningRepo,
+        cacheStore = cacheStore,
+        addressReservationRepo = reservations,
+    )
 
     @Test
     fun `awaitClaim finishes once the claim is broadcast`() = test {
@@ -273,6 +296,60 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `restoredSwaps matches a hold invoice spark paid`() = test {
+        contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
+        val sent = mutableListOf<PubkySwapSentPayment>()
+        restoring(
+            mutableListOf(),
+            report(restored = listOf("swap-a")),
+            sparkSends = listOf(SparkSentLightning(HOLD_HASH, 20_100uL, settled = true)),
+            sentPayments = sent,
+        ) { sut.restoredSwaps().first() }
+
+        assertEquals(listOf(PubkySwapSentPayment(HOLD_HASH, 20_100uL, true)), sent)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `restoredSwaps asks no provider while spark can't list its sends`() = test {
+        contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
+        val asked = mutableListOf<List<String>>()
+        restoring(asked, report(), sparkSends = null) {
+            backgroundScope.launch { sut.restoredSwaps().collect {} }
+            advanceUntilIdle()
+        }
+
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun `restoredSwaps waits for spark to list its sends, without using up its attempts`() = test {
+        contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
+        val asked = mutableListOf<List<String>>()
+        val swaps = restoring(asked, report(restored = listOf("swap-a"))) {
+            whenever(lightningRepo.sparkLightningSends()).thenReturn(null, null, null, null, emptyList())
+            sut.restoredSwaps().first()
+        }
+
+        assertEquals(listOf("swap-a"), swaps.restored)
+        assertEquals(listOf(listOf("provider-a")), asked)
+    }
+
+    @Test
+    fun `restoredSwaps reports the swaps a call restored when a later call fails, and asks its providers again`() =
+        test {
+            val keys = (1..31).map { "provider-$it" }
+            contacts.value = keys.map(PubkyProfile::placeholder)
+            val asked = mutableListOf<List<String>>()
+            val swaps = restoring(asked, report(restored = listOf("swap-a")), failingCalls = setOf(1)) {
+                sut.restoredSwaps().first()
+            }
+
+            assertEquals(listOf("swap-a"), swaps.restored)
+            assertEquals(asked.last(), swaps.incompleteProviders)
+        }
+
+    @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `restoredSwaps asks the providers past bitkit-core's limit in another call`() = test {
         val keys = (1..31).map { "provider-$it" }
@@ -336,7 +413,19 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         }
 
         assertEquals(6, asked.size)
-        verify(lightningRepo, times(1)).newAddress()
+        verify(addressReservationRepo, times(1)).nextSavingsAddress()
+    }
+
+    @Test
+    fun `a restored swap never pays out to an address a contact holds`() = test {
+        val given = GivenAddressFixture(testDispatcher, lightningRepo).apply { stubLightningRepo() }
+        contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
+        val payouts = mutableListOf<String>()
+        restoring(mutableListOf(), report(restored = listOf("swap-a")), payouts = payouts) {
+            createSut(given.reservations).restoredSwaps().first()
+        }
+
+        assertEquals(listOf(GivenAddressFixture.PAST_GIVEN), payouts)
     }
 
     @Test
@@ -379,6 +468,45 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun `resumeUnfinishedSwaps keeps a swap whose failed hold payment was retried`() = test {
+        cacheData.value = AppCacheData(
+            unfinishedPubkySwaps = listOf(SWAP_ID),
+            pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
+        )
+        val retry = holdPayment(PaymentStatus.PENDING).copy(id = "retry")
+        whenever(lightningRepo.getPayments())
+            .thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED), retry)))
+        whenever(lightningRepo.sparkLightningSend(HOLD_HASH)).thenReturn(SparkLightningSend.NotFound)
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }.thenAnswer {
+                status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u))
+            }
+
+            sut.resumeUnfinishedSwaps()
+            runCurrent()
+
+            assertEquals(listOf(SWAP_ID), cacheData.value.unfinishedPubkySwaps)
+            // Once the retry fails too, the swap is dropped and its polling ends.
+            whenever(lightningRepo.getPayments()).thenReturn(
+                Result.success(listOf(retry.copy(status = PaymentStatus.FAILED), holdPayment(PaymentStatus.FAILED))),
+            )
+            advanceUntilIdle()
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+        }
+    }
+
+    @Test
+    fun `resumeUnfinishedSwaps keeps a swap whose pending retry is listed before the failed attempt`() = test {
+        assertRetryListedFirstKeepsSwap(PaymentStatus.PENDING)
+    }
+
+    @Test
+    fun `resumeUnfinishedSwaps keeps a swap whose paid retry is listed before the failed attempt`() = test {
+        assertRetryListedFirstKeepsSwap(PaymentStatus.SUCCEEDED)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun `resumeUnfinishedSwaps drops a swap whose hold payment failed over spark`() = test {
         cacheData.value = AppCacheData(
             unfinishedPubkySwaps = listOf(SWAP_ID),
@@ -392,6 +520,32 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             advanceUntilIdle()
 
             core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `resumeUnfinishedSwaps keeps a swap spark failed while the node can't list its payments`() = test {
+        cacheData.value = AppCacheData(
+            unfinishedPubkySwaps = listOf(SWAP_ID),
+            pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
+        )
+        whenever(lightningRepo.getPayments()).thenReturn(Result.failure(AppError("node stopped")))
+        whenever(lightningRepo.sparkLightningSend(HOLD_HASH))
+            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, preimage = null))
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }.thenAnswer {
+                status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u))
+            }
+
+            sut.resumeUnfinishedSwaps()
+            runCurrent()
+
+            assertEquals(listOf(SWAP_ID), cacheData.value.unfinishedPubkySwaps)
+            // Once the node lists the hold as failed too, the swap is dropped and its polling ends.
+            whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
+            advanceUntilIdle()
             assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
         }
     }
@@ -413,6 +567,8 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
             sut.resumeUnfinishedSwaps()
             runCurrent()
+            whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
+            whenever(lightningRepo.sparkLightningSend(HOLD_HASH)).thenReturn(SparkLightningSend.NotFound)
             nodeEvents.emit(Event.PaymentFailed(paymentId = HOLD_HASH, paymentHash = HOLD_HASH, reason = null))
             runCurrent()
             val callsAtFailure = calls
@@ -421,6 +577,38 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
             assertTrue(callsAtFailure > 0)
             assertEquals(callsAtFailure, calls)
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `an earlier hold attempt failing keeps the swap whose retry is pending`() = test {
+        cacheData.value = AppCacheData(
+            unfinishedPubkySwaps = listOf(SWAP_ID),
+            pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
+        )
+        val retry = holdPayment(PaymentStatus.PENDING).copy(id = "retry")
+        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(retry)))
+        whenever(lightningRepo.sparkLightningSend(HOLD_HASH)).thenReturn(SparkLightningSend.NotFound)
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }.thenAnswer {
+                status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u))
+            }
+
+            sut.resumeUnfinishedSwaps()
+            runCurrent()
+            whenever(lightningRepo.getPayments())
+                .thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED), retry)))
+            nodeEvents.emit(Event.PaymentFailed(paymentId = HOLD_HASH, paymentHash = HOLD_HASH, reason = null))
+            runCurrent()
+
+            assertEquals(listOf(SWAP_ID), cacheData.value.unfinishedPubkySwaps)
+            // The retry failing too drops the swap, which ends its polling.
+            whenever(lightningRepo.getPayments()).thenReturn(
+                Result.success(listOf(holdPayment(PaymentStatus.FAILED), retry.copy(status = PaymentStatus.FAILED))),
+            )
+            advanceUntilIdle()
             assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
         }
     }
@@ -638,6 +826,188 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a wipe waits for the step bitkit-core still runs for a stopped swap`() = test {
+        mockStatic(CORE).use { core ->
+            val step = CompletableDeferred<Unit>()
+            var hasEnded = false
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }.doSuspendableAnswer {
+                step.await()
+                hasEnded = true
+                status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID))
+            }
+            val caller = launch { sut.awaitClaim(SWAP_ID) }
+            runCurrent()
+            sut.resetForWipe()
+            runCurrent()
+            assertTrue(caller.isCompleted)
+
+            val wait = launch { sut.awaitStoppedWork() }
+            runCurrent()
+            assertFalse(wait.isCompleted)
+            step.complete(Unit)
+            runCurrent()
+
+            assertTrue(hasEnded, "The claim isn't cut short")
+            assertTrue(wait.isCompleted)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a wipe fails once a step bitkit-core runs takes too long`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .doSuspendableAnswer { awaitCancellation() }
+            launch { sut.awaitClaim(SWAP_ID) }
+            runCurrent()
+            sut.resetForWipe()
+
+            assertFailsWith<WipeDrainTimeout> { sut.awaitStoppedWork() }
+        }
+    }
+
+    @Test
+    fun `a swap call whose secrets were read as the wipe began never starts, and the next wallet's does`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenAnswer {
+                sut.resetForWipe()
+                null
+            }
+
+            val claim = sut.claimTxid(SWAP_ID)
+
+            assertIs<PubkySwapWalletWipedException>(claim.exceptionOrNull())
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+            // The refused call holds up no wipe.
+            sut.awaitStoppedWork()
+
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenReturn(null)
+            assertEquals(Result.success(CLAIM_TXID), sut.claimTxid(SWAP_ID))
+        }
+    }
+
+    @Test
+    fun `a wipe beginning as a swap call is admitted neither starts it nor waits for it`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            var hasSecrets = false
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenAnswer {
+                hasSecrets = true
+                null
+            }
+            var drain: Job? = null
+            whenever(keychain.loadWipePending()).thenAnswer {
+                if (hasSecrets) {
+                    sut.resetForWipe()
+                    drain = launch { sut.awaitStoppedWork() }
+                }
+                null
+            }
+
+            val claim = sut.claimTxid(SWAP_ID)
+
+            assertIs<PubkySwapWalletWipedException>(claim.exceptionOrNull())
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+            assertEquals(true, drain?.isCompleted)
+        }
+    }
+
+    @Test
+    fun `a swap call that read the erased wallet's secrets never starts once the wipe ended`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            var pendingWipe: String? = "intent"
+            whenever(keychain.loadWipePending()).thenAnswer { pendingWipe }
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenAnswer {
+                pendingWipe = null
+                null
+            }
+            sut.resetForWipe()
+
+            assertIs<PubkySwapWalletWipedException>(sut.claimTxid(SWAP_ID).exceptionOrNull())
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+        }
+    }
+
+    @Test
+    fun `no swap call starts while a wipe is pending`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            core.`when`<Any> { runBlocking { pubkySwapsCommitRoute(any(), any(), any(), anyOrNull()) } }
+                .thenReturn(swapPayment())
+            whenever(keychain.loadWipePending()).thenReturn("intent")
+            sut.resetForWipe()
+
+            assertIs<PubkySwapWalletWipedException>(sut.claimTxid(SWAP_ID).exceptionOrNull())
+            assertIs<PubkySwapWalletWipedException>(sut.commit("quote").exceptionOrNull())
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+            core.verify({ runBlocking { pubkySwapsCommitRoute(any(), any(), any(), anyOrNull()) } }, never())
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a wipe landing as the claim wait ends leaves the swap for the restored wallet to advance`() = test {
+        // The wait lets go of its hold payment watch once the poll completed, just before it hands the swap over to
+        // advance: the wipe lands there.
+        val holdFailure = mock<Job> {
+            on { invokeOnCompletion(any()) } doReturn DisposableHandle { sut.resetForWipe() }
+        }
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+                .thenReturn(status(PubkySwapRouteState.Claimed(CONFIRMED_CLAIM_TXID)))
+
+            launch { sut.awaitClaim(SWAP_ID, timeout = 1.minutes, holdFailure = holdFailure) }
+            advanceUntilIdle()
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, times(1))
+
+            cacheData.value = AppCacheData(unfinishedPubkySwaps = listOf(SWAP_ID))
+            sut.resumeUnfinishedSwaps()
+            advanceUntilIdle()
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, times(2))
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a wipe landing as resumeUnfinishedSwaps starts leaves the swap for the restored wallet to advance`() = test {
+        val stored = AppCacheData(unfinishedPubkySwaps = listOf(SWAP_ID))
+        // The wipe lands once the resume read the store, as it hands the swap over to advance.
+        whenever(cacheStore.data).thenReturn(
+            object : Flow<AppCacheData> {
+                override suspend fun collect(collector: FlowCollector<AppCacheData>) {
+                    sut.resetForWipe()
+                    collector.emit(stored)
+                }
+            }
+        )
+        advancing(PubkySwapRouteState.Claimed(CONFIRMED_CLAIM_TXID)) {
+            sut.resumeUnfinishedSwaps()
+            advanceUntilIdle()
+            whenever(cacheStore.data).thenReturn(cacheData)
+            cacheData.value = stored
+
+            sut.resumeUnfinishedSwaps()
+            advanceUntilIdle()
+
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun `restoredSwaps leaves a swap dropped this session alone`() = test {
         contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
         sut.dropFailedSwap(SWAP_ID)
@@ -652,13 +1022,62 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         assertEquals(listOf("other-swap"), cacheData.value.unfinishedPubkySwaps)
     }
 
+    @Test
+    fun `claimTxid reads the claim once broadcast and nothing before`() = test {
+        assertEquals(
+            Result.success(null),
+            advancing(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u)) { sut.claimTxid(SWAP_ID) },
+        )
+        assertEquals(
+            Result.success(CLAIM_TXID),
+            advancing(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)) { sut.claimTxid(SWAP_ID) },
+        )
+        assertTrue(advancing(PubkySwapRouteState.Failed("refunded")) { sut.claimTxid(SWAP_ID) }.isFailure)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `claimInBackground stops once a wipe lands and hands over nothing`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u)))
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            var claimed: String? = null
+
+            sut.claimInBackground(SWAP_ID) { claimed = it }
+            runCurrent()
+            sut.resetForWipe()
+            advanceUntilIdle()
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, times(1))
+            assertNull(claimed)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `claimInBackground hands over the claim txid`() = test {
+        val claimed = CompletableDeferred<String>()
+        advancing(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID), PubkySwapRouteState.Claimed(CLAIM_TXID)) {
+            sut.claimInBackground(SWAP_ID) { claimed.complete(it) }
+            advanceUntilIdle()
+        }
+
+        assertEquals(CLAIM_TXID, claimed.await())
+    }
+
     private suspend fun <T> restoring(
         asked: MutableList<List<String>>,
         vararg reports: PubkySwapRestoreReport,
+        sparkSends: List<SparkSentLightning>? = emptyList(),
+        sentPayments: MutableList<PubkySwapSentPayment> = mutableListOf(),
+        failingCalls: Set<Int> = emptySet(),
+        payouts: MutableList<String> = mutableListOf(),
         block: suspend () -> T,
     ): T {
-        whenever(lightningRepo.newAddress()).thenReturn(Result.success("bcrt1qpayout"))
+        whenever(addressReservationRepo.nextSavingsAddress()).thenReturn(Result.success("bcrt1qpayout"))
         whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
+        whenever(lightningRepo.sparkLightningSends()).thenReturn(sparkSends)
         return mockStatic(CORE).use { core ->
             var call = 0
             core.`when`<Any> {
@@ -668,6 +1087,13 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             }.thenAnswer {
                 @Suppress("UNCHECKED_CAST")
                 asked += it.arguments[0] as List<String>
+                @Suppress("UNCHECKED_CAST")
+                sentPayments += it.arguments[1] as List<PubkySwapSentPayment>
+                payouts += it.arguments[3] as String
+                if (call in failingCalls) {
+                    call++
+                    error("restore failed")
+                }
                 reports[minOf(call++, reports.lastIndex)]
             }
             block()
@@ -716,6 +1142,34 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         destinationAddress = "address",
         paymentHashHex = paymentHashHex,
     )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun TestScope.assertRetryListedFirstKeepsSwap(retryStatus: PaymentStatus) {
+        cacheData.value = AppCacheData(
+            unfinishedPubkySwaps = listOf(SWAP_ID),
+            pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
+        )
+        val retry = holdPayment(retryStatus).copy(id = "retry")
+        whenever(lightningRepo.getPayments())
+            .thenReturn(Result.success(listOf(retry, holdPayment(PaymentStatus.FAILED))))
+        whenever(lightningRepo.sparkLightningSend(HOLD_HASH)).thenReturn(SparkLightningSend.NotFound)
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }.thenAnswer {
+                status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u))
+            }
+
+            sut.resumeUnfinishedSwaps()
+            runCurrent()
+
+            assertEquals(listOf(SWAP_ID), cacheData.value.unfinishedPubkySwaps)
+            // The retry failing too drops the swap, which ends its polling.
+            whenever(lightningRepo.getPayments()).thenReturn(
+                Result.success(listOf(retry.copy(status = PaymentStatus.FAILED), holdPayment(PaymentStatus.FAILED))),
+            )
+            advanceUntilIdle()
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+        }
+    }
 
     private fun holdPayment(status: PaymentStatus) = PaymentDetails(
         id = HOLD_HASH,

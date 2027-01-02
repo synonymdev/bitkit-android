@@ -46,12 +46,14 @@ import to.bitkit.env.Env
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
+import to.bitkit.services.SparkEvent
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.UsdtSpendingFixtures
 import to.bitkit.test.UsdtSpendingFixtures.PAYMENT_ID
 import to.bitkit.test.UsdtSpendingFixtures.QUOTE_ID
 import to.bitkit.test.UsdtSpendingFixtures.RECIPIENT
+import to.bitkit.test.connectionRecoveryFixture
 import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -67,7 +69,7 @@ import kotlin.time.Instant
 class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     private val sparkService = mock<SparkService>()
     private val activityRepo = mock<ActivityRepo>()
-    private val sparkEvents = MutableSharedFlow<SdkEvent>()
+    private val sparkEvents = MutableSharedFlow<SparkEvent>()
     private val cacheData = MutableStateFlow(AppCacheData())
     private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
     private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
@@ -86,14 +88,15 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         sparkService = sparkService,
         activityRepo = { activityRepo },
         cacheStore = cacheStore,
-        contactResolver = { mock() },
         pendingPaymentRepo = PendingPaymentRepo(),
         clock = clock,
         coreService = { mock<CoreService>() },
         settingsStore = settingsStore,
+        contactResolver = { mock() },
         payoutChain = mock<SparkPayoutChain>(),
         watchGuards = mock(),
         nodeServiceFgState = NodeServiceFgState(),
+        connectionRecovery = connectionRecoveryFixture(settingsStore),
     )
 
     @Before
@@ -553,7 +556,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
             status = PaymentStatus.COMPLETED,
         )
 
-        sparkEvents.emit(SdkEvent.PaymentMetadataUpdated(delivered))
+        sparkEvents.emit(SparkEvent(SdkEvent.PaymentMetadataUpdated(delivered), walletGeneration = 0L))
 
         val transfer = update.await().transfer
         assertEquals("979500", transfer?.deliveredAmount)

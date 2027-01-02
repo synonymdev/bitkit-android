@@ -7,12 +7,14 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsStore
@@ -65,7 +67,9 @@ class ActivityListViewModelTest : BaseUnitTest() {
         }.thenReturn(Result.success(listOf(dbActivity)))
         whenever(hwWalletRepo.activities).thenReturn(hardwareActivities)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(settingsStore.isPaykitEnabled).thenReturn(MutableStateFlow(false))
+        whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(null))
+        whenever(pubkyRepo.readOnlyProfile).thenReturn(MutableStateFlow(null))
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(false))
     }
 
     private fun createViewModel() = ActivityListViewModel(
@@ -74,6 +78,9 @@ class ActivityListViewModelTest : BaseUnitTest() {
         hwWalletRepo = hwWalletRepo,
         pubkyRepo = pubkyRepo,
         settingsStore = settingsStore,
+        paykitPaymentChecks = mock { on { checks } doReturn flowOf(emptyList()) },
+        paykitUsdtContacts = mock { on { contacts(any()) } doReturn flowOf(emptyMap()) },
+        paykitReceipts = mock { on { statuses } doReturn flowOf(emptyMap()) },
     )
 
     @Test

@@ -19,16 +19,19 @@ import to.bitkit.data.WatchOnlyAccountXpubSerializer
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.restoreAccounts
+import to.bitkit.di.json
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.models.WatchOnlyAccountShop
 import to.bitkit.services.LightningService
 import to.bitkit.services.WatchOnlyAccountLifecycleCoordinator
 import to.bitkit.services.WatchOnlyAccountXpubDeriver
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.LoggerLdk
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class WatchOnlyAccountRestoreTest : BaseUnitTest() {
     private val xpubDeriver = mock<WatchOnlyAccountXpubDeriver>()
@@ -68,7 +71,7 @@ class WatchOnlyAccountRestoreTest : BaseUnitTest() {
             xpubDeriver,
         )
 
-        val prepared = sut.prepareUnsignedClaim(AUTH_URL, restoredAccount.name)
+        val prepared = sut.prepareUnsignedClaim(AUTH_URL, restoredAccount.name, SHOP)
         lightningService.reconcileWatchOnlyAccounts(syncAfterReconcile = false)
 
         assertEquals(listOf(restoredAccount), storedData.accounts)
@@ -83,6 +86,33 @@ class WatchOnlyAccountRestoreTest : BaseUnitTest() {
             WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
         )
     }
+
+    @Test
+    fun `a backup from before Paykit v0_2 loads without a shop`() {
+        val account = json.decodeFromString<WatchOnlyAccountRecord>(accountJson())
+
+        assertEquals(account(id = "restored-account", accountIndex = 5, createdAt = 1), account)
+        assertNull(account.shop)
+    }
+
+    @Test
+    fun `the account iOS backed up for a shop is that shop's after a restore`() {
+        val backup = json.decodeFromString<WatchOnlyAccountRecord>(
+            accountJson(""","appId":"${SHOP.appId}","sellerPubky":"${SHOP.sellerPubky}""""),
+        )
+        val restored = WatchOnlyAccountData()
+            .restoreAccounts(listOf(backup), WatchOnlyAccountAllocationState(), serializeXpub = { ByteArray(78) })
+
+        assertEquals(SHOP, restored.accounts.single().shop)
+        assertEquals(SHOP, WatchOnlyAccountShop.of(SHOP.appId, "pubky${SHOP.sellerPubky}"))
+        assertEquals(backup, json.decodeFromString(json.encodeToString(backup)))
+    }
+
+    /** An account as iOS writes it, which leaves out what an account has no value for. */
+    private fun accountJson(shopFields: String = "") =
+        """{"id":"restored-account","walletIndex":0,"accountIndex":5,""" +
+            """"addressType":"nativeSegwit","xpub":"$TEST_XPUB","requestFingerprint":"$REQUEST_FINGERPRINT",""" +
+            """"createdAt":1,"name":"Restored server","isTrackingEnabled":true,"setupState":"authorizing"$shopFields}"""
 
     private fun lightningService(
         store: WatchOnlyAccountStore,
@@ -114,6 +144,10 @@ class WatchOnlyAccountRestoreTest : BaseUnitTest() {
     )
 
     private companion object {
+        val SHOP = WatchOnlyAccountShop(
+            appId = "07".repeat(16),
+            sellerPubky = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty",
+        )
         const val AUTH_URL =
             "pubkyauth://signin?relay=https%3A%2F%2Frelay.example&secret=backup&" +
                 "caps=%2Fpub%2Fpaykit%2Fv0%2Fbitkit%2Fserver%2F%3Arw&x-bitkit-claim=watch-only-account-v1"

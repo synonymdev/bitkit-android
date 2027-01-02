@@ -16,7 +16,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -27,6 +29,8 @@ import org.lightningdevkit.ldknode.PaymentDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -38,15 +42,20 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.HwWalletStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.ext.create
+import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.ActivityBackupV1
+import to.bitkit.models.KnownDevice
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
 import to.bitkit.services.HwSnapshotResult
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.UsdtSpendingFixtures
+import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -67,6 +76,8 @@ class ActivityRepoTest : BaseUnitTest() {
     private val cacheStore = mock<CacheStore>()
     private val clock = mock<Clock>()
 
+    private val hwWalletStore = mock<HwWalletStore>()
+    private val connectionRecovery = connectionRecoveryFixture(mock())
     private lateinit var sut: ActivityRepo
 
     private val testPaymentDetails = mock<PaymentDetails> {
@@ -148,23 +159,29 @@ class ActivityRepoTest : BaseUnitTest() {
     fun setUp() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
         whenever(coreService.activity).thenReturn(mock())
+        whenever { coreService.activity.getWalletIds() }.thenReturn(setOf(WalletScope.default))
+        whenever { hwWalletStore.loadKnownDevices() }.thenReturn(emptyList())
         mockPaymentImport()
         whenever(clock.now()).thenReturn(Clock.System.now())
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
         whenever { transferRepo.getChannelIdsByFundingTxId() }.thenReturn(Result.success(emptyMap()))
 
-        sut = ActivityRepo(
-            bgDispatcher = testDispatcher,
-            ioDispatcher = testDispatcher,
-            coreService = coreService,
-            lightningRepo = lightningRepo,
-            blocktankRepo = blocktankRepo,
-            cacheStore = cacheStore,
-            transferRepo = transferRepo,
-            clock = clock,
-        )
+        sut = createSut()
     }
+
+    private fun createSut(cacheStore: CacheStore = this.cacheStore) = ActivityRepo(
+        bgDispatcher = testDispatcher,
+        ioDispatcher = testDispatcher,
+        coreService = coreService,
+        lightningRepo = lightningRepo,
+        blocktankRepo = blocktankRepo,
+        cacheStore = cacheStore,
+        hwWalletStore = hwWalletStore,
+        transferRepo = transferRepo,
+        connectionRecovery = connectionRecovery,
+        clock = clock,
+    )
 
     @Test
     fun `RBF publishes only a complete replacement and resolves stale rows across repeated boosts`() = test {
@@ -547,7 +564,7 @@ class ActivityRepoTest : BaseUnitTest() {
             )
         }.thenReturn(emptyList())
 
-        whenever { lightningRepo.sync() }.thenReturn(Result.success(Unit))
+        whenever { lightningRepo.sync() }.thenReturn(Result.success(LightningRepo.SyncRun.Synced))
         whenever { lightningRepo.getPayments() }.thenReturn(Result.success(emptyList()))
 
         val result = sut.findActivityByPaymentId(
@@ -902,7 +919,7 @@ class ActivityRepoTest : BaseUnitTest() {
             .thenThrow(RuntimeException("Core write failed"))
         val result = sut.setContact("new-contact", "detached-tx", syncLdkPayments = false)
         assertTrue(result.isFailure)
-        verify(cacheStore, never()).setActivityContactDetached(any(), any(), eq(false))
+        verify(cacheStore, never()).setActivityContact(any(), any(), anyOrNull(), any())
     }
 
     @Test
@@ -927,7 +944,7 @@ class ActivityRepoTest : BaseUnitTest() {
         )
             .thenAnswer { listOf(original, replacement) }
         var failCleanup = true
-        whenever(cacheStore.setActivityContactDetached("original", WalletScope.default, false)).doSuspendableAnswer {
+        whenever(cacheStore.setActivityContact("original", WalletScope.default, contact)).doSuspendableAnswer {
             if (failCleanup) {
                 failCleanup = false
                 error("detachment marker write failed")
@@ -937,10 +954,422 @@ class ActivityRepoTest : BaseUnitTest() {
         assertTrue(sut.setContact(contact, "original-tx", syncLdkPayments = false).isFailure)
         assertEquals(contact, original.v1.contact)
         assertTrue(sut.setContact(contact, "original-tx", syncLdkPayments = false).isSuccess)
-        verify(cacheStore, times(2)).setActivityContactDetached("original", WalletScope.default, false)
+        verify(cacheStore, times(2)).setActivityContact("original", WalletScope.default, contact)
         verify(
             coreService.activity
         ).update(eq("replacement"), argThat { this is Activity.Onchain && v1.contact == contact })
+    }
+
+    @Test
+    fun `a paykit payment recorded already is linked to its contact, which is kept as well`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        val activity = createOnchainActivity(id = "ldk-payment-id", txId = "txid")
+        whenever(coreService.activity.getActivity("txid", WalletScope.default)).thenReturn(null)
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", WalletScope.default)).thenReturn(activity.v1)
+        val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        whenever(coreService.activity.setStoredContactIfNone("ldk-payment-id", WalletScope.default, contact))
+            .thenReturn(true)
+
+        sut.setPaymentContact(contact.removePrefix("pubky"), "txid").getOrThrow()
+
+        verify(cacheStore).addPaykitPaymentContact("txid", contact)
+        verify(cacheStore, never()).removePaykitPaymentContacts(any())
+        verify(coreService.activity).setStoredContactIfNone("ldk-payment-id", WalletScope.default, contact)
+        verify(cacheStore)
+            .setActivityContact("ldk-payment-id", WalletScope.default, contact, keepsRemoval = true)
+        assertTrue(sut.activitiesChanged.value > 0L)
+    }
+
+    @Test
+    fun `a paykit payment spark settles as its contact is set keeps what spark wrote`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
+        val pending = LightningActivity.create(
+            id = "hash",
+            txType = PaymentType.SENT,
+            status = PaymentState.PENDING,
+            value = 1_000uL,
+            invoice = "invoice",
+            timestamp = 1uL,
+        )
+        val paid = pending.copy(status = PaymentState.SUCCEEDED, fee = 3uL, preimage = "preimage")
+        var row = pending
+        whenever(coreService.activity.getActivity("hash", WalletScope.default)).thenAnswer { Activity.Lightning(row) }
+        // Spark settles the row after it was read for the contact and before the contact is written.
+        whenever(coreService.activity.setStoredContactIfNone("hash", WalletScope.default, PAYEE)).thenAnswer {
+            row = paid.copy(contact = PAYEE)
+            true
+        }
+        whenever(coreService.activity.update(eq("hash"), any())).thenAnswer {
+            row = it.getArgument<Activity.Lightning>(1).v1
+        }
+
+        sut.setPaymentContact(PAYEE, "hash").getOrThrow()
+
+        assertEquals(paid.copy(contact = PAYEE), row)
+    }
+
+    @Test
+    fun `a contact the user removes just as a paykit payment gets it stays removed`() = test {
+        val cache = CacheStore(InMemoryDataStore(AppCacheData()))
+        sut = createSut(cacheStore = cache)
+        var row = LightningActivity.create(
+            id = "hash",
+            txType = PaymentType.SENT,
+            status = PaymentState.SUCCEEDED,
+            value = 1_000uL,
+            invoice = "invoice",
+            timestamp = 1uL,
+        )
+        whenever(coreService.activity.getActivity("hash", WalletScope.default)).thenAnswer { Activity.Lightning(row) }
+        whenever(coreService.activity.update(eq("hash"), any())).thenAnswer {
+            row = it.getArgument<Activity.Lightning>(1).v1
+        }
+        whenever(coreService.activity.setStoredContactIfNone("hash", WalletScope.default, PAYEE)).doSuspendableAnswer {
+            row = row.copy(contact = PAYEE)
+            sut.clearContact("hash", syncLdkPayments = false).getOrThrow()
+            true
+        }
+
+        sut.setPaymentContact(PAYEE, "hash").getOrThrow()
+
+        assertNull(row.contact)
+        assertTrue(cache.data.first().isContactDetached("hash", WalletScope.default))
+    }
+
+    @Test
+    fun `a paykit outcome handled again leaves the contact the user set or removed`() = test {
+        val activity = createOnchainActivity(id = "ldk-payment-id", txId = "txid")
+        whenever(coreService.activity.getActivity("txid", WalletScope.default)).thenReturn(null)
+
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", WalletScope.default))
+            .thenReturn(activity.v1.copy(contact = "other-contact"))
+        sut.setPaymentContact("contact", "txid").getOrThrow()
+
+        setupSyncActivitiesMocks(
+            AppCacheData(detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "ldk-payment-id")))
+        )
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", WalletScope.default)).thenReturn(activity.v1)
+        sut.setPaymentContact("contact", "txid").getOrThrow()
+
+        verify(coreService.activity, never()).update(any(), any())
+        verify(coreService.activity, never()).setStoredContactIfNone(any(), any(), any())
+    }
+
+    @Test
+    fun `a paykit payment recorded later keeps its contact for then`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(coreService.activity.getActivity("hash", WalletScope.default)).thenReturn(null)
+
+        sut.setPaymentContact("contact", "hash").getOrThrow()
+
+        verify(cacheStore).addPaykitPaymentContact("hash", "contact")
+    }
+
+    @Test
+    fun `the contacts kept for paykit payments go once their activities have one or had it removed`() = test {
+        val linked = LightningActivity.create(
+            id = "linked",
+            txType = PaymentType.SENT,
+            status = PaymentState.SUCCEEDED,
+            value = 1_000uL,
+            invoice = "invoice",
+            timestamp = 100uL,
+            contact = PAYEE,
+        )
+        val others = listOf(linked.copy(id = "removed", contact = null), linked.copy(id = "unlinked", contact = null))
+        whenever(coreService.activity.getActivity(any(), any())).thenReturn(null)
+        for (row in others + linked) {
+            whenever(coreService.activity.getActivity(row.id, WalletScope.default)).thenReturn(Activity.Lightning(row))
+        }
+        val sent = createOnchainActivity(id = "ldk-payment-id", txId = "txid").v1.copy(contact = "other")
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", WalletScope.default)).thenReturn(sent)
+        // A hardware wallet's activities can go and come back.
+        val signed = sent.copy(id = "row", txId = "signed", walletId = HARDWARE_WALLET_ID)
+        whenever(coreService.activity.getOnchainActivityByTxId("signed", HARDWARE_WALLET_ID)).thenReturn(signed)
+        val ids = listOf("linked", "removed", "unlinked", "txid", "signed", "unrecorded")
+        val cache = AppCacheData(
+            paykitPaymentContacts = ids.associateWith { PAYEE },
+            detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "removed")),
+        )
+        whenever(cacheStore.data).thenReturn(flowOf(cache))
+
+        sut.dropSettledPaymentContacts()
+
+        verify(cacheStore).removePaykitPaymentContacts(setOf("linked", "removed", "txid"))
+    }
+
+    @Test
+    fun `a paykit payment's contact leaves the one the user set or removed on its replacement`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        val original = createOnchainActivity(id = "original", txId = "txid", doesExist = false)
+        val replacements = listOf("removed" to null, "changed" to "other", "new" to null).map { (id, contact) ->
+            createOnchainActivity(id = id, txId = "$id-tx", boostTxIds = listOf("txid"), contact = contact)
+        }
+        whenever(coreService.activity.getActivity("txid", WalletScope.default)).thenReturn(original)
+        whenever(
+            coreService.activity.get(
+                any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            )
+        ).thenReturn(replacements + original)
+        whenever(coreService.activity.setStoredContactIfNone(any(), any(), any())).thenReturn(false)
+        for (id in listOf("original", "new")) {
+            whenever(coreService.activity.setStoredContactIfNone(id, WalletScope.default, PAYEE)).thenReturn(true)
+        }
+
+        sut.setPaymentContact(PAYEE, "txid").getOrThrow()
+
+        verify(coreService.activity, never()).update(any(), any())
+        verify(coreService.activity).setStoredContactIfNone("new", WalletScope.default, PAYEE)
+    }
+
+    @Test
+    fun `the contact of a paykit payment made before the node runs is set or kept without waiting for that`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
+        whenever(lightningRepo.getPayments()).doSuspendableAnswer { awaitCancellation() }
+        val sparkRow = LightningActivity.create(
+            id = "recorded",
+            txType = PaymentType.SENT,
+            status = PaymentState.SUCCEEDED,
+            value = 1_000uL,
+            invoice = "invoice",
+            timestamp = 1uL,
+        )
+        whenever(coreService.activity.getActivity(any(), any())).thenReturn(null)
+        whenever(coreService.activity.getActivity("recorded", WalletScope.default))
+            .thenReturn(Activity.Lightning(sparkRow))
+        whenever(coreService.activity.setStoredContactIfNone("recorded", WalletScope.default, PAYEE)).thenReturn(true)
+
+        for (paymentHash in listOf("recorded", "unrecorded")) {
+            val recording = async { sut.setPaymentContact(PAYEE, paymentHash) }
+            runCurrent()
+            val hasEnded = recording.isCompleted
+            recording.cancel()
+
+            assertTrue(hasEnded, "It waited for the node, '$paymentHash'")
+            assertTrue(recording.await().isSuccess)
+        }
+
+        verify(coreService.activity).setStoredContactIfNone("recorded", WalletScope.default, PAYEE)
+        verify(cacheStore).addPaykitPaymentContact("recorded", PAYEE)
+        verify(cacheStore).addPaykitPaymentContact("unrecorded", PAYEE)
+    }
+
+    @Test
+    fun `a paykit payment is linked by the node's payments while that runs`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        whenever(coreService.activity.getActivity("hash", WalletScope.default)).thenReturn(null)
+
+        sut.setPaymentContact(PAYEE, "hash").getOrThrow()
+
+        verify(lightningRepo, atLeastOnce()).getPayments()
+        verify(cacheStore).addPaykitPaymentContact("hash", PAYEE)
+    }
+
+    @Test
+    fun `a paykit payment from a hardware wallet is linked to its contact`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(coreService.activity.getWalletIds()).thenReturn(setOf(WalletScope.default, HARDWARE_WALLET_ID))
+        whenever(coreService.activity.getActivity(any(), any())).thenReturn(null)
+        val activity = baseOnchainActivity.copy(id = "row", txId = "txid", walletId = HARDWARE_WALLET_ID)
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", HARDWARE_WALLET_ID)).thenReturn(activity)
+        whenever(coreService.activity.setStoredContactIfNone("row", HARDWARE_WALLET_ID, PAYEE)).thenReturn(true)
+
+        sut.setPaymentContact(PAYEE, "txid").getOrThrow()
+
+        verify(coreService.activity).setStoredContactIfNone("row", HARDWARE_WALLET_ID, PAYEE)
+        verify(cacheStore).setActivityContact("row", HARDWARE_WALLET_ID, PAYEE, keepsRemoval = true)
+        assertTrue(sut.activityTagsChanged.value > 0L, "The metadata backup carries it")
+    }
+
+    @Test
+    fun `a paykit payment a hardware wallet shows later gets its contact then`() = test {
+        val sent = baseOnchainActivity.copy(
+            id = "row",
+            txId = "txid",
+            txType = PaymentType.SENT,
+            walletId = HARDWARE_WALLET_ID,
+            contact = null,
+        )
+        val rows = listOf(sent, sent.copy(id = "own", txId = "other"), sent.copy(id = "set", contact = "other-contact"))
+        val activities = rows.map { Activity.Onchain(it) }
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(paykitPaymentContacts = mapOf("txid" to PAYEE))))
+        whenever(coreService.activity.replaceHwSnapshot(any(), any(), any(), any()))
+            .thenReturn(HwSnapshotResult(activities, removedActivities = false))
+        whenever(coreService.activity.getActivity("row", HARDWARE_WALLET_ID)).thenReturn(Activity.Onchain(sent))
+
+        sut.persistHwSnapshot(HARDWARE_WALLET_ID, activities, emptyList()).getOrThrow()
+
+        val updated = argumentCaptor<Activity>()
+        verify(coreService.activity).update(eq("row"), updated.capture())
+        assertEquals(PAYEE, (updated.firstValue as Activity.Onchain).v1.contact)
+    }
+
+    @Test
+    fun `a contact a backup brought is set once the hardware wallet shows its payment`() = test {
+        val sent = baseOnchainActivity.copy(id = "sent", txId = "sent", walletId = HARDWARE_WALLET_ID)
+        val received = sent.copy(id = "received", txId = "received", txType = PaymentType.RECEIVED)
+        val removedHere = sent.copy(id = "removed", txId = "removed")
+        val assignedHere = sent.copy(id = "assigned", txId = "assigned", contact = "other-contact")
+        val rows = listOf(sent, received, removedHere, assignedHere)
+        val activities = rows.map { Activity.Onchain(it) }
+        whenever(cacheStore.data).thenReturn(
+            flowOf(
+                AppCacheData(
+                    hwActivityContacts = rows.associate { scopedActivityId(HARDWARE_WALLET_ID, it.id) to PAYEE } +
+                        (scopedActivityId("trezor:other", "elsewhere") to PAYEE),
+                    detachedActivityContacts = setOf(scopedActivityId(HARDWARE_WALLET_ID, "removed")),
+                ),
+            ),
+        )
+        whenever(coreService.activity.replaceHwSnapshot(any(), any(), any(), any()))
+            .thenReturn(HwSnapshotResult(activities, removedActivities = false))
+        rows.forEach {
+            whenever(coreService.activity.getActivity(it.id, HARDWARE_WALLET_ID)).thenReturn(Activity.Onchain(it))
+        }
+
+        val linked = listOf(sent.copy(contact = PAYEE), received.copy(contact = PAYEE), removedHere, assignedHere)
+            .map { Activity.Onchain(it) }
+        whenever(
+            coreService.activity.get(
+                eq(HARDWARE_WALLET_ID), eq(ActivityFilter.ONCHAIN), anyOrNull(), anyOrNull(), anyOrNull(),
+                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            )
+        ).thenReturn(linked)
+
+        val result = sut.persistHwSnapshot(HARDWARE_WALLET_ID, activities, emptyList()).getOrThrow()
+
+        assertEquals<List<Activity>>(linked, result, "The wallet's list shows the contacts at once")
+
+        val ids = argumentCaptor<String>()
+        val updated = argumentCaptor<Activity>()
+        verify(coreService.activity, times(2)).update(ids.capture(), updated.capture())
+        assertEquals(listOf("sent", "received"), ids.allValues)
+        assertEquals(setOf<String?>(PAYEE), updated.allValues.map { (it as Activity.Onchain).v1.contact }.toSet())
+    }
+
+    @Test
+    fun `a kept contact Core couldn't store fails the merge, to be tried again, but not the snapshot`() = test {
+        val row = baseOnchainActivity.copy(id = "row", txId = "row", walletId = HARDWARE_WALLET_ID)
+        val activities = listOf(Activity.Onchain(row))
+        val contacts = mapOf(scopedActivityId(HARDWARE_WALLET_ID, "row") to PAYEE)
+        stubActivities(activities)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(hwActivityContacts = contacts)))
+        whenever(coreService.activity.replaceHwSnapshot(any(), any(), any(), any()))
+            .thenReturn(HwSnapshotResult(activities, removedActivities = false))
+        whenever(coreService.activity.getActivity("row", HARDWARE_WALLET_ID)).thenReturn(activities.single())
+        whenever(coreService.activity.update(eq("row"), any())).thenThrow(RuntimeException("Core write failed"))
+
+        assertTrue(sut.keepHardwareContacts(contacts, removed = emptySet()).isFailure)
+        assertEquals<List<Activity>>(
+            activities,
+            sut.persistHwSnapshot(HARDWARE_WALLET_ID, activities, emptyList()).getOrThrow(),
+        )
+    }
+
+    @Test
+    fun `a payment with a contact of its own keeps that one over another device's`() = test {
+        val own = scopedActivityId(HARDWARE_WALLET_ID, "own")
+        val waiting = scopedActivityId(HARDWARE_WALLET_ID, "waiting")
+        val row = baseOnchainActivity.copy(id = "own", walletId = HARDWARE_WALLET_ID, contact = PAYEE)
+        stubActivities(listOf(Activity.Onchain(row)))
+
+        sut.keepHardwareContacts(mapOf(own to "theirs", waiting to "theirs"), removed = emptySet()).getOrThrow()
+
+        verify(cacheStore).keepHwActivityContacts(mapOf(own to PAYEE, waiting to "theirs"), removed = emptySet())
+    }
+
+    @Test
+    fun `a contact removed on another device is kept no longer, but one a payment shows here stays`() = test {
+        val ids = listOf("own", "waiting", "other").map { scopedActivityId(HARDWARE_WALLET_ID, it) }
+        val (own, waiting) = ids
+        val row = baseOnchainActivity.copy(id = "own", walletId = HARDWARE_WALLET_ID, contact = PAYEE)
+        stubActivities(listOf(Activity.Onchain(row)))
+        whenever(cacheStore.data)
+            .thenReturn(flowOf(AppCacheData(hwActivityContacts = ids.associateWith { PAYEE })))
+        val unknown = scopedActivityId(HARDWARE_WALLET_ID, "unknown")
+
+        sut.keepHardwareContacts(emptyMap(), removed = setOf(own, waiting, unknown)).getOrThrow()
+        verify(cacheStore).keepHwActivityContacts(mapOf(own to PAYEE), removed = setOf(waiting))
+
+        sut.keepHardwareContacts(emptyMap(), removed = setOf(unknown)).getOrThrow()
+        verify(cacheStore, times(1)).keepHwActivityContacts(any(), any())
+    }
+
+    @Test
+    fun `contacts moved to a jade's new id are set on its payments and backed up`() = test {
+        val row = baseOnchainActivity.copy(id = "row", txId = "row", walletId = HARDWARE_WALLET_ID)
+        val own = row.copy(id = "own", txId = "own", contact = "own")
+        val shown = mapOf(scopedActivityId(HARDWARE_WALLET_ID, "own") to "own")
+        val other = row.copy(walletId = "jade:other", contact = "other")
+        stubActivities(listOf(row, own, other).map { Activity.Onchain(it) })
+        whenever(cacheStore.moveHwActivityContacts("jade:older", HARDWARE_WALLET_ID, shown)).thenReturn(true)
+        val moved = mapOf(scopedActivityId(HARDWARE_WALLET_ID, "row") to PAYEE)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(hwActivityContacts = moved)))
+        whenever(coreService.activity.getActivity("row", HARDWARE_WALLET_ID)).thenReturn(Activity.Onchain(row))
+        val before = sut.activityTagsChanged.value
+
+        sut.moveHardwareContacts("jade:older", HARDWARE_WALLET_ID).getOrThrow()
+
+        verify(coreService.activity).update(eq("row"), argThat { this is Activity.Onchain && v1.contact == PAYEE })
+        assertTrue(sut.activityTagsChanged.value != before)
+    }
+
+    @Test
+    fun `without a hardware wallet a metadata backup reads no payments for their contacts`() = test {
+        val kept = mapOf(scopedActivityId(HARDWARE_WALLET_ID, "waiting") to PAYEE)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(hwActivityContacts = kept)))
+        stubActivities(emptyList())
+
+        assertEquals(kept, sut.getHardwareContacts().getOrThrow())
+
+        verify(coreService.activity, never()).get(
+            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `the hardware contacts to back up are the payments' own and those still waiting for theirs`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(mock<KnownDevice>()))
+        val row = baseOnchainActivity.copy(id = "row", walletId = HARDWARE_WALLET_ID, contact = PAYEE)
+        val own = baseOnchainActivity.copy(id = "own", walletId = WalletScope.default, contact = PAYEE)
+        stubActivities(listOf(row, row.copy(id = "plain", contact = null), own).map { Activity.Onchain(it) })
+        val waiting = scopedActivityId(HARDWARE_WALLET_ID, "waiting")
+        val shown = scopedActivityId(HARDWARE_WALLET_ID, "row")
+        whenever(cacheStore.data).thenReturn(
+            flowOf(AppCacheData(hwActivityContacts = mapOf(waiting to "kept", shown to "replaced since"))),
+        )
+
+        assertEquals(mapOf(waiting to "kept", shown to PAYEE), sut.getHardwareContacts().getOrThrow())
+    }
+
+    @Test
+    fun `only a hardware payment's contact change calls for a metadata backup`() = test {
+        listOf(WalletScope.default to false, HARDWARE_WALLET_ID to true).forEach { (wallet, expected) ->
+            val row = Activity.Onchain(baseOnchainActivity.copy(id = "row", walletId = wallet, contact = null))
+            whenever(coreService.activity.getActivity("row", wallet)).thenReturn(row)
+            val before = sut.activityTagsChanged.value
+            sut.setContact(PAYEE, "row", syncLdkPayments = false, walletId = wallet).getOrThrow()
+            assertEquals(expected, sut.activityTagsChanged.value != before, "set in '$wallet'")
+        }
+    }
+
+    @Test
+    fun `a paid request's note is kept and shown on the payment recorded already`() = test {
+        whenever(coreService.activity.setStoredNoteIfEmpty("hash", WalletScope.default, "Dinner")).thenReturn(true)
+
+        sut.setRequestNote("hash", "Dinner").getOrThrow()
+
+        verify(cacheStore).addPaykitRequestNote("hash", "Dinner")
+        assertTrue(sut.activitiesChanged.value > 0L)
     }
 
     @Test
@@ -1032,6 +1461,39 @@ class ActivityRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verify(coreService.activity).update(activityId, testActivity)
+    }
+
+    @Test
+    fun `insertMissing adds an activity of the open wallet, unless the user deleted it`() = test {
+        whenever { coreService.activity.insertMissing(any(), any()) }.thenReturn(true)
+        val deletions = listOf(emptyList(), listOf("activity1"))
+        for (deleted in deletions) {
+            whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(deletedActivities = deleted)))
+
+            assertTrue(sut.insertMissing(testActivity).isSuccess)
+        }
+
+        val isCurrent = argumentCaptor<() -> Boolean>()
+        verify(coreService.activity).insertMissing(eq(listOf(testActivity)), isCurrent.capture())
+        assertTrue(isCurrent.firstValue())
+        connectionRecovery.withIdentityChange {}
+        assertFalse(isCurrent.firstValue(), "The wallet was wiped before the activity was written")
+        verify(coreService.activity, never()).upsert(any(), any())
+    }
+
+    @Test
+    fun `insertMissing adds nothing during a wipe, and tells only of an activity it added`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        val before = sut.activitiesChanged.value
+
+        connectionRecovery.withIdentityChange { assertTrue(sut.insertMissing(testActivity).isSuccess) }
+        verify(coreService.activity, never()).insertMissing(any(), any())
+
+        for (isInserted in listOf(false, true)) {
+            whenever { coreService.activity.insertMissing(any(), any()) }.thenReturn(isInserted)
+            assertTrue(sut.insertMissing(testActivity).isSuccess)
+            assertEquals(isInserted, sut.activitiesChanged.value != before)
+        }
     }
 
     @Test
@@ -1458,6 +1920,68 @@ class ActivityRepoTest : BaseUnitTest() {
 
         assertTrue(sut.mergeStoredBackup(stored).getOrThrow())
         verify(coreService.activity).setStoredNoteIfEmpty("activity1", "wallet0", "lunch")
+    }
+
+    @Test
+    fun `mergeStoredBackup gives a payment without a contact here the other device's`() = test {
+        val own = createOnchainActivity(id = "payment-id", txId = "shared-tx")
+        stubActivities(listOf(own))
+        stubNothingElseToMerge()
+        whenever(coreService.activity.setStoredContactIfNone("payment-id", own.v1.walletId, PAYEE)).thenReturn(true)
+        // bitkit-ios keys it by its txid.
+        val remote = createOnchainActivity(id = "shared-tx", txId = "shared-tx", contact = PAYEE)
+
+        assertTrue(sut.mergeStoredBackup(storedBackup(remote)).getOrThrow())
+
+        verify(coreService.activity).setStoredContactIfNone("payment-id", own.v1.walletId, PAYEE)
+    }
+
+    @Test
+    fun `mergeStoredBackup offers the contact of a payment missing here, which a sync can store first`() = test {
+        stubActivities(emptyList())
+        stubNothingElseToMerge()
+        val remote = createOnchainActivity(id = "missing", txId = "missing-tx", contact = PAYEE)
+
+        sut.mergeStoredBackup(storedBackup(remote)).getOrThrow()
+
+        inOrder(coreService.activity) {
+            verify(coreService.activity).insertMissing(listOf(remote))
+            verify(coreService.activity).setStoredContactIfNone("missing", remote.v1.walletId, PAYEE)
+        }
+    }
+
+    @Test
+    fun `mergeStoredBackup keeps the contact a payment has here and leaves out one or a payment removed here`() = test {
+        val linked = createOnchainActivity(id = "linked", txId = "linked-tx", contact = "pubkyother")
+        val unlinked = createOnchainActivity(id = "unlinked", txId = "unlinked-tx")
+        val open = createOnchainActivity(id = "open", txId = "open-tx")
+        stubActivities(listOf(linked, unlinked, open))
+        stubNothingElseToMerge()
+        val deleted = createOnchainActivity(id = "deleted", txId = "deleted-tx")
+        val cache = AppCacheData(
+            detachedActivityContacts = setOf(scopedActivityId(unlinked.v1.walletId, "unlinked")),
+            deletedActivities = listOf(scopedActivityId(deleted.v1.walletId, "deleted")),
+        )
+        whenever(cacheStore.data).thenReturn(flowOf(cache))
+        val remote = listOf(linked, unlinked, open, deleted).map { Activity.Onchain(it.v1.copy(contact = PAYEE)) }
+
+        sut.mergeStoredBackup(storedBackup(*remote.toTypedArray())).getOrThrow()
+
+        verify(coreService.activity, times(1)).setStoredContactIfNone(any(), any(), any())
+        verify(coreService.activity).setStoredContactIfNone("open", open.v1.walletId, PAYEE)
+    }
+
+    private fun storedBackup(vararg activities: Activity) = ActivityBackupV1(
+        createdAt = 1L,
+        activities = activities.toList(),
+        activityTags = emptyList(),
+        closedChannels = emptyList(),
+    )
+
+    private suspend fun stubNothingElseToMerge() {
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        whenever(coreService.activity.setStoredContactIfNone(any(), any(), any())).thenReturn(false)
     }
 
     @Test
@@ -2107,5 +2631,6 @@ class ActivityRepoTest : BaseUnitTest() {
 
     private companion object {
         const val HARDWARE_WALLET_ID = "trezor:abc123"
+        const val PAYEE = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
     }
 }

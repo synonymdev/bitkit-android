@@ -74,7 +74,6 @@ fun DrawerMenu(
     rootNavController: NavController,
     hasSeenWidgetsIntro: Boolean,
     hasSeenShopIntro: Boolean,
-    onBeforeNavigate: (Routes?) -> Unit,
     showWidgets: Boolean,
     profileIdentityExists: Flow<Boolean?>,
     modifier: Modifier = Modifier,
@@ -83,9 +82,10 @@ fun DrawerMenu(
     onOpenWidgetsSheet: () -> Unit = {},
     hasSeenProfileIntro: Boolean = false,
     hasSeenContactsIntro: Boolean = false,
-    hasContacts: Boolean = false,
+    areContactsConfirmedEmpty: Boolean = false,
     isProfileAuthenticated: Boolean = false,
     isPaykitEnabled: Boolean = false,
+    arePaykitPaymentsOn: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
 
@@ -121,73 +121,50 @@ fun DrawerMenu(
             drawerState = drawerState,
             onClickAddWidget = {
                 if (!hasSeenWidgetsIntro) {
-                    onBeforeNavigate(Routes.WidgetsIntro)
                     rootNavController.navigateIfNotCurrent(Routes.WidgetsIntro)
                 } else {
                     if (showWidgets) {
-                        onBeforeNavigate(Routes.Home)
                         onOpenWidgetsHome()
                     } else {
-                        onBeforeNavigate(null)
                         onOpenWidgetsSheet()
                     }
                 }
             },
             onClickShop = {
                 if (!hasSeenShopIntro) {
-                    onBeforeNavigate(Routes.ShopIntro)
                     rootNavController.navigateIfNotCurrent(Routes.ShopIntro)
                 } else {
-                    onBeforeNavigate(Routes.ShopDiscover)
                     rootNavController.navigateIfNotCurrent(Routes.ShopDiscover)
                 }
             },
             onClickContacts = {
                 when {
-                    !isPaykitEnabled -> {
-                        onBeforeNavigate(Routes.Contacts())
-                        rootNavController.navigateIfNotCurrent(Routes.Contacts())
-                    }
+                    !arePaykitPaymentsOn -> rootNavController.navigateIfNotCurrent(Routes.Contacts())
 
-                    !hasSeenContactsIntro && !hasContacts -> {
-                        onBeforeNavigate(Routes.ContactsIntro)
+                    // Only once the contacts are known to be none: while they load, the list shows its loading state.
+                    !hasSeenContactsIntro && areContactsConfirmedEmpty ->
                         rootNavController.navigateIfNotCurrent(Routes.ContactsIntro)
-                    }
 
-                    isProfileAuthenticated -> {
-                        onBeforeNavigate(Routes.Contacts())
-                        rootNavController.navigateIfNotCurrent(Routes.Contacts())
-                    }
+                    isProfileAuthenticated -> rootNavController.navigateIfNotCurrent(Routes.Contacts())
 
                     else -> scope.launch {
-                        rootNavController.navigateToProfile(
-                            profileIdentityExists,
-                            hasSeenProfileIntro,
-                            onBeforeNavigate,
-                        )
+                        rootNavController.navigateToProfile(profileIdentityExists, hasSeenProfileIntro)
                     }
                 }
             },
             onClickProfile = {
                 if (!isPaykitEnabled) {
-                    onBeforeNavigate(Routes.Profile)
                     rootNavController.navigateIfNotCurrent(Routes.Profile)
                 } else {
                     scope.launch {
-                        rootNavController.navigateToProfile(
-                            profileIdentityExists,
-                            hasSeenProfileIntro,
-                            onBeforeNavigate,
-                        )
+                        rootNavController.navigateToProfile(profileIdentityExists, hasSeenProfileIntro)
                     }
                 }
             },
             onClickWallet = {
-                onBeforeNavigate(Routes.Home)
                 onOpenWalletHome()
             },
-            showSubscriptions = isPaykitEnabled,
-            onBeforeNavigate = onBeforeNavigate,
+            showSubscriptions = arePaykitPaymentsOn,
         )
     }
 }
@@ -201,8 +178,7 @@ private fun Menu(
     onClickContacts: () -> Unit,
     onClickProfile: () -> Unit,
     onClickWallet: () -> Unit,
-    showSubscriptions: Boolean,
-    onBeforeNavigate: (Routes?) -> Unit,
+    showSubscriptions: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
 
@@ -234,7 +210,6 @@ private fun Menu(
                 label = stringResource(R.string.wallet__drawer__activity),
                 iconRes = R.drawable.ic_heartbeat,
                 onClick = {
-                    onBeforeNavigate(Routes.AllActivity)
                     rootNavController.navigateIfNotCurrent(Routes.AllActivity)
                     scope.launch { drawerState.close() }
                 },
@@ -246,9 +221,7 @@ private fun Menu(
                     label = stringResource(R.string.subscriptions__title),
                     iconRes = R.drawable.ic_arrows_clockwise,
                     onClick = {
-                        val route = Routes.Subscriptions()
-                        onBeforeNavigate(route)
-                        rootNavController.navigateIfNotCurrent(route)
+                        rootNavController.navigateIfNotCurrent(Routes.Subscriptions())
                         scope.launch { drawerState.close() }
                     },
                     modifier = Modifier.testTag("DrawerSubscriptions")
@@ -299,7 +272,6 @@ private fun Menu(
                 label = stringResource(R.string.wallet__drawer__support),
                 iconRes = R.drawable.ic_chats_circle,
                 onClick = {
-                    onBeforeNavigate(Routes.Support)
                     rootNavController.navigateIfNotCurrent(Routes.Support)
                     scope.launch { drawerState.close() }
                 },
@@ -310,7 +282,6 @@ private fun Menu(
                 label = stringResource(R.string.wallet__drawer__settings),
                 iconRes = R.drawable.ic_settings,
                 onClick = {
-                    onBeforeNavigate(Routes.Settings)
                     rootNavController.navigateIfNotCurrent(Routes.Settings)
                     scope.launch { drawerState.close() }
                 },
@@ -324,7 +295,6 @@ private fun Menu(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickableAlpha {
-                        onBeforeNavigate(Routes.AppStatus)
                         rootNavController.navigateIfNotCurrent(Routes.AppStatus)
                         scope.launch { drawerState.close() }
                     }
@@ -417,7 +387,6 @@ private fun Preview() {
                 drawerState = rememberDrawerState(initialValue = DrawerValue.Open),
                 hasSeenWidgetsIntro = false,
                 hasSeenShopIntro = false,
-                onBeforeNavigate = {},
                 showWidgets = true,
                 modifier = Modifier.align(Alignment.TopEnd)
             )

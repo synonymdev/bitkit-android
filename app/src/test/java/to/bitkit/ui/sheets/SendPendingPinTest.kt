@@ -37,7 +37,6 @@ import to.bitkit.repositories.OnchainSendAttemptStore
 import to.bitkit.repositories.OnchainSendCoordinator
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendOutcome
-import to.bitkit.repositories.PaykitPaymentProofRepo
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PreparedOnchainSend
 import to.bitkit.services.LightningService
@@ -79,7 +78,6 @@ class SendPendingPinTest {
     private val coordinator = OnchainSendCoordinator(store, Sender(), Dispatchers.Unconfined)
     private val lightningRepo = mock<LightningRepo> { on { onchainSendAttemptUpdates } doReturn MutableStateFlow(0L) }
     private val activityRepo = mock<ActivityRepo>()
-    private val proofRepo = mock<PaykitPaymentProofRepo>()
     private val settings = mock<SettingsViewModel> {
         on { isPinEnabled } doReturn MutableStateFlow(true)
         on { isPinForPaymentsEnabled } doReturn MutableStateFlow(true)
@@ -96,11 +94,10 @@ class SendPendingPinTest {
         whenever { keychain.upsertString(eq(Keychain.Key.ONCHAIN_SEND_ATTEMPT.name), any(), any()) }
             .doSuspendableAnswer { savedAttempt = it.getArgument(1) }
         whenever { lightningRepo.currentOnchainSendAttempt() }.doSuspendableAnswer { store.current() }
-        whenever { proofRepo.isSparkExitFunding(any()) }.thenReturn(false)
-        whenever { proofRepo.onchainRequestHasEnded(any()) }.thenReturn(false)
+        whenever { lightningRepo.isSparkExitFunding(any()) }.thenReturn(false)
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any(), any()) }
             .thenReturn(Result.failure(IllegalStateException("not found")))
-        viewModel = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo, proofRepo)
+        viewModel = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo, mock())
     }
 
     @After
@@ -210,13 +207,13 @@ class SendPendingPinTest {
                                 onRecovered = { _, _ -> },
                                 savedStateHandle = it.savedStateHandle,
                                 onNavigateToPin = { navController.navigateTo(SendRoute.RecoveryPinCheck) },
-                                beginPaymentReview = { {} },
                             )
                         }
                         composable<SendRoute.RecoveryPinCheck> {}
                         composable<SendRoute.Confirm> {}
                         composable<SendRoute.Amount> {}
                         composable<SendRoute.QuickPay> {}
+                        composable<SendRoute.UsdtReview> {}
                         composable<SendRoute.WithdrawConfirm> {}
                         composable<SendRoute.Error> {}
                     }

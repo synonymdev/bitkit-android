@@ -120,59 +120,6 @@ class UsdtPreferencesRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `default off never publishes the USDT receiving option`() {
-        assertFalse(PublicPaykitRepo.isUsdtPaymentOptionEnabled(SettingsData(), UsdtWalletState()))
-        assertFalse(
-            PublicPaykitRepo.isUsdtPaymentOptionEnabled(
-                SettingsData(usdtPreference = UsdtPreference.DISABLED),
-                UsdtWalletState()
-            )
-        )
-    }
-
-    @Test
-    fun `restored funds or pending transfers keep a declined wallet enabled without changing consent`() = test {
-        settings.value = SettingsData(usdtPreference = UsdtPreference.DISABLED)
-        val pending: UsdtTransfer = mock { on { status } doReturn UsdtTransferStatus.PENDING }
-        for (state in listOf(
-            UsdtWalletState(balance = 1u),
-            UsdtWalletState(balance = 0u, transfers = persistentListOf(pending)),
-        )) {
-            wallet.value = state
-            assertTrue(repo.enabled.first())
-            assertFalse(repo.canDisable.first())
-            assertTrue(repo.setEnabled(false).isFailure)
-            assertTrue(PublicPaykitRepo.isUsdtPaymentOptionEnabled(settings.value, state))
-            assertEquals(UsdtPreference.DISABLED, settings.value.usdtPreference)
-        }
-        wallet.value = UsdtWalletState(balance = 0u)
-        assertFalse(repo.enabled.first())
-        assertTrue(repo.canDisable.first())
-    }
-
-    @Test
-    fun `settled history with an unavailable balance does not enable a declined wallet`() = test {
-        settings.value = SettingsData(usdtPreference = UsdtPreference.DISABLED)
-        val settled: UsdtTransfer = mock { on { status } doReturn UsdtTransferStatus.CONFIRMED }
-        val service: UsdtService = mock()
-        val coreWallet: UsdtWallet = mock()
-        whenever(service.wallet()).thenReturn(coreWallet)
-        whenever(coreWallet.receiveAddress()).thenReturn("wallet-address")
-        whenever(coreWallet.receiveUri()).thenReturn("wallet-uri")
-        whenever(coreWallet.history()).thenReturn(listOf(settled))
-        whenever(coreWallet.balance()).thenAnswer { throw AppError("offline") }
-        val usdt = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
-        assertTrue(usdt.refresh(history = false).isFailure)
-        val preferences = UsdtPreferencesRepo(settingsStore, usdt, testDispatcher)
-        assertEquals(null, usdt.state.value.balance)
-        assertEquals(1, usdt.state.value.transfers.size)
-        assertTrue(preferences.visible.first())
-        assertFalse(preferences.enabled.first())
-        assertFalse(preferences.canDisable.first())
-        assertFalse(PublicPaykitRepo.isUsdtPaymentOptionEnabled(settings.value, usdt.state.value))
-    }
-
-    @Test
     fun `disable check refreshes a previously pending deposit after it settles`() = test {
         val service: UsdtService = mock()
         val coreWallet: UsdtWallet = mock()

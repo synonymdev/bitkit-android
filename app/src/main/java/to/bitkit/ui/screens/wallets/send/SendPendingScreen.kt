@@ -38,10 +38,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.SavedStateHandle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
-import to.bitkit.ext.withPaymentReview
 import to.bitkit.models.Toast
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.OnchainPreparedReceipt
@@ -96,7 +94,6 @@ fun SendPendingScreen(
     onRecovered: (String, Long) -> Unit,
     savedStateHandle: SavedStateHandle,
     onNavigateToPin: () -> Unit,
-    beginPaymentReview: () -> (() -> Unit),
     onRecoveredTransfer: (OnchainSendAttempt) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -127,7 +124,7 @@ fun SendPendingScreen(
     AbandonExpiredPayment(
         abandonError = uiState.abandonErrorMessage(),
         isAbandoned = uiState.abandoned,
-        note = uiState.abandonableAttempt.abandonNote(),
+        note = uiState.abandonNote(),
         showConfirmation = showAbandonConfirmation,
         onConfirm = { requiresPin, useBiometrics ->
             showAbandonConfirmation = false
@@ -148,16 +145,14 @@ fun SendPendingScreen(
         savedStateHandle,
         onNavigateToPin,
         viewModel,
-        beginPaymentReview,
-        showAbandonConfirmation,
         { rate, approve -> viewModel.retryOriginal(rate) { attempt, fee -> retryOriginal(attempt, fee, approve) } },
     ) { onRetry ->
         SendPendingContent(
-            amount = if (observeResolution || isOnchain) uiState.amount else amount,
+            amount = if (observeResolution || isOnchain) uiState.amount else amount.takeIf { it > 0 },
             isOnchain = isOnchain,
             activityId = uiState.activityId,
             txid = uiState.currentTxid ?: txid,
-            refusalReason = refusalReason,
+            refusalReason = refusalReason ?: uiState.refusalReason,
             onClose = onClose,
             onViewDetails = onViewDetails,
             canRetry = uiState.canRetry,
@@ -213,9 +208,9 @@ private fun AbandonExpiredPayment(
 }
 
 @StringRes
-private fun OnchainSendAttempt?.abandonNote(): Int = when {
-    this?.isBlocktankFunding == true -> R.string.wallet__send_pending__abandon_transfer_note
-    this?.mayFundSparkExit == true -> R.string.wallet__send_pending__abandon_exit_note
+private fun SendPendingUiState.abandonNote(): Int = when {
+    abandonableAttempt?.isBlocktankFunding == true -> R.string.wallet__send_pending__abandon_transfer_note
+    abandonableAttempt?.mayFundSparkExit == true && !isPaykitSend -> R.string.wallet__send_pending__abandon_exit_note
     else -> R.string.wallet__send_pending__abandon_note
 }
 
@@ -247,8 +242,6 @@ private fun RecoveryAuthorization(
     savedStateHandle: SavedStateHandle,
     onNavigateToPin: () -> Unit,
     viewModel: SendPendingViewModel,
-    beginPaymentReview: () -> (() -> Unit),
-    showAbandonConfirmation: Boolean,
     retryOriginal: (ULong, suspend (OnchainPreparedReceipt, List<SanityWarning>) -> Unit) -> Unit,
     content: @Composable (() -> Unit) -> Unit,
 ) {
@@ -260,13 +253,6 @@ private fun RecoveryAuthorization(
     val isBiometricEnabled by settings.isBiometricEnabled.collectAsStateWithLifecycle()
     val canUseBiometrics = appViewModel?.canUseBiometrics?.collectAsStateWithLifecycle()?.value == true
     val isBiometrySupported = rememberBiometricAuthSupported()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val reviewing = (showFeeApproval && uiState.recoveryAttempt != null) ||
-        showAbandonConfirmation || uiState.recoveryApproval != null
-    LaunchedEffect(reviewing, lifecycle, beginPaymentReview) {
-        if (!reviewing) return@LaunchedEffect
-        lifecycle.withPaymentReview(beginPaymentReview)
-    }
     LaunchedEffect(savedStateHandle) { viewModel.followRecoveryPin(savedStateHandle) }
     LaunchedEffect(uiState.recoveryApproval) {
         if (viewModel.openRecoveryPin()) onNavigateToPin()
@@ -392,7 +378,8 @@ private fun RecoveryRecipient(address: String, amountSats: Long) {
 
 @Composable
 internal fun SendPendingContent(
-    amount: Long,
+    /** In bitcoin, null for a payment in USDT. */
+    amount: Long?,
     isOnchain: Boolean,
     activityId: String?,
     onClose: () -> Unit,
@@ -428,7 +415,7 @@ internal fun SendPendingContent(
                     .verticalScroll(rememberScrollState()),
             ) {
                 VerticalSpacer(16.dp)
-                BalanceHeaderView(sats = amount, modifier = Modifier.fillMaxWidth())
+                amount?.let { BalanceHeaderView(sats = it, modifier = Modifier.fillMaxWidth()) }
                 recoveryError?.let {
                     VerticalSpacer(16.dp)
                     BodyM(it, color = Colors.White64)

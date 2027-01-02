@@ -26,11 +26,13 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import to.bitkit.R
 import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.shared.util.blockPointerInputPassthrough
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.withAccent
 
+/** Covers a screen while the phone is offline. It takes the taps, so none reaches what the user can't see. */
 @Composable
 fun ConnectionIssuesView(
     titleText: String,
@@ -39,6 +41,7 @@ fun ConnectionIssuesView(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .blockPointerInputPassthrough()
             .gradientBackground()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)

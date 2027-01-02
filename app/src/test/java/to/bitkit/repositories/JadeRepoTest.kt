@@ -66,7 +66,6 @@ class JadeRepoTest : BaseUnitTest() {
     private val hwWalletStore = mock<HwWalletStore>()
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
     private val activityRepo = mock<ActivityRepo>()
-    private val paykitPaymentProofRepo = mock<PaykitPaymentProofRepo>()
     private val externalDisconnect = MutableSharedFlow<String>(extraBufferCapacity = 1)
     private val transportRestored = MutableSharedFlow<TransportType>(extraBufferCapacity = 1)
 
@@ -117,6 +116,9 @@ class JadeRepoTest : BaseUnitTest() {
         whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(emptySet())
         whenever { hwWalletStore.loadKnownDevices() }.thenReturn(emptyList())
         whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
+        whenever { activityRepo.getHardwareContacts() }.thenReturn(Result.success(emptyMap()))
+        whenever { activityRepo.moveHardwareContacts(any(), any()) }.thenReturn(Result.success(Unit))
+        whenever { activityRepo.replaceHardwareContacts(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { jadeService.isConnected() }.thenReturn(false)
         whenever { jadeService.listDevices() }.thenReturn(emptyList())
         whenever { jadeService.getAccountExport(any(), any(), any()) }.thenReturn(accountExport())
@@ -804,6 +806,7 @@ class JadeRepoTest : BaseUnitTest() {
         assertEquals(WALLET_ID, wired.walletId)
         assertEquals(null, wired.customLabel)
         verify(hwWalletStore, atLeastOnce()).setPendingName(LEGACY_WALLET_ID, null)
+        verify(activityRepo).replaceHardwareContacts(LEGACY_WALLET_ID, emptyMap())
         verify(activityRepo).deleteForWallet(LEGACY_WALLET_ID)
         verify(preActivityMetadataRepo, never()).moveWalletMetadata(any(), any())
         verify(hwWalletStore).clearDroppedJadeWalletId(WALLET_ID)
@@ -971,17 +974,19 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wired connect moves a pending payment off the older id to the wallet id`() = test {
+    fun `a wired connect after a qr add moves the older id's payment contacts too, without any tag`() = test {
         stubWiredConnectAfterQrAdd()
-        whenever { paykitPaymentProofRepo.hardwareWalletIds() }.thenReturn(setOf(LEGACY_WALLET_ID, "trezor:other"))
+        whenever { preActivityMetadataRepo.moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID) }
+            .thenReturn(Result.success(false))
+        whenever { activityRepo.getHardwareContacts() }
+            .thenReturn(Result.success(mapOf("$LEGACY_WALLET_ID:row" to "pubkyalice")))
         val sut = createRepo()
         sut.scan()
 
         sut.connect(USB_PATH).getOrThrow()
         advanceUntilIdle()
 
-        verify(paykitPaymentProofRepo).moveHardwareProofs(fromWalletId = LEGACY_WALLET_ID, toWalletId = WALLET_ID)
-        verify(paykitPaymentProofRepo, never()).moveHardwareProofs(eq("trezor:other"), any())
+        verify(activityRepo).moveHardwareContacts(LEGACY_WALLET_ID, WALLET_ID)
     }
 
     @Test
@@ -1009,9 +1014,8 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wired connect leaves the tags and payments of an older id another pairing still holds`() = test {
+    fun `a wired connect leaves the tags of an older id another pairing still holds`() = test {
         stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID)
-        whenever { paykitPaymentProofRepo.hardwareWalletIds() }.thenReturn(setOf(LEGACY_WALLET_ID))
         whenever { hwWalletStore.loadKnownDevices() }.thenReturn(listOf(knownUsb.copy(walletId = LEGACY_WALLET_ID)))
         val sut = createRepo()
         sut.scan()
@@ -1019,7 +1023,6 @@ class JadeRepoTest : BaseUnitTest() {
         sut.connect(USB_PATH).getOrThrow()
         advanceUntilIdle()
 
-        verify(paykitPaymentProofRepo, never()).moveHardwareProofs(any(), any())
         verify(preActivityMetadataRepo, never()).moveWalletMetadata(eq(LEGACY_WALLET_ID), any())
     }
 
@@ -1148,7 +1151,6 @@ class JadeRepoTest : BaseUnitTest() {
         hwWalletStore = hwWalletStore,
         preActivityMetadataRepo = preActivityMetadataRepo,
         activityRepo = { activityRepo },
-        paykitPaymentProofRepo = { paykitPaymentProofRepo },
         clock = Clock.System,
         ioDispatcher = testDispatcher,
     )
@@ -1241,6 +1243,34 @@ class JadeRepoTest : BaseUnitTest() {
 
         assertEquals(WALLET_ID, added.walletId)
         assertEquals(null, added.customLabel)
+    }
+
+    @Test
+    fun `a qr export finds the id that only payment contacts are kept under`() = test {
+        val prefix = if (Env.network == Network.BITCOIN) "xpub" else "tpub"
+        whenever { activityRepo.getHardwareContacts() }
+            .thenReturn(Result.success(mapOf("$LEGACY_WALLET_ID:row" to "pubkyalice")))
+        whenever(jadeService.deriveWalletId(any())).thenAnswer { call ->
+            if (call.getArgument<Map<String, String>>(0).size == 1) WALLET_ID else LEGACY_WALLET_ID
+        }
+        whenever { jadeService.parseAccountExport(any()) }
+            .thenReturn(qrExport(wpkh = "${prefix}NS", tr = "${prefix}TR"))
+        val sut = createRepo()
+
+        assertEquals(LEGACY_WALLET_ID, sut.addQrDevice(byteArrayOf()).getOrThrow().walletId)
+    }
+
+    @Test
+    fun `a jade's other ids include its native segwit one when it was paired under another`() = test {
+        whenever(jadeService.deriveWalletId(any())).thenAnswer { call ->
+            if (call.getArgument<Map<String, String>>(0).size == 1) WALLET_ID else LEGACY_WALLET_ID
+        }
+        // Without taproot two accounts are left, which don't give the native segwit id.
+        val xpubs = mapOf(NATIVE_SEGWIT_KEY to "tpubNS", "nestedSegwit" to "upubSH", TAPROOT_KEY to "tpubTR")
+        val sut = createRepo()
+
+        assertEquals(listOf(WALLET_ID), sut.olderWalletIds(xpubs, LEGACY_WALLET_ID))
+        assertEquals(listOf(LEGACY_WALLET_ID), sut.olderWalletIds(xpubs, WALLET_ID))
     }
 
     @Test

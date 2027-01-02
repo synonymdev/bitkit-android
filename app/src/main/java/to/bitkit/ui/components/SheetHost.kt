@@ -33,8 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import to.bitkit.models.SamRockSetupRequest
-import to.bitkit.repositories.PaykitPaymentRequest
-import to.bitkit.repositories.PaykitSubscriptionId
+import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.ui.screens.wallets.receive.ReceiveTab
 import to.bitkit.ui.shared.modifiers.clickableAlpha
@@ -56,17 +55,22 @@ enum class SheetHandlePlacement {
     ContentOverlay,
 }
 
-sealed interface AllowanceRoute {
-    data object Set : AllowanceRoute
-    data class Review(val entryId: String) : AllowanceRoute
-    data class Details(val entryId: String) : AllowanceRoute
+/** Answering or ending a subscription, by request key or sent request ID. */
+sealed interface SubscriptionRoute {
+    val id: String
+
+    data class Review(override val id: String) : SubscriptionRoute
+    data class Success(override val id: String) : SubscriptionRoute
+    data class Details(override val id: String) : SubscriptionRoute
+    data class Cancel(override val id: String) : SubscriptionRoute
 }
 
-sealed interface SubscriptionRoute {
-    data class Review(val id: PaykitSubscriptionId) : SubscriptionRoute
-    data class Success(val id: PaykitSubscriptionId) : SubscriptionRoute
-    data class Details(val id: PaykitSubscriptionId) : SubscriptionRoute
-    data class Cancel(val id: PaykitSubscriptionId) : SubscriptionRoute
+@Stable
+sealed interface AllowanceRoute {
+    /** Sets a new one, beside those [listed] on the screen it is added on, by ID. */
+    data class Set(val listed: List<String>) : AllowanceRoute
+    data class Review(val entryId: String) : AllowanceRoute
+    data class Details(val entryId: String) : AllowanceRoute
 }
 
 @Stable
@@ -74,7 +78,15 @@ sealed interface Sheet {
     data class Send(
         val route: SendRoute = SendRoute.Recipient,
         val hardwareWalletId: String? = null,
-        val preparingRequest: PaykitPaymentRequest? = null,
+
+        /** The contact's request it pays. */
+        val request: PaykitIncomingRequest? = null,
+
+        /** Whether it still waits for where and how [request] is paid. */
+        val isPreparing: Boolean = false,
+
+        /** Whether [request] is the first payment of a subscription the user just accepted. */
+        val isFirstPayment: Boolean = false,
     ) : Sheet
     data class Receive(
         val route: ReceiveRoute = ReceiveRoute.QR,
@@ -82,10 +94,21 @@ sealed interface Sheet {
         val hardwareWalletId: String? = null,
         val presentationId: String = UUID.randomUUID().toString(),
     ) : Sheet
+
+    data class CreateSubscription(val presentationId: String = UUID.randomUUID().toString()) : Sheet
+    data class Subscription(
+        val route: SubscriptionRoute,
+        val presentationId: String = UUID.randomUUID().toString(),
+    ) : Sheet
+
+    /** Setting, answering or ending an Allowance. */
+    data class Allowance(
+        val route: AllowanceRoute,
+        val presentationId: String = UUID.randomUUID().toString(),
+    ) : Sheet
+
+    /** The payment requests that wait for the user. */
     data object PaymentRequests : Sheet
-    data object CreateSubscription : Sheet
-    data class Subscription(val route: SubscriptionRoute) : Sheet
-    data class Allowance(val route: AllowanceRoute) : Sheet
     data class Pin(val route: PinRoute = PinRoute.Prompt()) : Sheet
     data object ChangePin : Sheet
     data object DisablePin : Sheet
@@ -98,6 +121,9 @@ sealed interface Sheet {
     data object ForceTransfer : Sheet
     data object ConnectionClosed : Sheet
     data object TransferUnavailable : Sheet
+
+    /** Starting contact payments again, as the settings open it. */
+    data object ContactRestart : Sheet
 
     /**
      * The Wear OS watch: pairing it, its state, unpairing and erasing it. With [pairNodeId] the sheet opens on a
@@ -123,6 +149,7 @@ sealed interface Sheet {
 /**@param priority Priority levels for timed sheets (higher number = higher priority)*/
 enum class TimedSheetType(val priority: Int) {
     APP_UPDATE(priority = 6),
+    CONTACT_RESTART(priority = 5),
     USDT(priority = 5),
     BACKUP(priority = 4),
     NOTIFICATIONS(priority = 3),
@@ -142,6 +169,8 @@ fun SheetHost(
     visibilityKey: Any? = null,
     onVisible: () -> Unit = {},
     dismissEnabled: Boolean = true,
+    // Told as the sheet begins to close, before its animation and onDismiss, and when it opens again after all.
+    onClosingChange: (Boolean) -> Unit = {},
     sheetHandlePlacement: SheetHandlePlacement = SheetHandlePlacement.ScaffoldSlot,
     sheetDragHandle: @Composable (() -> Unit)? = { SheetDragHandle() },
     scaffoldContainerColor: Color = MaterialTheme.colorScheme.surface,
@@ -156,6 +185,7 @@ fun SheetHost(
         sheetState = sheetState,
         dismissEnabled = dismissEnabled,
         shouldExpand = shouldExpand,
+        onClosingChange = onClosingChange,
     )
     val scaffoldState = rememberBottomSheetScaffoldState(
         bottomSheetState = resolvedSheetState,
@@ -236,12 +266,25 @@ private fun rememberSheetHostState(
     sheetState: SheetState?,
     dismissEnabled: Boolean,
     shouldExpand: Boolean,
+    onClosingChange: (Boolean) -> Unit,
 ): SheetState {
     val currentDismissEnabled by rememberUpdatedState(dismissEnabled)
     val currentShouldExpand by rememberUpdatedState(shouldExpand)
+    val currentOnClosingChange by rememberUpdatedState(onClosingChange)
+    var isHiding by remember { mutableStateOf(false) }
     return sheetState ?: rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
-        confirmValueChange = { currentDismissEnabled || !currentShouldExpand || it != SheetValue.Hidden },
+        confirmValueChange = {
+            val wasHiding = isHiding
+            when (it) {
+                // Asked as the sheet begins to hide and once more when it is off screen, where a no would keep it open.
+                SheetValue.Hidden -> (isHiding || currentDismissEnabled || !currentShouldExpand)
+                    .also { canHide -> isHiding = canHide }
+
+                SheetValue.Expanded -> true.also { isHiding = false }
+                SheetValue.PartiallyExpanded -> true
+            }.also { if (isHiding != wasHiding) currentOnClosingChange(isHiding) }
+        },
     )
 }
 

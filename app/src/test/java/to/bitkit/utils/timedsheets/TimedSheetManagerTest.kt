@@ -16,8 +16,10 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.components.TimedSheetType
+import to.bitkit.utils.timedsheets.sheets.ContactRestartTimedSheet
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -221,6 +223,41 @@ class TimedSheetManagerTest : BaseUnitTest() {
         assertNull(sut.currentSheet.value)
         verify(sheet).onShown()
         verify(sheet).onDismissed()
+    }
+
+    @Test
+    fun `contact payments are offered to start again for each loss while other sheets show once`() = test {
+        val accountLoss = mock<PaykitAccountLoss>()
+        whenever(accountLoss.asksUser()).thenReturn(true)
+        val other = mock<TimedSheetItem> {
+            on { type } doReturn TimedSheetType.HIGH_BALANCE
+            on { priority } doReturn TimedSheetType.HIGH_BALANCE.priority
+        }
+        whenever(other.shouldShow()).thenReturn(true)
+        sut.registerSheet(ContactRestartTimedSheet(accountLoss))
+        sut.registerSheet(other)
+        enterHome()
+        testScope.advanceTimeBy(2100)
+        assertEquals(listOf(TimedSheetType.CONTACT_RESTART), shownSheets)
+        verify(accountLoss).onUserAsked()
+
+        // The user was asked about this loss.
+        whenever(accountLoss.asksUser()).thenReturn(false)
+        repeat(2) {
+            sut.dismissCurrentSheet()
+            sut.reevaluate()
+            testScope.advanceTimeBy(2100)
+        }
+        assertEquals(listOf(TimedSheetType.CONTACT_RESTART, TimedSheetType.HIGH_BALANCE), shownSheets)
+
+        // The server lost the account again.
+        whenever(accountLoss.asksUser()).thenReturn(true)
+        sut.reevaluate()
+        testScope.advanceTimeBy(2100)
+        assertEquals(
+            listOf(TimedSheetType.CONTACT_RESTART, TimedSheetType.HIGH_BALANCE, TimedSheetType.CONTACT_RESTART),
+            shownSheets,
+        )
     }
 
     @Test

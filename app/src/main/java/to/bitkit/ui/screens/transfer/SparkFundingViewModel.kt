@@ -376,16 +376,31 @@ class SparkFundingViewModel @Inject constructor(
     private suspend fun send(quote: Quote) {
         val state = _uiState.value
         runSuspendCatching {
-            val outcome = lightningRepo.sendOnChain(
-                address = quote.address,
-                sats = quote.amountSats.toULong(),
-                speed = SPEED,
-                feeRates = quotedFeeRates,
-                isTransfer = true,
-                isMaxAmount = state.isMax,
-                // Savings never pay more than the Total the user confirmed, so a higher fee asks for another swipe.
-                approvedMiningFeeSats = quote.networkFeeSats.toULong(),
-            ).getOrThrow()
+            var isPrepared = false
+            var isMoving = false
+            val sent = try {
+                lightningRepo.sendOnChain(
+                    address = quote.address,
+                    sats = quote.amountSats.toULong(),
+                    speed = SPEED,
+                    feeRates = quotedFeeRates,
+                    isTransfer = true,
+                    isMaxAmount = state.isMax,
+                    // Savings never pay more than the Total the user confirmed, so a higher fee asks for another swipe.
+                    approvedMiningFeeSats = quote.networkFeeSats.toULong(),
+                    // Asked a last time right before it goes out, after what can still stop it, as its receipt's write.
+                    recheckBeforeSubmission = {
+                        if (isPrepared) {
+                            isMoving = true
+                            walletRepo.beginSparkMove()
+                        }
+                    },
+                    onPrepared = { isPrepared = true },
+                )
+            } finally {
+                if (isMoving) walletRepo.endSparkMove()
+            }
+            val outcome = sent.getOrThrow()
             if (outcome !is OnchainSendOutcome.Accepted) {
                 Logger.warn("Spark funding was not accepted: '$outcome'", context = TAG)
                 if (showRetainedFunding(quote, isThisSwipes = true)) return@runSuspendCatching
@@ -422,7 +437,10 @@ class SparkFundingViewModel @Inject constructor(
         _uiState.update { it.copy(isSending = false) }
     }
 
-    /** With [ceilingSats] 0, as for a funding no swipe on this screen approved, an early claim asks first. */
+    /**
+     * Follows the deposit, which is listed by now. With [ceilingSats] 0, as for a funding no swipe on this screen
+     * approved, an early claim asks first.
+     */
     private suspend fun onFundingAccepted(
         txid: String,
         amountSats: ULong,
@@ -431,7 +449,6 @@ class SparkFundingViewModel @Inject constructor(
     ) {
         val speed = _uiState.value.speed
         withContext(NonCancellable) {
-            sparkRepo.onDepositBroadcast(txid, amountSats)
             sparkRepo.followDepositClaim(txid, speed, ceilingSats)
         }
         Logger.info("Funded Spark with '$amountSats' sats in '$txid'", context = TAG)
@@ -475,7 +492,9 @@ class SparkFundingViewModel @Inject constructor(
                     it.attemptId == retained.attemptId && it.address == quote.address &&
                         it.hasPositiveEvidence && it.localFollowupComplete && it.txid != null
                 }
-            onFundingAccepted(requireNotNull(completed.txid), completed.amountSats, quote, ceilingSats)
+            val txid = requireNotNull(completed.txid)
+            sparkRepo.onDepositBroadcast(txid, completed.amountSats)
+            onFundingAccepted(txid, completed.amountSats, quote, ceilingSats)
         }
     }
 

@@ -1,5 +1,6 @@
 package to.bitkit.usecases
 
+import com.synonym.bitkitcore.FeeRates
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -20,11 +21,17 @@ import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.entities.TransferEntity
+import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.TransferType
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
@@ -35,6 +42,7 @@ import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.TransferRepo
+import to.bitkit.services.FetchedFeeRates
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.idleSparkRepo
 import kotlin.test.assertEquals
@@ -66,6 +74,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
                 val transfer = invocation.getArgument<TransferEntity>(0)
                 transfer.channelId
             }
+            whenever { lightningRepo.fetchFeeRates() }.thenReturn(fetchedRates(mid = 2u))
             whenever {
                 lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
             }.thenReturn(Result.success(1000uL))
@@ -728,6 +737,89 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         val balanceState = result.getOrThrow()
         assertEquals(0u, balanceState.maxSendOnchainSats)
     }
+
+    @Test
+    fun `should ask the fee service once for both savings limits`() = test {
+        stubSavings()
+        stubFeeAtRate()
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(90_000uL - 200uL, balanceState.channelFundableBalance)
+        assertEquals(80_000uL - 200uL, balanceState.maxSendOnchainSats)
+        verify(lightningRepo, times(1)).fetchFeeRates()
+
+        // The next read of the balance goes by new ones.
+        whenever { lightningRepo.fetchFeeRates() }.thenReturn(fetchedRates(mid = 3u))
+        assertEquals(80_000uL - 300uL, sut().getOrThrow().maxSendOnchainSats)
+    }
+
+    @Test
+    fun `should ask the fee service again for the second savings limit when the first got saved rates`() = test {
+        stubSavings()
+        stubFeeAtRate()
+        whenever { lightningRepo.fetchFeeRates() }
+            .thenReturn(fetchedRates(mid = 9u, isFresh = false), fetchedRates(mid = 2u))
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(90_000uL - 900uL, balanceState.channelFundableBalance)
+        assertEquals(80_000uL - 200uL, balanceState.maxSendOnchainSats)
+    }
+
+    @Test
+    fun `should use the fallback fee only for the savings limit that got no fee rates`() = test {
+        stubSavings()
+        stubFeeAtRate()
+        whenever { lightningRepo.fetchFeeRates() }
+            .thenReturn(Result.failure(Exception("No fee rates")), fetchedRates(mid = 2u))
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(90_000uL - 9_000uL, balanceState.channelFundableBalance)
+        assertEquals(80_000uL - 200uL, balanceState.maxSendOnchainSats)
+    }
+
+    @Test
+    fun `should use the fallback fee only for the savings limit whose estimate failed`() = test {
+        stubSavings()
+        whenever { lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull()) }
+            .thenReturn(Result.failure(Exception("Fee estimation failed")), Result.success(200uL))
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(90_000uL - 9_000uL, balanceState.channelFundableBalance)
+        assertEquals(80_000uL - 200uL, balanceState.maxSendOnchainSats)
+    }
+
+    @Test
+    fun `should ask for no fee rates when the default speed has its own`() = test {
+        stubSavings()
+        val speed = TransactionSpeed.Custom(4u)
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(defaultTransactionSpeed = speed)))
+        whenever { lightningRepo.estimateSendAllFee(anyOrNull(), eq(speed), anyOrNull()) }
+            .thenReturn(Result.success(400uL))
+
+        assertEquals(80_000uL - 400uL, sut().getOrThrow().maxSendOnchainSats)
+        verify(lightningRepo, never()).fetchFeeRates()
+    }
+
+    private suspend fun stubSavings() {
+        val balance = newBalanceDetails().copy(spendableOnchainBalanceSats = 80_000uL)
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever { lightningRepo.getChannelFundableBalance() }.thenReturn(90_000uL)
+    }
+
+    // 100 vbytes at the rate of the default speed.
+    private fun stubFeeAtRate() {
+        whenever { lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull()) }.doSuspendableAnswer {
+            Result.success(it.getArgument<FeeRates>(2).mid.toULong() * 100uL)
+        }
+    }
+
+    private fun fetchedRates(mid: UInt, isFresh: Boolean = true) =
+        Result.success(FetchedFeeRates(FeeRates(fast = 20u, mid = mid, slow = 1u), isFresh))
 
     @Test
     fun `should count both spending and savings transfers correctly`() = test {

@@ -14,8 +14,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.collections.immutable.ImmutableList
 import to.bitkit.R
+import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAsset
-import to.bitkit.repositories.MethodId
 import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.Colors
 
@@ -41,8 +41,8 @@ fun PaykitAcceptedMethods(
                     val selected = endpoints.any { it in selectedMethods }
                     NumberPadActionButton(
                         text = when (option) {
-                            PaykitPaymentOption.Savings -> stringResource(R.string.lightning__savings)
-                            PaykitPaymentOption.Spending -> stringResource(R.string.lightning__spending)
+                            PaykitPaymentOption.Savings -> stringResource(R.string.wallet__savings__title)
+                            PaykitPaymentOption.Spending -> stringResource(R.string.wallet__spending__title)
                             PaykitPaymentOption.Usdt -> "USDT"
                         },
                         color = when (option) {

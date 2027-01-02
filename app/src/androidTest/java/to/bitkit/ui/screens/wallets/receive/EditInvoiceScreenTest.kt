@@ -67,5 +67,6 @@ class EditInvoiceScreenTest {
         }
 
         composeTestRule.onNodeWithTag("PaymentRequestSendButton").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("ShowQrReceive").assertIsDisplayed()
     }
 }

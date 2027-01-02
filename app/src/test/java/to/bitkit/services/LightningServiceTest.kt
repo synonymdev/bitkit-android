@@ -12,12 +12,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Rule
@@ -61,6 +63,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.timeout
@@ -261,7 +264,7 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `refused Shop send retains guard until original proof cleanup succeeds`() = test {
+    fun `refused v0_1 Shop send releases its guard, as v0_2 keeps no v0_1 proof`() = test {
         val fixture = preparedJournal(shop = true)
         fixture.onSave = { saved ->
             if (saved.initialDispatchAttempted) {
@@ -270,18 +273,6 @@ class LightningServiceTest : BaseUnitTest() {
         }
         assertFailsWith<OnchainSendNotDispatchedError> { fixture.broadcast() }
         fixture.store.releaseBeforeDispatch(fixture.attempt.attemptId, 0)
-        val pending = requireNotNull(fixture.store.current())
-        assertTrue(pending.preparationPending)
-        assertFalse(pending.initialDispatchAttempted)
-        assertTrue(pending.candidateTxids.isEmpty())
-        assertFalse(fixture.store.releaseInterruptedShopPreparation { false })
-        assertEquals(pending, fixture.store.current())
-        assertTrue(
-            fixture.store.releaseInterruptedShopPreparation {
-                assertEquals(pending, fixture.read())
-                true
-            }
-        )
         assertNull(fixture.store.current())
         verify(fixture.native, never()).broadcast()
     }
@@ -891,6 +882,127 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send that was paid is told while a wallet sync is in progress`() = runBlocking {
+        val io = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val sut = createService(ioDispatcher = io)
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
+        whenever(node.payment(PAID_HASH)).thenReturn(paidSend())
+        try {
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            assertEquals(paidSend(), withTimeoutOrNull(VERIFY_TIMEOUT_MS) { sut.paidSend(PAID_HASH) })
+
+            releaseSync.countDown()
+            withTimeout(STOP_BOUND_MS) { sync.join() }
+        } finally {
+            releaseSync.countDown()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `a stopped node is released only once the look-up of a payment has ended`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-look-up-ldk")
+        // Two IO threads, so a release that skipped the look-up would not just queue behind its thread
+        val io = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val lookUpStarted = CountDownLatch(1)
+        val releaseLookUp = CountDownLatch(1)
+        val paid = paidSend()
+        whenever(node.payment(PAID_HASH)).doAnswer {
+            lookUpStarted.countDown()
+            releaseLookUp.await()
+            paid
+        }
+        try {
+            val lookUp = async(Dispatchers.Default) { sut.paidSend(PAID_HASH) }
+            assertTrue(lookUpStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            withTimeout(STOP_BOUND_MS) { sut.stop() }
+            assertTrue(sut.isNodeReleasePending)
+            verify(node, never()).destroy()
+
+            releaseLookUp.countDown()
+            val payment = withTimeout(STOP_BOUND_MS) {
+                sut.awaitNodeRelease()
+                lookUp.await()
+            }
+            assertEquals(paid, payment)
+            verify(node).destroy()
+        } finally {
+            releaseLookUp.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `a node being stopped is not asked for a payment`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-stopping-ldk")
+        val io = newSingleThreadDispatcher("test-stopping-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val stopStarted = CountDownLatch(1)
+        val releaseStop = CountDownLatch(1)
+        whenever(node.stop()).doAnswer {
+            stopStarted.countDown()
+            releaseStop.await()
+        }
+        whenever(node.payment(PAID_HASH)).thenReturn(paidSend())
+        try {
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            assertTrue(stopStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            assertNull(withTimeout(VERIFY_TIMEOUT_MS) { sut.paidSend(PAID_HASH) })
+
+            releaseStop.countDown()
+            withTimeout(STOP_BOUND_MS) { stop.join() }
+        } finally {
+            releaseStop.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `the node's own send of the invoice is read however it stands`() = test {
+        for (status in PaymentStatus.entries) {
+            val payment = paidSend().copy(status = status)
+            whenever(node.payment(PAID_HASH)).thenReturn(payment)
+            assertEquals(payment, sut.sentPayment(PAID_HASH))
+
+            whenever(node.payment(PAID_HASH)).thenReturn(payment.copy(direction = PaymentDirection.INBOUND))
+            assertNull(sut.sentPayment(PAID_HASH), "$status")
+        }
+    }
+
+    @Test
+    fun `only the node's own send of the invoice that went through counts as paid`() = test {
+        val others = listOf(
+            null,
+            paidSend().copy(direction = PaymentDirection.INBOUND),
+            paidSend().copy(status = PaymentStatus.PENDING),
+            paidSend().copy(status = PaymentStatus.FAILED),
+            paidSend(hash = "other"),
+            paidSend().copy(kind = PaymentKind.Onchain(PAID_HASH, ConfirmationStatus.Unconfirmed)),
+        )
+        for (payment in others) {
+            whenever(node.payment(PAID_HASH)).thenReturn(payment)
+            assertNull(sut.paidSend(PAID_HASH), "$payment")
+        }
+
+        whenever(node.payment(PAID_HASH)).thenThrow(IllegalStateException("destroyed"))
+        assertNull(sut.paidSend(PAID_HASH))
+        sut.node = null
+        assertNull(sut.paidSend(PAID_HASH))
+    }
+
+    @Test
     fun `an address balance lookup leaves the LDK queue free and a stop waits for it`() = runBlocking {
         val ldk = newSingleThreadDispatcher("test-balance-ldk")
         val io = newSingleThreadDispatcher("test-balance-io")
@@ -928,40 +1040,125 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `address balance lookups run beside each other and a sync, and a stop waits for all of them`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-lookups-ldk")
+        val io = Executors.newFixedThreadPool(3).asCoroutineDispatcher()
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val lookupsStarted = CountDownLatch(2)
+        val releases = listOf("bcrt1qfirst", "bcrt1qsecond").associateWith { CountDownLatch(1) }
+        // The ULong return is a long on the JVM, which only an untyped stub can give.
+        doAnswer {
+            lookupsStarted.countDown()
+            releases.getValue(it.getArgument(0)).await()
+            0L
+        }.whenever(node).getAddressBalance(any())
+        try {
+            val lookups = releases.keys.map { launch(Dispatchers.Default) { sut.getAddressBalance(it) } }
+            assertTrue(lookupsStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            withTimeout(VERIFY_TIMEOUT_MS) { sut.sync() }
+
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            withTimeout(STOP_BOUND_MS) { while (!sut.isStopping) delay(10) }
+            releases.getValue("bcrt1qfirst").countDown()
+            withTimeout(STOP_BOUND_MS) { lookups.first().join() }
+            // One that begins now would keep the node from stopping even longer.
+            val late = runSuspendCatching { sut.getAddressBalance("bcrt1qlate") }
+            assertTrue(late.exceptionOrNull() is ServiceError.NodeNotSetup)
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).stop()
+
+            releases.getValue("bcrt1qsecond").countDown()
+            withTimeout(STOP_BOUND_MS) { (lookups + stop).joinAll() }
+            verify(node).stop()
+        } finally {
+            releases.values.forEach { it.countDown() }
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `an address balance lookup asks the node for nothing when a stop begins right before it would`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-late-ldk")
+        val io = newSingleThreadDispatcher("test-late-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val threadTaken = CountDownLatch(1)
+        val releaseThread = CountDownLatch(1)
+        try {
+            val other = launch(io) {
+                threadTaken.countDown()
+                releaseThread.await()
+            }
+            assertTrue(threadTaken.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            // Runs until it waits for the thread its call needs.
+            val lookup = async(Dispatchers.Unconfined) { runSuspendCatching { sut.getAddressBalance("bcrt1qaddress") } }
+
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            withTimeout(STOP_BOUND_MS) { while (!sut.isStopping) delay(10) }
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).stop()
+
+            releaseThread.countDown()
+            val result = withTimeout(STOP_BOUND_MS) {
+                joinAll(other, stop)
+                lookup.await()
+            }
+            assertTrue(result.exceptionOrNull() is ServiceError.NodeNotSetup)
+            verify(node, never()).getAddressBalance(any())
+            verify(node).stop()
+        } finally {
+            releaseThread.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
     fun `a sync still waiting when a stop begins skips the node`() = runBlocking {
         val ldk = newSingleThreadDispatcher("test-skip-ldk")
         val io = newSingleThreadDispatcher("test-skip-io")
         val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
-        val lookupStarted = CountDownLatch(1)
-        val releaseLookup = CountDownLatch(1)
-        // The ULong return is a long on the JVM, which only an untyped stub can give.
-        doAnswer {
-            lookupStarted.countDown()
-            releaseLookup.await()
-            0L
-        }.whenever(node).getAddressBalance(any())
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
         try {
-            val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
-            assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-            val sync = async(Dispatchers.Default) { runSuspendCatching { sut.sync() } }
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            val waiting = async(Dispatchers.Default) { runSuspendCatching { sut.sync() } }
             delay(RELEASE_GATE_PROBE_MS)
             val stop = launch(Dispatchers.Default) { sut.stop() }
             withTimeout(STOP_BOUND_MS) { while (!sut.isStopping) delay(10) }
 
-            releaseLookup.countDown()
+            releaseSync.countDown()
             val result = withTimeout(STOP_BOUND_MS) {
-                lookup.join()
+                sync.join()
                 stop.join()
-                sync.await()
+                waiting.await()
             }
             assertTrue(result.exceptionOrNull() is ServiceError.NodeNotSetup)
             verify(node).stop()
-            verify(node, never()).syncWallets()
+            verify(node).syncWallets()
         } finally {
-            releaseLookup.countDown()
+            releaseSync.countDown()
             ldk.close()
             io.close()
         }
+    }
+
+    @Test
+    fun `a CPFP boost goes to the node's own change address`() = test {
+        whenever(node.onchainPayment()).thenReturn(onchainPayment)
+        whenever(onchainPayment.accelerateByCpfp(any(), anyOrNull(), anyOrNull())).thenReturn("child")
+
+        assertEquals("child", sut.accelerateByCpfp("parentTxid", 5uL))
+
+        // Without an address the node takes its next change address, which it gives to nobody.
+        verify(onchainPayment).accelerateByCpfp(eq("parentTxid"), anyOrNull(), isNull())
+        verify(onchainPayment, never()).newAddress()
     }
 
     @Test
@@ -983,7 +1180,7 @@ class LightningServiceTest : BaseUnitTest() {
             val boostStarted = CountDownLatch(1)
             val boost = async(Dispatchers.Default) {
                 boostStarted.countDown()
-                runSuspendCatching { sut.accelerateByCpfp("parentTxid", 5uL, "bcrt1qdest") }
+                runSuspendCatching { sut.accelerateByCpfp("parentTxid", 5uL) }
             }
             assertTrue(boostStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
             delay(RELEASE_GATE_PROBE_MS)
@@ -1623,7 +1820,7 @@ class LightningServiceTest : BaseUnitTest() {
             funds = { utxos -> unconfirmed in utxos },
         )
 
-        val prepared = runCatching { sut.prepareRelease(releaseAttempt(original)) }.getOrNull()
+        val prepared = runCatching { sut.prepareRelease(releaseAttempt(original), "bcrt1qrelease") }.getOrNull()
 
         val spent = prepared?.receipt?.inputs.orEmpty().map { it.txid }
         assertFalse(
@@ -1645,10 +1842,11 @@ class LightningServiceTest : BaseUnitTest() {
             funds = { utxos -> utxos.sumOf { it.valueSats } >= 80_000uL },
         )
 
-        val prepared = sut.prepareRelease(releaseAttempt(original))
+        val prepared = sut.prepareRelease(releaseAttempt(original), "bcrt1qrelease")
 
         // The original's coin alone and with the largest coin both fall short; the next set pays without the dust.
         assertEquals(listOf(original, large, medium).map { it.outpoint.txid }, prepared.receipt.inputs.map { it.txid })
+        assertEquals("bcrt1qrelease", prepared.receipt.address)
         assertTrue(requireNotNull(prepared.receipt.miningFeeSats) > RELEASE_CANDIDATE_FEE)
     }
 
@@ -1763,35 +1961,68 @@ class LightningServiceTest : BaseUnitTest() {
             funds = { utxos -> utxos.size == coins.size },
         )
 
-        val prepared = sut.prepareRelease(releaseAttempt(original))
+        val prepared = sut.prepareRelease(releaseAttempt(original), "bcrt1qrelease")
 
         assertEquals(listOf(original, large, small).map { it.outpoint.txid }, prepared.receipt.inputs.map { it.txid })
     }
 
+    @Test
+    fun `release drops what it prepared at a fee too low to replace the original`() = test {
+        val original = releaseCoin("11", 50_000uL)
+        val prepared = stubRelease(
+            coins = listOf(original),
+            confirmedTxids = setOf(original.outpoint.txid),
+            miningFees = listOf(RELEASE_CANDIDATE_FEE, RELEASE_CANDIDATE_FEE + 1uL),
+            funds = { true },
+        )
+
+        sut.prepareRelease(releaseAttempt(original), "bcrt1qrelease")
+
+        assertEquals(2, prepared.size)
+        verify(prepared.first()).destroy()
+        verify(prepared.last(), never()).destroy()
+    }
+
+    private fun paidSend(hash: String = PAID_HASH) = PaymentDetails(
+        id = PAID_HASH,
+        kind = PaymentKind.Bolt11(hash = hash, preimage = "pre", secret = null, description = null, bolt11 = null),
+        amountMsat = 1_000_000uL,
+        feePaidMsat = 0uL,
+        direction = PaymentDirection.OUTBOUND,
+        status = PaymentStatus.SUCCEEDED,
+        latestUpdateTimestamp = 100uL,
+    )
+
     private fun releaseCoin(byte: String, valueSats: ULong) = SpendableUtxo(OutPoint(byte.repeat(32), 0u), valueSats)
 
-    /** Prepares a release from the coins it is handed, failing like a short wallet unless [funds] says they pay. */
+    /**
+     * Prepares a release from the coins it is handed, failing like a short wallet unless [funds] says they pay.
+     * Returns the ones it prepared so far, each at the next of the [miningFees].
+     */
     private fun stubRelease(
         coins: List<SpendableUtxo>,
         confirmedTxids: Set<String>,
+        miningFees: List<ULong> = listOf(RELEASE_CANDIDATE_FEE + 1_000uL),
         funds: (List<SpendableUtxo>) -> Boolean,
-    ) {
+    ): List<NativePreparedOnchainSend> {
+        val prepared = mutableListOf<NativePreparedOnchainSend>()
         whenever(node.onchainPayment()).thenReturn(onchainPayment)
         whenever(onchainPayment.listSpendableOutputs()).thenReturn(coins)
-        whenever(onchainPayment.newAddress()).thenReturn("bcrt1qrelease")
         whenever(node.listPayments()).thenReturn(
             coins.map { onchainPaymentDetails(it, confirmed = it.outpoint.txid in confirmedTxids) },
         )
         whenever(onchainPayment.prepareSendToAddress(any(), any(), any(), anyOrNull())).thenAnswer { call ->
             val utxos = call.getArgument<List<SpendableUtxo>?>(3).orEmpty()
             if (!funds(utxos)) throw ServiceError.NodeNotSetup()
-            mock<org.lightningdevkit.ldknode.PreparedOnchainSend>().also {
+            mock<NativePreparedOnchainSend>().also {
                 whenever(it.txid()).thenReturn("66".repeat(32))
                 whenever(it.inputs()).thenReturn(utxos.map { utxo -> utxo.outpoint })
                 whenever(it.recipientAmountSats()).thenReturn(1_000uL)
-                whenever(it.miningFeeSats()).thenReturn(RELEASE_CANDIDATE_FEE + 1_000uL)
+                whenever(it.miningFeeSats()).thenReturn(miningFees.getOrElse(prepared.size) { miningFees.last() })
+                prepared += it
             }
         }
+        return prepared
     }
 
     private fun onchainPaymentDetails(coin: SpendableUtxo, confirmed: Boolean) = PaymentDetails(
@@ -1833,5 +2064,6 @@ class LightningServiceTest : BaseUnitTest() {
     private companion object {
         val RELEASE_CANDIDATE = "55".repeat(32)
         const val RELEASE_CANDIDATE_FEE = 1_410uL
+        const val PAID_HASH = "hash"
     }
 }

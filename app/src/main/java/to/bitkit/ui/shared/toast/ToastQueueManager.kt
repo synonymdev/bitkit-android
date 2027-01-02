@@ -25,6 +25,7 @@ private const val MAX_QUEUE_SIZE = 5
  * - Pause/resume timer on drag interactions
  * - Auto-advance to next toast on completion
  * - Max queue size with FIFO overflow handling
+ * - Toasts that wait for the unlock stay queued while the app is locked, and the others go ahead of them
  */
 class ToastQueueManager(private val scope: CoroutineScope) {
     // Public state exposed to UI
@@ -35,12 +36,13 @@ class ToastQueueManager(private val scope: CoroutineScope) {
     private val _queue = MutableStateFlow<List<Toast>>(emptyList())
     private var timerJob: Job? = null
     private var isPaused = false
+    private var isLocked = false
 
     /**
-     * Add toast to queue. If queue is full, drops oldest. A shown or queued loading toast returns after the new one,
-     * and a shown toast that is not interruptible stays until it hides. A queued toast is replaced by a new one with
-     * the same key, as it would have been on screen. A toast that is not interruptible and already shown or queued is
-     * not added again.
+     * Add toast to queue. If queue is full, drops the oldest that is interruptible. A shown or queued loading toast
+     * returns after the new one, and a shown toast that is not interruptible stays until it hides. A queued toast is
+     * replaced by a new one with the same key, as it would have been on screen. A toast that is not interruptible and
+     * already shown or queued is not added again.
      */
     fun enqueue(toast: Toast) {
         if (!toast.interruptible && (toast == _currentToast.value || toast in _queue.value)) return
@@ -48,9 +50,10 @@ class ToastQueueManager(private val scope: CoroutineScope) {
         val interruptedLoading = _currentToast.value?.takeIf { it.isLoading && isCurrentInterruptible }
         _queue.update { current ->
             val (loading, others) = current.partition { it.isLoading }
-            // Drop oldest when queue full
             val waiting = others.filterNot { it.replaceKey != null && it.replaceKey == toast.replaceKey }
-            (waiting + toast + loading + listOfNotNull(interruptedLoading)).takeLast(MAX_QUEUE_SIZE)
+            val queue = waiting + toast + loading + listOfNotNull(interruptedLoading)
+            var excess = queue.size - MAX_QUEUE_SIZE
+            queue.filterNot { it.interruptible && excess-- > 0 }
         }
         if (isCurrentInterruptible) dismissCurrentToast()
     }
@@ -72,6 +75,15 @@ class ToastQueueManager(private val scope: CoroutineScope) {
     fun dismiss(toast: Toast) {
         if (_currentToast.value === toast) return dismissCurrentToast()
         _queue.update { queue -> queue.filterNot { it === toast } }
+    }
+
+    /**
+     * Hide the toasts with one of the given test tags, shown or still queued, and leave any other toast in place.
+     */
+    fun dismissTagged(vararg testTags: String) {
+        // The queued ones first, so that none of them shows for a moment.
+        _queue.update { queue -> queue.filterNot { it.testTag in testTags } }
+        if (_currentToast.value?.testTag in testTags) dismissCurrentToast()
     }
 
     /**
@@ -98,6 +110,20 @@ class ToastQueueManager(private val scope: CoroutineScope) {
     }
 
     /**
+     * Follow whether the app is locked. A shown toast that waits for the unlock goes back to the front of the queue, as
+     * nobody sees the rest of its time.
+     */
+    fun setLocked(isLocked: Boolean) {
+        this.isLocked = isLocked
+        val current = _currentToast.value
+        if (isLocked && current?.waitsForUnlock == true) {
+            _queue.update { listOf(current) + it }
+            return dismissCurrentToast()
+        }
+        showNextToastIfAvailable()
+    }
+
+    /**
      * Clear all queued toasts and hide current toast.
      */
     fun clear() {
@@ -108,10 +134,10 @@ class ToastQueueManager(private val scope: CoroutineScope) {
     }
 
     private fun showNextToast() {
-        val nextToast = _queue.value.firstOrNull() ?: return
+        val nextToast = _queue.value.firstOrNull { !isLocked || !it.waitsForUnlock } ?: return
 
         // Remove from queue
-        _queue.update { it.drop(1) }
+        _queue.update { it - nextToast }
 
         // Display toast
         _currentToast.value = nextToast

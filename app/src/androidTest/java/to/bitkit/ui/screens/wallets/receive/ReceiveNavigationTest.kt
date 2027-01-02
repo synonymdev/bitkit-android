@@ -44,29 +44,6 @@ class ReceiveNavigationTest {
         assertFalse(sheetDismissed)
     }
 
-    @Test
-    fun paymentRequestDetailsIsTheRoot() {
-        setGraph(ReceiveRoute.PaymentRequestDetails)
-
-        assertOn(ReceiveRoute.PaymentRequestDetails::class)
-        pressBack()
-        composeTestRule.waitForIdle()
-        assertTrue(sheetDismissed)
-    }
-
-    @Test
-    fun sentPaymentRequestDoesNotReturnToTheForm() {
-        setGraph(ReceiveRoute.PaymentRequestDetails)
-        composeTestRule.runOnIdle { navController.navigateTo(ReceiveRoute.PaymentRequestRecipient) }
-        assertOn(ReceiveRoute.PaymentRequestRecipient::class)
-
-        composeTestRule.runOnIdle { navController.navigateToPaymentRequestSent() }
-        assertOn(ReceiveRoute.PaymentRequestSent::class)
-        pressBack()
-        composeTestRule.waitForIdle()
-        assertTrue(sheetDismissed)
-    }
-
     private fun setGraph(startRoute: ReceiveRoute) {
         sheetDismissed = false
         composeTestRule.setContent { TestGraph(startRoute) }
@@ -98,9 +75,6 @@ class ReceiveNavigationTest {
                     NavHost(navController = controller, startDestination = startRoute.rootRoute()) {
                         composable<ReceiveRoute.QR> { Text("QR") }
                         composable<ReceiveRoute.EditInvoice> { Text("Edit Invoice") }
-                        composable<ReceiveRoute.PaymentRequestDetails> { Text("Details") }
-                        composable<ReceiveRoute.PaymentRequestRecipient> { Text("Recipient") }
-                        composable<ReceiveRoute.PaymentRequestSent> { Text("Sent") }
                     }
                 },
                 content = { Text("Content") },

@@ -13,14 +13,17 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
-import to.bitkit.repositories.PaykitPaymentRequestRepo
-import to.bitkit.repositories.PaykitSubscription
+import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.components.TimedSheetType
 
 class NotificationsTimedSheetTest : BaseUnitTest() {
     private lateinit var settingsStore: SettingsStore
-    private lateinit var paykitPaymentRequestRepo: PaykitPaymentRequestRepo
+    private lateinit var requests: PaykitWalletRequests
     private lateinit var sut: NotificationsTimedSheet
 
     private val defaultSettings = SettingsData()
@@ -29,7 +32,7 @@ class NotificationsTimedSheetTest : BaseUnitTest() {
     @Before
     fun setUp() = runBlocking {
         settingsStore = mock()
-        paykitPaymentRequestRepo = mock()
+        requests = mock()
 
         whenever(settingsStore.data).thenReturn(settingsFlow)
         whenever(settingsStore.update(any())).then {
@@ -38,11 +41,10 @@ class NotificationsTimedSheetTest : BaseUnitTest() {
             flowOf(settingsFlow.value)
         }
 
-        whenever(paykitPaymentRequestRepo.subscriptions).thenReturn(
-            MutableStateFlow(listOf(mock<PaykitSubscription>()))
-        )
+        whenever(requests.recurringRequests()).thenReturn(listOf(mock<PaykitIncomingRequest>()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
 
-        sut = NotificationsTimedSheet(settingsStore, paykitPaymentRequestRepo)
+        sut = NotificationsTimedSheet(settingsStore, requests)
     }
 
     @Test
@@ -66,13 +68,22 @@ class NotificationsTimedSheetTest : BaseUnitTest() {
 
     @Test
     fun `should not show without subscriptions`() = test {
-        whenever(paykitPaymentRequestRepo.subscriptions).thenReturn(
-            MutableStateFlow(emptyList())
-        )
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(listOf(sent(frequency = null)))
 
-        val result = sut.shouldShow()
+        assertFalse(sut.shouldShow())
 
-        assertFalse(result)
+        whenever(requests.recurringRequests()).thenAnswer { throw PaykitWalletClosedError() }
+
+        assertFalse(sut.shouldShow())
+    }
+
+    @Test
+    fun `should show with a created subscription`() = test {
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(listOf(sent(frequency = SubscriptionFrequency.MONTHLY)))
+
+        assertTrue(sut.shouldShow())
     }
 
     @Test
@@ -120,4 +131,13 @@ class NotificationsTimedSheetTest : BaseUnitTest() {
         verify(settingsStore).update(any())
         assertTrue(settingsFlow.value.notificationsIgnoredMillis > 0)
     }
+
+    private fun sent(frequency: SubscriptionFrequency?) = PaykitSentRequest(
+        id = "sent",
+        payer = "payer",
+        sats = 1_000uL,
+        note = "",
+        createdAtMs = 0L,
+        frequency = frequency,
+    )
 }

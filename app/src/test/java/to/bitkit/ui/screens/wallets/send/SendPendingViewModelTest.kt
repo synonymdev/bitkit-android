@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.wallets.send
 
+import androidx.lifecycle.viewModelScope
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.LightningActivity
@@ -8,6 +9,7 @@ import com.synonym.bitkitcore.PaymentType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -17,10 +19,12 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.WalletScope
@@ -32,10 +36,11 @@ import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendOutcome
-import to.bitkit.repositories.PaykitPaymentProofRepo
+import to.bitkit.repositories.OnchainSendReviewInterruptedError
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
+import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.viewmodels.SanityWarning
 import kotlin.test.assertEquals
@@ -51,14 +56,14 @@ class SendPendingViewModelTest : BaseUnitTest() {
     private val pendingPaymentRepo = PendingPaymentRepo()
     private val activityRepo: ActivityRepo = mock()
     private val lightningRepo: LightningRepo = mock()
-    private val paykitPaymentProofRepo: PaykitPaymentProofRepo = mock()
-
     private val attemptUpdates = MutableStateFlow(0L)
 
     private val hash = "test_payment_hash"
     private val amount = 5000L
 
     private lateinit var sut: SendPendingViewModel
+
+    private val paykitRetry: PaykitSavingsRetry = mock()
 
     @Before
     fun setUp() {
@@ -68,7 +73,9 @@ class SendPendingViewModelTest : BaseUnitTest() {
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any(), any()) }
             .thenReturn(Result.failure(Exception("not found")))
         whenever(lightningRepo.onchainSendAttemptUpdates).thenReturn(attemptUpdates)
-        whenever { paykitPaymentProofRepo.isSparkExitFunding(any()) }.thenReturn(false)
+        whenever { lightningRepo.isSparkExitFunding(any()) }.thenReturn(false)
+        whenever { paykitRetry.isOffered(any()) }.thenReturn(false)
+        whenever { lightningRepo.onchainSendHasEnded(any()) }.thenReturn(false)
         sut = createViewModel()
     }
 
@@ -195,6 +202,83 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval that was given stands when the recovery is declined after it`() = test {
+        val original = pendingOriginal()
+        val receipt = OnchainPreparedReceipt(
+            requireNotNull(original.txid),
+            emptyList(),
+            original.address,
+            original.amountSats,
+            feeRateSatsPerVByte = 2uL,
+            miningFeeSats = 600uL,
+        )
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        val sending = CompletableDeferred<Unit>()
+        sut.retryOriginal(2uL) { _, _ ->
+            sut.approveRecoveryFee(receipt, emptyList(), requiresPin = false, useBiometrics = false)
+            sending.await()
+            Result.success(OnchainSendOutcome.Unknown(requireNotNull(original.txid)))
+        }
+        runCurrent()
+        assertEquals(RecoveryApproval.Fee(receipt), sut.uiState.value.recoveryApproval)
+
+        sut.answerRecoveryApproval(true)
+        sut.answerRecoveryPin(false)
+        runCurrent()
+        assertTrue(sut.uiState.value.isRecovering)
+        sending.complete(Unit)
+        runCurrent()
+
+        assertEquals(false, sut.uiState.value.isRecovering)
+        assertEquals(original.txid, sut.uiState.value.currentTxid)
+    }
+
+    @Test
+    fun `a release declined at any approval gives up nothing`() = test {
+        val original = pendingOriginal().copy(
+            requestId = PaykitPaymentRequestId("request", "payee"),
+            orderId = "order",
+            payerIdentity = "payer",
+        )
+        val receipt = OnchainPreparedReceipt(
+            "cd".repeat(32),
+            emptyList(),
+            "release-address",
+            original.amountSats,
+            feeRateSatsPerVByte = 2uL,
+            miningFeeSats = 600uL,
+        )
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
+        var releases = 0
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull())).doSuspendableAnswer {
+            it.getArgument<suspend (OnchainPreparedReceipt) -> Unit>(1)(receipt)
+            releases++
+            Result.success(Unit)
+        }
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+
+        for (approval in listOf(RecoveryApproval.Release(receipt), RecoveryApproval.Biometrics)) {
+            sut.abandonExpired(requiresPin = true, useBiometrics = true)
+            runCurrent()
+            if (approval == RecoveryApproval.Biometrics) sut.answerRecoveryApproval(true)
+            runCurrent()
+            assertEquals(approval, sut.uiState.value.recoveryApproval)
+
+            sut.answerRecoveryPin(false)
+            runCurrent()
+
+            assertEquals(false, sut.uiState.value.isAbandoning, "$approval")
+            assertEquals(false, sut.uiState.value.abandoned, "$approval")
+            assertEquals(original, sut.uiState.value.abandonableAttempt, "$approval")
+        }
+        assertEquals(0, releases)
+    }
+
+    @Test
     fun `declined recovery pin preserves the original and allows one authorized retry`() = test {
         val original = pendingOriginal()
         val receipt = OnchainPreparedReceipt(
@@ -239,61 +323,6 @@ class SendPendingViewModelTest : BaseUnitTest() {
             assertEquals(if (approved) original.txid else null, sut.uiState.value.currentTxid)
             assertNull(sut.uiState.value.recoveredTxid)
             assertEquals(if (approved) 1 else 0, sends)
-        }
-        assertEquals(2, preparations)
-    }
-
-    @Test
-    fun `declined recovery pin preserves expired payment until a later authorized release`() = test {
-        val original = pendingOriginal().copy(
-            requestId = PaykitPaymentRequestId("request", "payee"),
-            orderId = "order",
-            payerIdentity = "payer",
-        )
-        val receipt = OnchainPreparedReceipt(
-            "cd".repeat(32),
-            emptyList(),
-            "release-address",
-            original.amountSats,
-            feeRateSatsPerVByte = 2uL,
-            miningFeeSats = 600uL,
-        )
-        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
-        whenever(paykitPaymentProofRepo.onchainRequestHasEnded(original)).thenReturn(true)
-        var preparations = 0
-        var releases = 0
-        whenever(paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(any(), any(), any()))
-            .doSuspendableAnswer {
-                assertEquals(original, it.getArgument<OnchainSendAttempt>(0))
-                preparations++
-                it.getArgument<suspend (OnchainPreparedReceipt) -> Unit>(2)(receipt)
-                releases++
-                Result.success(Unit)
-            }
-        sut.initOnchain(original.txid, amount)
-        runCurrent()
-
-        for (approved in listOf(false, true)) {
-            sut.abandonExpired(requiresPin = true, useBiometrics = true)
-            sut.abandonExpired(requiresPin = true, useBiometrics = true)
-            runCurrent()
-            assertEquals(RecoveryApproval.Release(receipt), sut.uiState.value.recoveryApproval)
-            sut.answerRecoveryApproval(true)
-            runCurrent()
-            assertEquals(RecoveryApproval.Biometrics, sut.uiState.value.recoveryApproval)
-            sut.useRecoveryPin()
-            assertTrue(sut.openRecoveryPin())
-            sut.answerRecoveryPin(approved)
-            runCurrent()
-            sut.answerRecoveryPin(true)
-            runCurrent()
-
-            assertNull(sut.uiState.value.recoveryApproval)
-            assertEquals(false, sut.uiState.value.isAbandoning)
-            assertEquals(approved, sut.uiState.value.abandoned)
-            assertEquals(if (approved) null else original, sut.uiState.value.recoveryAttempt)
-            assertEquals(if (approved) null else original, sut.uiState.value.abandonableAttempt)
-            assertEquals(if (approved) 1 else 0, releases)
         }
         assertEquals(2, preparations)
     }
@@ -424,6 +453,35 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an accepted request send resolves once its local followup completes`() = test {
+        val original = pendingOriginal().copy(requestId = PaykitPaymentRequestId("request", "payee"))
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        // A request send can be abandoned, so its end is polled until it resolves: run only what is due.
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        val completed = original.copy(evidence = OnchainSendEvidence.Observed, localFollowupComplete = true)
+
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(completed)
+        attemptUpdates.value++
+        runCurrent()
+
+        assertEquals(original.txid, sut.uiState.value.recoveredTxid)
+    }
+
+    @Test
+    fun `an unresolved v0_1 request send offers no retry`() = test {
+        val original = pendingOriginal().copy(requestId = PaykitPaymentRequestId("request", "payee"))
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        // Its request has ended, so the release is offered and its end is no longer polled.
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+
+        assertEquals(original, sut.uiState.value.recoveryAttempt)
+        assertFalse(sut.uiState.value.canRetry)
+    }
+
+    @Test
     fun `ordinary queued activity and nonpositive outcomes never resolve pending`() = test {
         val original = pendingOriginal()
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
@@ -506,132 +564,12 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `expired Shop payment can be cancelled once the network never saw it`() = test {
-        val original = pendingOriginal().copy(
-            requestId = PaykitPaymentRequestId("request", "payee"),
-            orderId = "order",
-            payerIdentity = "payer",
-        )
-        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
-        whenever(paykitPaymentProofRepo.onchainRequestHasEnded(original)).thenReturn(true)
-        whenever(paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(any(), any(), any()))
-            .thenReturn(Result.failure(OnchainSendAbandonSyncError()), Result.success(Unit))
-        sut.initOnchain(original.txid, amount)
-        advanceUntilIdle()
-        assertEquals(original, sut.uiState.value.abandonableAttempt)
-
-        sut.abandonExpired(requiresPin = false, useBiometrics = false)
-        advanceUntilIdle()
-        assertEquals(AbandonError.SyncUnavailable, sut.uiState.value.abandonError)
-        assertEquals(false, sut.uiState.value.abandoned)
-
-        sut.abandonExpired(requiresPin = false, useBiometrics = false)
-        advanceUntilIdle()
-        assertEquals(true, sut.uiState.value.abandoned)
-        assertNull(sut.uiState.value.abandonableAttempt)
-        assertNull(sut.uiState.value.recoveryAttempt)
-    }
-
-    @Test
-    fun `cancel appears once the request ends while Payment Pending stays open`() = test {
-        val original = pendingOriginal().copy(
-            requestId = PaykitPaymentRequestId("request", "payee"),
-            orderId = "order",
-            payerIdentity = "payer",
-        )
-        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
-        whenever(paykitPaymentProofRepo.onchainRequestHasEnded(original)).thenReturn(false, true)
-        sut.initOnchain(original.txid, amount)
-        runCurrent()
-        assertNull(sut.uiState.value.abandonableAttempt)
-        advanceTimeBy(31.seconds)
-        runCurrent()
-        assertEquals(original, sut.uiState.value.abandonableAttempt)
-    }
-
-    @Test
-    fun `refused Blocktank funding offers cancel after one check while transfers are unavailable`() = test {
-        val original = pendingOriginal().copy(isTransfer = true, orderId = "order")
-        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
-        whenever(paykitPaymentProofRepo.onchainRequestHasEnded(original)).thenReturn(true)
-        sut.initOnchain(original.txid, amount)
-        runCurrent()
-        assertEquals(original, sut.uiState.value.abandonableAttempt)
-    }
-
-    @Test
-    fun `retryable Blocktank funding is checked once and not polled`() = test {
-        val original = pendingOriginal().copy(isTransfer = true, orderId = "order")
-        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
-        whenever(paykitPaymentProofRepo.onchainRequestHasEnded(original)).thenReturn(false)
-        sut.initOnchain(original.txid, amount)
-        runCurrent()
-        advanceTimeBy(61.seconds)
-        runCurrent()
-        assertNull(sut.uiState.value.abandonableAttempt)
-        org.mockito.kotlin.verify(paykitPaymentProofRepo, org.mockito.kotlin.times(1)).onchainRequestHasEnded(original)
-    }
-
-    @Test
-    fun `a second cancel uses the attempt the first one saved`() = test {
-        val original = pendingOriginal().copy(
-            requestId = PaykitPaymentRequestId("request", "payee"),
-            orderId = "order",
-            payerIdentity = "payer",
-        )
-        val saved = original.copy(releaseApproved = true, releaseTxid = "77".repeat(32))
-        // Read once when the screen opens, once by the cancel poll, then by the cancel itself.
-        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original, original, saved)
-        whenever(paykitPaymentProofRepo.onchainRequestHasEnded(original)).thenReturn(true)
-        whenever(paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(any(), any(), any()))
-            .thenReturn(Result.success(Unit))
-        sut.initOnchain(original.txid, amount)
-        advanceUntilIdle()
-
-        sut.abandonExpired(requiresPin = false, useBiometrics = false)
-        advanceUntilIdle()
-
-        verify(paykitPaymentProofRepo).abandonUnbroadcastOnchainPayment(eq(saved), any(), any())
-    }
-
-    @Test
     fun `ordinary unknown payment offers no cancel`() = test {
         val original = pendingOriginal()
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
         sut.initOnchain(original.txid, amount)
         advanceUntilIdle()
         assertNull(sut.uiState.value.abandonableAttempt)
-    }
-
-    @Test
-    fun `Spark exit funding offers no retry and its release once the exit no longer needs it`() = test {
-        val original = pendingOriginal()
-        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
-        whenever(paykitPaymentProofRepo.isSparkExitFunding(original)).thenReturn(true)
-        whenever(paykitPaymentProofRepo.onchainRequestHasEnded(original)).thenReturn(true)
-        sut.initOnchain(original.txid, amount)
-        advanceUntilIdle()
-        assertEquals(original, sut.uiState.value.recoveryAttempt)
-        assertFalse(sut.uiState.value.canRetry)
-        assertEquals(original, sut.uiState.value.abandonableAttempt)
-    }
-
-    @Test
-    fun `Spark exit funding the exit still asks for keeps its retry`() = test {
-        val original = pendingOriginal()
-        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
-        whenever(paykitPaymentProofRepo.isSparkExitFunding(original)).thenReturn(true)
-        whenever(paykitPaymentProofRepo.onchainRequestHasEnded(original)).thenReturn(false)
-        sut.initOnchain(original.txid, amount)
-        // The release check polls while the exit still needs the payment, so the clock is never idle.
-        runCurrent()
-        assertTrue(sut.uiState.value.canRetry, "An unresolved exit funding is never left without a way out")
-        assertNull(sut.uiState.value.abandonableAttempt)
-        // Once the exit no longer needs it, the release takes the retry's place.
-        whenever(paykitPaymentProofRepo.onchainRequestHasEnded(original)).thenReturn(true)
-        advanceTimeBy(31.seconds)
-        runCurrent()
-        assertFalse(sut.uiState.value.canRetry)
     }
 
     @Test
@@ -715,6 +653,21 @@ class SendPendingViewModelTest : BaseUnitTest() {
         val resolution = sut.uiState.value.resolution
         assertIs<PendingPaymentResolution.Success>(resolution)
         assertEquals(510L, resolution.amountWithFeeSats)
+        assertNull(pendingPaymentRepo.consumeResolution(hash))
+    }
+
+    @Test
+    fun `init applies a resolution that arrives while it runs`() = test {
+        pendingPaymentRepo.track(hash)
+        whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }.doSuspendableAnswer {
+            pendingPaymentRepo.resolve(PendingPaymentResolution.Success(hash))
+            Result.failure(Exception("not found"))
+        }
+
+        sut.init(hash, amount)
+        advanceUntilIdle()
+
+        assertIs<PendingPaymentResolution.Success>(sut.uiState.value.resolution)
         assertNull(pendingPaymentRepo.consumeResolution(hash))
     }
 
@@ -806,6 +759,341 @@ class SendPendingViewModelTest : BaseUnitTest() {
         pendingPaymentRepo = pendingPaymentRepo,
         activityRepo = activityRepo,
         lightningRepo = lightningRepo,
-        paykitPaymentProofRepo = paykitPaymentProofRepo,
+        paykitRetry = paykitRetry,
     )
+
+    @Test
+    fun `declined recovery pin preserves expired payment until a later authorized release`() = test {
+        val original = pendingOriginal().copy(
+            requestId = PaykitPaymentRequestId("request", "payee"),
+            orderId = "order",
+            payerIdentity = "payer",
+        )
+        val receipt = OnchainPreparedReceipt(
+            "cd".repeat(32),
+            emptyList(),
+            "release-address",
+            original.amountSats,
+            feeRateSatsPerVByte = 2uL,
+            miningFeeSats = 600uL,
+        )
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
+        var preparations = 0
+        var releases = 0
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull()))
+            .doSuspendableAnswer {
+                assertEquals(original, it.getArgument<OnchainSendAttempt>(0))
+                preparations++
+                it.getArgument<suspend (OnchainPreparedReceipt) -> Unit>(1)(receipt)
+                releases++
+                Result.success(Unit)
+            }
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+
+        for (approved in listOf(false, true)) {
+            sut.abandonExpired(requiresPin = true, useBiometrics = true)
+            sut.abandonExpired(requiresPin = true, useBiometrics = true)
+            runCurrent()
+            assertEquals(RecoveryApproval.Release(receipt), sut.uiState.value.recoveryApproval)
+            sut.answerRecoveryApproval(true)
+            runCurrent()
+            assertEquals(RecoveryApproval.Biometrics, sut.uiState.value.recoveryApproval)
+            sut.useRecoveryPin()
+            assertTrue(sut.openRecoveryPin())
+            sut.answerRecoveryPin(approved)
+            runCurrent()
+            sut.answerRecoveryPin(true)
+            runCurrent()
+
+            assertNull(sut.uiState.value.recoveryApproval)
+            assertEquals(false, sut.uiState.value.isAbandoning)
+            assertEquals(approved, sut.uiState.value.abandoned)
+            assertEquals(if (approved) null else original, sut.uiState.value.recoveryAttempt)
+            assertEquals(if (approved) null else original, sut.uiState.value.abandonableAttempt)
+            assertEquals(if (approved) 1 else 0, releases)
+        }
+        assertEquals(2, preparations)
+    }
+
+    @Test
+    fun `expired Shop payment can be cancelled once the network never saw it`() = test {
+        val original = pendingOriginal().copy(
+            requestId = PaykitPaymentRequestId("request", "payee"),
+            orderId = "order",
+            payerIdentity = "payer",
+        )
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull()))
+            .thenReturn(
+                Result.failure(OnchainSendAbandonSyncError()),
+                // The node stopped at the fee question, so nothing went out.
+                Result.failure(OnchainSendReviewInterruptedError()),
+                Result.success(Unit),
+            )
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+
+        repeat(2) {
+            sut.abandonExpired(requiresPin = false, useBiometrics = false)
+            advanceUntilIdle()
+            assertEquals(AbandonError.SyncUnavailable, sut.uiState.value.abandonError)
+            assertEquals(false, sut.uiState.value.abandoned)
+        }
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+        assertEquals(true, sut.uiState.value.abandoned)
+        assertNull(sut.uiState.value.abandonableAttempt)
+        assertNull(sut.uiState.value.recoveryAttempt)
+    }
+
+    @Test
+    fun `cancel appears once the request ends while Payment Pending stays open`() = test {
+        val original = pendingOriginal().copy(
+            requestId = PaykitPaymentRequestId("request", "payee"),
+            orderId = "order",
+            payerIdentity = "payer",
+        )
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(false, true)
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        assertNull(sut.uiState.value.abandonableAttempt)
+        advanceTimeBy(31.seconds)
+        runCurrent()
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+    }
+
+    @Test
+    fun `refused Blocktank funding offers cancel after one check while transfers are unavailable`() = test {
+        val original = pendingOriginal().copy(isTransfer = true, orderId = "order")
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+    }
+
+    @Test
+    fun `retryable Blocktank funding is checked once and not polled`() = test {
+        val original = pendingOriginal().copy(isTransfer = true, orderId = "order")
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(false)
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        advanceTimeBy(61.seconds)
+        runCurrent()
+        assertNull(sut.uiState.value.abandonableAttempt)
+        verify(lightningRepo, times(1)).onchainSendHasEnded(original)
+    }
+
+    @Test
+    fun `a second cancel uses the attempt the first one saved`() = test {
+        val original = pendingOriginal().copy(
+            requestId = PaykitPaymentRequestId("request", "payee"),
+            orderId = "order",
+            payerIdentity = "payer",
+        )
+        val saved = original.copy(releaseApproved = true, releaseTxid = "77".repeat(32))
+        // Read when the screen opens, by the completion observer, by the cancel poll, then by the cancel itself.
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original, original, original, saved)
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull()))
+            .thenReturn(Result.success(Unit))
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+
+        verify(lightningRepo).releaseEndedOnchainSend(eq(saved), any(), anyOrNull())
+    }
+
+    @Test
+    fun `a Paykit payment offers its retry once it may go out again, and can be canceled at any time`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+        var isOffered = false
+        whenever { paykitRetry.isOffered(original) }.thenAnswer { isOffered }
+
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        assertFalse(sut.uiState.value.canRetry)
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+
+        isOffered = true
+        advanceTimeBy(31.seconds)
+        runCurrent()
+        assertTrue(sut.uiState.value.canRetry)
+
+        // Its transaction may be out after a retry, so the next one waits for a new check.
+        isOffered = false
+        sut.retryOriginal(3uL) { attempt, _ ->
+            Result.success(OnchainSendOutcome.Unknown(requireNotNull(attempt.txid)))
+        }
+        runCurrent()
+        assertFalse(sut.uiState.value.canRetry)
+        sut.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `a cancel that fails ends a Paykit payment's retry at once if it was approved`() = test {
+        val original = pendingOriginal()
+        var stored = original
+        var saves: () -> Unit = {}
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenAnswer { stored }
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+        whenever { paykitRetry.isOffered(any()) }.thenReturn(true)
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull())).doSuspendableAnswer {
+            saves()
+            Result.failure(OnchainSendAbandonSyncError())
+        }
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        runCurrent()
+        val afterFailedSync = sut.uiState.value
+        saves = { stored = original.copy(releaseApproved = true) }
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        runCurrent()
+        val afterApproval = sut.uiState.value
+        // Canceled before the asserts, as the screen's checks would keep a failed test from ending.
+        sut.viewModelScope.cancel()
+
+        assertTrue(afterFailedSync.canRetry)
+        assertFalse(afterApproval.canRetry)
+        assertEquals(stored, afterApproval.abandonableAttempt)
+    }
+
+    @Test
+    fun `a Paykit payment stays pending and says why the network refused it, until another answer comes`() = test {
+        val refused = pendingOriginal().copy(
+            evidence = OnchainSendEvidence.Rejected,
+            refusalReason = "min relay fee not met",
+        )
+        var stored = refused
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenAnswer { stored }
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+
+        sut.initOnchain(refused.txid, amount)
+        runCurrent()
+        val afterRefusal = sut.uiState.value
+        stored = refused.copy(evidence = OnchainSendEvidence.Unknown, refusalReason = null)
+        attemptUpdates.value++
+        runCurrent()
+        val afterNextAnswer = sut.uiState.value
+        // Seen on the network, which leaves the stored reason in place.
+        stored = refused.copy(evidence = OnchainSendEvidence.Observed)
+        attemptUpdates.value++
+        runCurrent()
+        val afterSighting = sut.uiState.value
+        // Canceled before the asserts, as the screen's checks would keep a failed test from ending.
+        sut.viewModelScope.cancel()
+
+        assertEquals("min relay fee not met", afterRefusal.refusalReason)
+        assertEquals(refused, afterRefusal.recoveryAttempt)
+        assertFalse(afterRefusal.canRetry)
+        assertNull(afterNextAnswer.refusalReason)
+        assertEquals(refused, afterNextAnswer.recoveryAttempt)
+        assertNull(afterNextAnswer.recoveredTxid)
+        assertNull(afterSighting.refusalReason)
+    }
+
+    @Test
+    fun `a Paykit payment doesn't show why the network refused another one`() = test {
+        val refused = pendingOriginal().copy(
+            evidence = OnchainSendEvidence.Rejected,
+            refusalReason = "min relay fee not met",
+        )
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(refused)
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+
+        sut.initOnchain("cd".repeat(32), amount)
+        runCurrent()
+
+        assertNull(sut.uiState.value.refusalReason)
+    }
+
+    @Test
+    fun `canceling a Paykit payment keeps its release for Paykit`() = test {
+        val original = pendingOriginal()
+        val released = original.copy(releaseTxid = "ef".repeat(32))
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull())).doSuspendableAnswer {
+            it.getArgument<(OnchainSendAttempt) -> Unit>(2)(released)
+            Result.success(Unit)
+        }
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+
+        verify(paykitRetry).noteReleased(released)
+        assertTrue(sut.uiState.value.abandoned)
+    }
+
+    @Test
+    fun `a Paykit payment isn't told again once this screen showed how it ended`() = test {
+        val original = pendingOriginal().copy(paykitAttemptId = "attempt")
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        assertFalse(pendingPaymentRepo.tellsEnd("attempt", isPaid = false))
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+
+        assertTrue(pendingPaymentRepo.tellsEnd("attempt", isPaid = false))
+        // What went out before the cancel can still confirm, which this screen never said.
+        assertFalse(pendingPaymentRepo.tellsEnd("attempt", isPaid = true))
+
+        val paid = original.copy(evidence = OnchainSendEvidence.Accepted, localFollowupComplete = true)
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(paid)
+        attemptUpdates.value++
+        advanceUntilIdle()
+
+        assertEquals(paid.txid, sut.uiState.value.recoveredTxid)
+        assertTrue(pendingPaymentRepo.tellsEnd("attempt", isPaid = true))
+    }
+
+    @Test
+    fun `Spark exit funding offers no retry and its release once the exit no longer needs it`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(lightningRepo.isSparkExitFunding(original)).thenReturn(true)
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        assertEquals(original, sut.uiState.value.recoveryAttempt)
+        assertFalse(sut.uiState.value.canRetry)
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+    }
+
+    @Test
+    fun `Spark exit funding the exit still asks for keeps its retry`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(lightningRepo.isSparkExitFunding(original)).thenReturn(true)
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(false)
+        sut.initOnchain(original.txid, amount)
+        // The release check polls while the exit still needs the payment, so the clock is never idle.
+        runCurrent()
+        assertTrue(sut.uiState.value.canRetry, "An unresolved exit funding is never left without a way out")
+        assertNull(sut.uiState.value.abandonableAttempt)
+        // Once the exit no longer needs it, the release takes the retry's place.
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
+        advanceTimeBy(31.seconds)
+        runCurrent()
+        assertFalse(sut.uiState.value.canRetry)
+    }
 }

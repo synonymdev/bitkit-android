@@ -3,7 +3,9 @@ package to.bitkit.ui.screens.profile
 import android.content.Context
 import app.cash.turbine.test
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
@@ -13,6 +15,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
@@ -27,6 +30,7 @@ class PubkyAuthApprovalRetryTest : BaseUnitTest() {
     private val pubkyRepo: PubkyRepo = mock {
         on { profile } doReturn MutableStateFlow<PubkyProfile?>(null)
         on { publicKey } doReturn MutableStateFlow<String?>(null)
+        on { cachedProfile } doReturn MutableStateFlow<PubkyCachedProfile?>(null)
         on { displayName } doReturn MutableStateFlow<String?>(null)
         on { displayImageUri } doReturn MutableStateFlow<String?>(null)
     }
@@ -51,11 +55,16 @@ class PubkyAuthApprovalRetryTest : BaseUnitTest() {
                 pubkyRepo,
                 mock(),
                 mock(),
-                mock { on { enabled } doReturn flowOf(false) }
+                mock { on { enabled } doReturn flowOf(false) },
+                mock { on { signInEnds } doReturn emptyFlow() },
+                mock {
+                    on { isAskingRing } doReturn MutableStateFlow(false)
+                    on { linksReadyAfterRing } doReturn MutableSharedFlow()
+                },
             )
 
         sut.effects.test {
-            sut.load(authUrl)
+            sut.load(authUrl, flowOf(true))
             advanceUntilIdle()
             sut.requestAuthorize(authUrl)
             assertEquals(PubkyAuthApprovalEffect.RequestLocalAuth(authUrl), awaitItem())

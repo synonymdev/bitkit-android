@@ -5,8 +5,12 @@ import breez_sdk_spark.SdkException
 import org.lightningdevkit.ldknode.PaymentFailureReason
 import to.bitkit.R
 import to.bitkit.models.SendFailureDetails
+import to.bitkit.repositories.LnurlInvoiceTimeoutError
+import to.bitkit.repositories.NodeNotRunningError
+import to.bitkit.repositories.NodeRunTimeoutError
 import to.bitkit.services.SparkError
 import to.bitkit.utils.LdkError
+import to.bitkit.utils.ServiceError
 
 fun PaymentFailureReason?.toUserMessage(context: Context): String = when (this) {
     PaymentFailureReason.RECIPIENT_REJECTED ->
@@ -54,9 +58,11 @@ fun Throwable.toSendFailureMessage(context: Context): String {
     if (generateSequence(this) { it.cause }.any { it is SparkError.RestoredInvoiceUnverified }) {
         return context.getString(R.string.wallet__payment_restored_invoice)
     }
+    if (this is LnurlInvoiceTimeoutError) return context.getString(R.string.wallet__error_lnurl_invoice_fetch)
 
-    // Spark and its SDK speak in English developer messages; they go to the log, the user gets the existing copy.
-    if (this is LdkError || this is SparkError || this is SdkException || rawMessage.isBlank() ||
+    // Spark, its SDK and a node that isn't running speak in English developer messages; they go to the log, the user
+    // gets the existing copy.
+    if (this is LdkError || this is SparkError || this is SdkException || isNodeUnavailable() || rawMessage.isBlank() ||
         rawMessage.looksInternalPaymentError()
     ) {
         return fallbackMessage
@@ -64,6 +70,10 @@ fun Throwable.toSendFailureMessage(context: Context): String {
 
     return rawMessage
 }
+
+internal fun Throwable.isNodeUnavailable(): Boolean =
+    this is NodeNotRunningError || this is NodeRunTimeoutError ||
+        this is ServiceError.NodeNotSetup || this is ServiceError.NodeNotStarted
 
 fun Throwable.toCompactFailureType(): String {
     if (this is LdkError) return compactType ?: UNKNOWN_FAILURE_TYPE

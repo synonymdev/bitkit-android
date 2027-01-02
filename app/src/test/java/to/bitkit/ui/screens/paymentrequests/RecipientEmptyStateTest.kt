@@ -1,10 +1,10 @@
 package to.bitkit.ui.screens.paymentrequests
 
 import org.junit.Test
-import to.bitkit.repositories.PaykitPaymentRequestTargetsStatus
-import to.bitkit.repositories.PaykitPaymentRequestTargetsStatus.Failed
-import to.bitkit.repositories.PaykitPaymentRequestTargetsStatus.Loaded
-import to.bitkit.repositories.PaykitPaymentRequestTargetsStatus.Loading
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus.Failed
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus.Loaded
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus.Loading
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 

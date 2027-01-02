@@ -1,8 +1,8 @@
-@file:OptIn(ExperimentalTime::class)
 @file:Suppress("MatchingDeclarationName")
 
 package to.bitkit.ui.screens.paymentrequests
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -39,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -63,18 +65,18 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import to.bitkit.R
 import to.bitkit.ext.getClipboardText
+import to.bitkit.ext.nowMillis
+import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAmountConversion
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitPaymentRequestDraft
+import to.bitkit.models.PaykitPaymentRequestTarget
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.repositories.PaykitPaymentRequest
-import to.bitkit.repositories.PaykitPaymentRequestDeliveryStatus
-import to.bitkit.repositories.PaykitPaymentRequestDirection
-import to.bitkit.repositories.PaykitPaymentRequestDraft
-import to.bitkit.repositories.PaykitPaymentRequestTarget
-import to.bitkit.repositories.PaykitPaymentRequestTargetsStatus
 import to.bitkit.repositories.paykitRate
+import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
@@ -82,6 +84,7 @@ import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.CaptionB
+import to.bitkit.ui.components.DefaultSheetContainerColor
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.GradientCircularProgressIndicator
@@ -93,6 +96,7 @@ import to.bitkit.ui.components.NumberPadType
 import to.bitkit.ui.components.PaykitAcceptedMethods
 import to.bitkit.ui.components.PaykitAmountCell
 import to.bitkit.ui.components.PaykitAmountDisplay
+import to.bitkit.ui.components.PaykitPaymentOption
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.PubkyContactRow
@@ -110,14 +114,15 @@ import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.NumberPadInputHandler
 import to.bitkit.ui.utils.withAccent
 import to.bitkit.viewmodels.AmountInputViewModel
-import to.bitkit.viewmodels.AppViewModel
 import kotlin.math.abs
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
-import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
+
+/** The longest dollar amount the number pad takes. */
+private const val MAX_USD_INPUT_LENGTH = 18
 
 enum class PaymentRequestExpiration(val duration: Duration) {
     Hour(1.hours),
@@ -137,47 +142,52 @@ enum class PaymentRequestExpiration(val duration: Duration) {
 
 @Composable
 fun PaymentRequestAmountScreen(
+    viewModel: CreatePaymentRequestViewModel,
     amountInputViewModel: AmountInputViewModel,
-    initialDraft: PaykitPaymentRequestDraft,
-    contact: PubkyProfile?,
     onBack: () -> Unit,
-    onContinue: (PaykitPaymentRequestDraft) -> Unit,
+    onContinue: () -> Unit,
 ) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     PaymentRequestAmountContent(
         amountInputViewModel = amountInputViewModel,
-        initialDraft = initialDraft,
-        contact = contact,
+        initialDraft = PaykitPaymentRequestDraft(
+            amount = uiState.amount,
+            note = uiState.note,
+            expiresAt = Clock.System.now() + uiState.expiration.duration,
+        ),
+        contact = uiState.payer?.let { contacts.contactFor(it) },
         onBack = onBack,
-        onContinue = onContinue,
+        onContinue = {
+            viewModel.setAmount(it.amount)
+            onContinue()
+        },
     )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PaymentRequestAmountContent(
-    modifier: Modifier = Modifier,
     amountInputViewModel: AmountInputViewModel,
     initialDraft: PaykitPaymentRequestDraft,
     contact: PubkyProfile?,
     onBack: () -> Unit,
     onContinue: (PaykitPaymentRequestDraft) -> Unit,
+    modifier: Modifier = Modifier,
     allowedAssets: ImmutableList<PaykitAsset> = persistentListOf(PaykitAsset.BTC, PaykitAsset.USD),
     conversion: PaykitAmountConversion = remember { PaykitAmountConversion() },
 ) {
+    val initialAmount = initialDraft.amount
     val currencies = LocalCurrencies.current
     val amountState by amountInputViewModel.uiState.collectAsStateWithLifecycle()
 
-    var asset by remember(initialDraft.amount.asset) { mutableStateOf(initialDraft.amount.asset) }
-    var dollars by remember(initialDraft.amount) {
+    var asset by rememberSaveable(initialAmount.asset) { mutableStateOf(initialAmount.asset) }
+    var dollars by rememberSaveable(initialAmount) {
         mutableStateOf(
-            if (initialDraft.amount.asset != PaykitAsset.BTC && initialDraft.amount.atomic != 0uL) {
-                initialDraft.amount.inputValue
-            } else {
-                ""
-            }
+            if (initialAmount.asset != PaykitAsset.BTC && initialAmount.atomic != 0uL) initialAmount.inputValue else ""
         )
     }
-    var conversionError by remember { mutableStateOf(false) }
+    var conversionError by rememberSaveable { mutableStateOf(false) }
     var isNumberPadFocused by remember { mutableStateOf(false) }
     val defaultBringIntoView = LocalBringIntoViewSpec.current
     val bringIntoView = remember(defaultBringIntoView) {
@@ -195,12 +205,18 @@ internal fun PaymentRequestAmountContent(
     } else {
         runCatching { PaykitAmount.parseInput(asset, dollars) }.getOrNull()
     }
-    LaunchedEffect(initialDraft.amount) {
-        if (initialDraft.amount.asset == PaykitAsset.BTC) {
-            amountInputViewModel.setSats(
-                initialDraft.amount.atomic.coerceAtMost(Long.MAX_VALUE.toULong()).toLong(),
-                currencies
-            )
+    // Applied once per amount handed in, so a recreation keeps what the user typed since.
+    val initialKey = "${initialAmount.asset}:${initialAmount.atomic}"
+    var appliedInitialKey by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(initialKey) {
+        if (appliedInitialKey == initialKey) return@LaunchedEffect
+        appliedInitialKey = initialKey
+        // A screen shown again restores what it had when it was left, which may be an earlier amount.
+        asset = initialAmount.asset
+        dollars = if (asset != PaykitAsset.BTC && initialAmount.atomic != 0uL) initialAmount.inputValue else ""
+        if (initialAmount.asset == PaykitAsset.BTC) {
+            val sats = initialAmount.atomic.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+            amountInputViewModel.setSats(sats, currencies)
         }
     }
 
@@ -225,18 +241,26 @@ internal fun PaymentRequestAmountContent(
             },
         )
         CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoView) {
-            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
                 val maxHeight = this.maxHeight
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState())
-                        .heightIn(min = maxHeight).padding(horizontal = 16.dp)
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = maxHeight)
+                        .padding(horizontal = 16.dp)
                 ) {
                     VerticalSpacer(16.dp)
-                    PaymentRequestDenominationLayout(asset, Alignment.Bottom) { displayAsset ->
+                    DenominationLayout(asset, Alignment.Bottom) { displayAsset ->
                         if (displayAsset == PaykitAsset.BTC) {
                             NumberPadTextField(
                                 viewModel = amountInputViewModel,
-                                modifier = Modifier.fillMaxWidth().testTag("PaymentRequestAmountField")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("PaymentRequestAmountField")
                             )
                         } else {
                             NumberPadAmountText(
@@ -247,28 +271,33 @@ internal fun PaymentRequestAmountContent(
                         }
                     }
                     FillHeight(min = 12.dp)
-                    PaymentRequestDenominationLayout(asset, Alignment.Top) { displayAsset ->
+                    DenominationLayout(asset, Alignment.Top) { displayAsset ->
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth().testTag("PaymentRequestAmountActions"),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("PaymentRequestAmountActions"),
                         ) {
-                            PaymentRequestDenominationToggle(
-                                asset = asset,
-                                amount = entered,
-                                allowedAssets = allowedAssets,
-                                conversion = conversion,
-                                onConverted = {
-                                    asset = it.asset
-                                    if (it.asset == PaykitAsset.BTC) {
-                                        amountInputViewModel.setSats(it.atomic.toLong(), currencies)
-                                    } else {
-                                        dollars = if (it.atomic == 0uL) "" else it.inputValue
-                                    }
-                                    conversionError = false
-                                },
-                                onUnavailable = { conversionError = true },
-                            )
+                            if (allowedAssets.size > 1) {
+                                DenominationToggle(
+                                    asset = asset,
+                                    amount = entered,
+                                    allowedAssets = allowedAssets,
+                                    conversion = conversion,
+                                    onConvert = {
+                                        asset = it.asset
+                                        if (it.asset == PaykitAsset.BTC) {
+                                            val sats = it.atomic.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+                                            amountInputViewModel.setSats(sats, currencies)
+                                        } else {
+                                            dollars = if (it.atomic == 0uL) "" else it.inputValue
+                                        }
+                                        conversionError = false
+                                    },
+                                    onUnavailable = { conversionError = true },
+                                )
+                            }
                             if (displayAsset == PaykitAsset.BTC) {
                                 UnitButton(
                                     onClick = { amountInputViewModel.switchUnit(currencies) },
@@ -281,12 +310,14 @@ internal fun PaymentRequestAmountContent(
                     if (conversionError) {
                         BodyS(
                             text = stringResource(R.string.wallet__payment_request_rate_unavailable),
-                            color = Colors.White64
+                            color = Colors.White64,
                         )
                     }
                     HorizontalDivider(
                         color = Colors.White10,
-                        modifier = Modifier.padding(top = 12.dp).testTag("PaymentRequestAmountDivider"),
+                        modifier = Modifier
+                            .padding(top = 12.dp)
+                            .testTag("PaymentRequestAmountDivider"),
                     )
                     val padModifier = Modifier
                         .onFocusChanged { isNumberPadFocused = it.isFocused }
@@ -302,7 +333,10 @@ internal fun PaymentRequestAmountContent(
                         NumberPad(
                             onPress = {
                                 dollars = NumberPadInputHandler.handleInput(
-                                    it, dollars, MAX_USD_INPUT_LENGTH, PaykitAsset.USD.decimals
+                                    it,
+                                    dollars,
+                                    MAX_USD_INPUT_LENGTH,
+                                    PaykitAsset.USD.decimals,
                                 )
                             },
                             type = NumberPadType.DECIMAL,
@@ -313,9 +347,7 @@ internal fun PaymentRequestAmountContent(
                     PrimaryButton(
                         text = stringResource(R.string.common__continue),
                         enabled = (entered?.atomic ?: 0uL) > 0uL,
-                        onClick = {
-                            entered?.let { onContinue(initialDraft.copy(amount = it)) }
-                        },
+                        onClick = { entered?.let { onContinue(initialDraft.copy(amount = it)) } },
                         modifier = Modifier.testTag("PaymentRequestAmountContinue"),
                     )
                     VerticalSpacer(16.dp)
@@ -326,7 +358,7 @@ internal fun PaymentRequestAmountContent(
 }
 
 @Composable
-private fun PaymentRequestDenominationLayout(
+private fun DenominationLayout(
     asset: PaykitAsset,
     verticalAlignment: Alignment.Vertical,
     content: @Composable (PaykitAsset) -> Unit,
@@ -335,7 +367,7 @@ private fun PaymentRequestDenominationLayout(
         Box(modifier = if (asset == PaykitAsset.BTC) Modifier else Modifier.clearAndSetSemantics {}) {
             content(PaykitAsset.BTC)
         }
-        Box(modifier = if (asset == PaykitAsset.USD) Modifier else Modifier.clearAndSetSemantics {}) {
+        Box(modifier = if (asset != PaykitAsset.BTC) Modifier else Modifier.clearAndSetSemantics {}) {
             content(PaykitAsset.USD)
         }
     }) { measurables, constraints ->
@@ -348,13 +380,11 @@ private fun PaymentRequestDenominationLayout(
     }
 }
 
-private const val MAX_USD_INPUT_LENGTH = 18
-
 @Composable
-private fun PaymentRequestDenominationToggle(
+private fun DenominationToggle(
     asset: PaykitAsset,
     amount: PaykitAmount?,
-    onConverted: (PaykitAmount) -> Unit,
+    onConvert: (PaykitAmount) -> Unit,
     onUnavailable: () -> Unit,
     allowedAssets: ImmutableList<PaykitAsset>,
     conversion: PaykitAmountConversion,
@@ -368,16 +398,10 @@ private fun PaymentRequestDenominationToggle(
         clickable = nextAsset != null,
         debounce = Duration.ZERO,
         onClick = {
-            if (nextAsset != null) {
-                runCatching {
-                    conversion.convert(
-                        amount,
-                        nextAsset,
-                        currencies.paykitRate,
-                        Clock.System.now().toEpochMilliseconds()
-                    )
-                }.onSuccess(onConverted).onFailure { onUnavailable() }
-            }
+            if (nextAsset == null) return@NumberPadActionButton
+            runCatching { conversion.convert(amount, nextAsset, currencies.paykitRate, nowMillis()) }
+                .onSuccess(onConvert)
+                .onFailure { onUnavailable() }
         },
         modifier = Modifier.testTag("PaymentRequestDenominationToggle")
     )
@@ -385,60 +409,46 @@ private fun PaymentRequestDenominationToggle(
 
 @Composable
 fun PaymentRequestDetailsScreen(
-    appViewModel: AppViewModel,
-    draft: PaykitPaymentRequestDraft,
-    target: PaykitPaymentRequestTarget,
+    viewModel: CreatePaymentRequestViewModel,
     onBack: () -> Unit,
-    onEditAmount: (PaykitPaymentRequestDraft) -> Unit,
-    onSent: (PaykitPaymentRequest) -> Unit,
+    onEditAmount: () -> Unit,
 ) {
-    val contacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
-    val isCreating by appViewModel.isCreatingPaymentRequest.collectAsStateWithLifecycle()
-    val receivingMethods by appViewModel.paykitReceivingMethods.collectAsStateWithLifecycle()
-    val contact = contacts.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, target.publicKey) }
-        ?: PubkyProfile.placeholder(target.publicKey)
-
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    // The system's Back leaves a request being sent just as the button does.
+    BackHandler(enabled = uiState.isSending, onBack = onBack)
     PaymentRequestDetailsContent(
-        initialDraft = draft,
-        availableMethods = receivingMethods.toImmutableList(),
-        contact = contact,
-        isCreating = isCreating,
+        uiState = uiState,
+        contact = contacts.contactFor(uiState.payer.orEmpty()),
         onBack = onBack,
         onEditAmount = onEditAmount,
-        onSend = { updatedDraft -> appViewModel.createPaymentRequest(updatedDraft, target, onSent) },
+        onNoteChange = viewModel::setNote,
+        onExpirationChange = viewModel::setExpiration,
+        onToggleMethod = viewModel::toggleMethod,
+        onSend = viewModel::send,
     )
 }
 
 @Composable
 internal fun PaymentRequestDetailsContent(
-    initialDraft: PaykitPaymentRequestDraft,
-    modifier: Modifier = Modifier,
-    availableMethods: ImmutableList<String> = persistentListOf(),
+    uiState: CreatePaymentRequestUiState,
     contact: PubkyProfile,
-    isCreating: Boolean,
     onBack: () -> Unit,
-    onEditAmount: (PaykitPaymentRequestDraft) -> Unit,
-    onSend: (PaykitPaymentRequestDraft) -> Unit,
+    onEditAmount: () -> Unit,
+    onNoteChange: (String) -> Unit,
+    onExpirationChange: (PaymentRequestExpiration) -> Unit,
+    onToggleMethod: (PaykitPaymentOption) -> Unit,
+    onSend: (ImmutableList<String>) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    var acceptedMethods by remember(initialDraft.acceptedPaymentEndpointIdentifiers) {
-        mutableStateOf(initialDraft.acceptedPaymentEndpointIdentifiers)
-    }
-    val selectedMethods = availableMethods.filter { acceptedMethods?.contains(it) != false }
-    var note by remember(initialDraft.note) { mutableStateOf(initialDraft.note) }
-    var expiration by remember(initialDraft.expiresAt) {
-        mutableStateOf(PaymentRequestExpiration.from(initialDraft.expiresAt, Clock.System.now()))
-    }
-    fun updatedDraft(trimNote: Boolean = false) = initialDraft.copy(
-        acceptedPaymentEndpointIdentifiers = selectedMethods,
-        note = if (trimNote) note.trim() else note,
-        expiresAt = Clock.System.now() + expiration.duration,
-    )
-
+    // Read once as this is composed: Send hands over what is shown, not what the state holds at the tap.
+    val shownMethods = uiState.selectedMethods
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Colors.Gray7)
+            .background(DefaultSheetContainerColor)
             .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 16.dp)
             .testTag("PaymentRequestDetails")
     ) {
@@ -446,18 +456,26 @@ internal fun PaymentRequestDetailsContent(
             titleText = stringResource(R.string.wallet__payment_request),
             onBack = onBack,
         )
-        Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
             VerticalSpacer(8.dp)
             Caption13Up(text = stringResource(R.string.wallet__payment_request_amount), color = Colors.White64)
             VerticalSpacer(16.dp)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.clickableAlpha { onEditAmount(updatedDraft()) }.testTag("PaymentRequestEditAmount")
+                modifier = Modifier
+                    .clickableAlpha(enabled = !uiState.isSending, onClick = onEditAmount)
+                    .testTag("PaymentRequestEditAmount")
             ) {
                 PaykitAmountDisplay(
-                    amount = initialDraft.amount,
-                    modifier = Modifier.weight(1f, fill = false).width(IntrinsicSize.Max)
+                    amount = uiState.amount,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .width(IntrinsicSize.Max)
                 )
                 Icon(
                     painter = painterResource(R.drawable.ic_pencil_simple),
@@ -474,10 +492,11 @@ internal fun PaymentRequestDetailsContent(
             )
             VerticalSpacer(8.dp)
             TextInput(
-                value = note,
-                onValueChange = { note = it.take(256) },
+                value = uiState.note,
+                onValueChange = onNoteChange,
                 placeholder = stringResource(R.string.wallet__payment_request_note_placeholder),
                 maxLines = 2,
+                enabled = !uiState.isSending,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("PaymentRequestNote"),
@@ -485,36 +504,19 @@ internal fun PaymentRequestDetailsContent(
             VerticalSpacer(32.dp)
             Caption13Up(text = stringResource(R.string.wallet__payment_request_recipient), color = Colors.White64)
             VerticalSpacer(8.dp)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Colors.Gray6, RoundedCornerShape(16.dp))
-                    .padding(16.dp),
-            ) {
-                PubkyContactAvatar(profile = contact, size = 40.dp)
-                Column(modifier = Modifier.padding(start = 16.dp).weight(1f)) {
-                    BodyMSB(text = contact.name, maxLines = 1, letterSpacing = 0.sp)
-                    CaptionB(
-                        text = note.ifBlank { stringResource(R.string.wallet__payment_request) },
-                        color = Colors.White64,
-                        maxLines = 1,
-                        letterSpacing = 0.sp,
-                    )
-                }
-                PaykitAmountCell(initialDraft.amount)
-            }
+            RecipientCard(contact = contact, amount = uiState.amount, subtitle = uiState.note)
             VerticalSpacer(32.dp)
             Caption13Up(text = stringResource(R.string.wallet__payment_request_expires), color = Colors.White64)
             VerticalSpacer(8.dp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 PaymentRequestExpiration.entries.forEach { option ->
-                    val isSelected = option == expiration
+                    val isSelected = option == uiState.expiration
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
-                            .clickableAlpha { expiration = option }
+                            .clickableAlpha(enabled = !uiState.isSending) { onExpirationChange(option) }
+                            .semantics { selected = isSelected }
                             .testTag("PaymentRequestExpiry${option.name}"),
                     ) {
                         VerticalSpacer(8.dp)
@@ -531,29 +533,24 @@ internal fun PaymentRequestDetailsContent(
                     }
                 }
             }
-            VerticalSpacer(32.dp)
-            PaykitAcceptedMethods(
-                title = stringResource(R.string.wallet__payment_request_accepted_methods),
-                availableMethods = availableMethods,
-                selectedMethods = selectedMethods.toImmutableList(),
-                testTagPrefix = "PaymentRequest",
-                onClickMethod = { option ->
-                    val endpoints = option.endpoints(availableMethods)
-                    acceptedMethods = if (endpoints.any { it in selectedMethods }) {
-                        selectedMethods - endpoints.toSet()
-                    } else {
-                        selectedMethods + endpoints.filter { it !in selectedMethods }
-                    }
-                },
-            )
+            if (uiState.availableMethods.isNotEmpty()) {
+                VerticalSpacer(32.dp)
+                PaykitAcceptedMethods(
+                    title = stringResource(R.string.wallet__payment_request_accepted_methods),
+                    availableMethods = uiState.availableMethods,
+                    selectedMethods = shownMethods,
+                    testTagPrefix = "PaymentRequest",
+                    onClickMethod = onToggleMethod,
+                )
+            }
             VerticalSpacer(32.dp)
         }
         PrimaryButton(
             text = stringResource(R.string.wallet__payment_request_send_request),
             textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
-            enabled = !isCreating && selectedMethods.isNotEmpty(),
-            isLoading = isCreating,
-            onClick = { onSend(updatedDraft(trimNote = true)) },
+            enabled = !uiState.isSending && uiState.canSend,
+            isLoading = uiState.isSending,
+            onClick = { onSend(shownMethods) },
             icon = {
                 Icon(
                     painter = painterResource(R.drawable.ic_paper_plane_tilt),
@@ -568,42 +565,77 @@ internal fun PaymentRequestDetailsContent(
 }
 
 @Composable
+private fun RecipientCard(
+    contact: PubkyProfile,
+    amount: PaykitAmount,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    status: String? = null,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Colors.Gray6, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+    ) {
+        PubkyContactAvatar(profile = contact, size = 40.dp)
+        Column(
+            modifier = Modifier
+                .padding(start = 16.dp)
+                .weight(1f)
+        ) {
+            BodyMSB(text = contact.name, maxLines = 1, letterSpacing = 0.sp)
+            CaptionB(
+                text = subtitle.ifBlank { stringResource(R.string.wallet__payment_request) },
+                color = Colors.White64,
+                maxLines = 1,
+                letterSpacing = 0.sp,
+            )
+        }
+        PaykitAmountCell(amount = amount, status = status)
+    }
+}
+
+@Composable
 fun PaymentRequestRecipientScreen(
-    appViewModel: AppViewModel,
+    viewModel: CreatePaymentRequestViewModel,
     onBack: () -> Unit,
-    onSelected: (PaykitPaymentRequestTarget) -> Unit,
+    onSelect: () -> Unit,
 ) {
     val context = LocalContext.current
-    val targets by appViewModel.eligiblePaymentRequestTargets.collectAsStateWithLifecycle()
-    val targetsStatus by appViewModel.eligiblePaymentRequestTargetsStatus.collectAsStateWithLifecycle()
-    val contacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
-
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val targets by viewModel.targets.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { viewModel.loadContactsIfNeeded() }
     PaymentRequestRecipientContent(
-        targets = targets.toImmutableList(),
-        targetsStatus = targetsStatus,
+        targets = targets.targets.toImmutableList(),
+        targetsStatus = targets.status,
         contacts = contacts.toImmutableList(),
         onBack = onBack,
         onPaste = { context.getClipboardText()?.trim().orEmpty() },
-        onSelected = onSelected,
+        onSelected = {
+            viewModel.selectRecipient(it.publicKey)
+            onSelect()
+        },
     )
 }
 
 @Composable
 internal fun PaymentRequestRecipientContent(
-    modifier: Modifier = Modifier,
     targets: ImmutableList<PaykitPaymentRequestTarget>,
     targetsStatus: PaykitPaymentRequestTargetsStatus,
     contacts: ImmutableList<PubkyProfile>,
     onBack: () -> Unit,
     onPaste: () -> String,
     onSelected: (PaykitPaymentRequestTarget) -> Unit,
+    modifier: Modifier = Modifier,
     @StringRes titleRes: Int = R.string.wallet__payment_request_choose_recipient,
     selectedTarget: PaykitPaymentRequestTarget? = null,
     testTagPrefix: String = "PaymentRequest",
     action: (@Composable () -> Unit)? = null,
     footer: @Composable () -> Unit = {},
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
 
     val recipients = remember(targets, contacts, query) {
         targets.mapNotNull { target ->
@@ -768,34 +800,33 @@ internal fun recipientEmptyState(
 
 @Composable
 fun PaymentRequestSentScreen(
-    appViewModel: AppViewModel,
-    request: PaykitPaymentRequest,
+    viewModel: CreatePaymentRequestViewModel,
     onDone: () -> Unit,
 ) {
-    val contacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
-    val history by appViewModel.paymentRequestHistory.collectAsStateWithLifecycle()
-    val contact = contacts.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, request.counterparty) }
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val sent = uiState.sent ?: return
     PaymentRequestSentContent(
-        request = request,
-        history = history.toImmutableList(),
-        contact = contact,
+        sent = sent,
+        contact = contacts.contactFor(sent.payer),
         onDone = onDone,
     )
 }
 
 @Composable
 internal fun PaymentRequestSentContent(
-    modifier: Modifier = Modifier,
-    request: PaykitPaymentRequest,
-    history: ImmutableList<PaykitPaymentRequest>,
-    contact: PubkyProfile?,
+    sent: PaykitSentRequest,
+    contact: PubkyProfile,
     onDone: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val currentRequest = history.firstOrNull {
-        it.id == request.id && it.direction == PaykitPaymentRequestDirection.Outgoing
-    } ?: request
+    val isFailed = sent.status == PaykitSentRequest.Status.FAILED
+    // Only one that Paykit has goes out by itself.
+    val isQueued = sent.status == PaykitSentRequest.Status.SENDING && sent.isWithPaykit
+    val isSending = sent.status == PaykitSentRequest.Status.SENDING && !sent.isWithPaykit
+    // The check is for one that was delivered.
+    val isUndelivered = isSending || isQueued
     Column(
-        horizontalAlignment = Alignment.Start,
         modifier = modifier
             .fillMaxSize()
             .gradientBackground()
@@ -803,42 +834,72 @@ internal fun PaymentRequestSentContent(
             .padding(horizontal = 16.dp)
             .testTag("PaymentRequestSent"),
     ) {
-        SheetTopBar(titleText = stringResource(R.string.wallet__payment_request_sent_title))
+        SheetTopBar(
+            titleText = stringResource(
+                when {
+                    isFailed || isSending -> R.string.wallet__payment_request
+                    isQueued -> R.string.subscriptions__proposal_queued_title
+                    else -> R.string.wallet__payment_request_sent_title
+                }
+            )
+        )
         BoxWithConstraints(modifier = Modifier.weight(1f)) {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .heightIn(min = maxHeight)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
                 ) {
                     Image(
-                        painter = painterResource(R.drawable.check),
+                        painter = painterResource(
+                            when {
+                                isFailed -> R.drawable.cross
+                                isUndelivered -> R.drawable.hourglass
+                                else -> R.drawable.check
+                            }
+                        ),
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth(SHEET_INTRO_IMAGE_WIDTH_FRACTION)
                             .fillMaxHeight()
-                            .testTag("PaymentRequestSentCheck"),
+                            .testTag(
+                                when {
+                                    isFailed -> "PaymentRequestSentCross"
+                                    isUndelivered -> "PaymentRequestSentHourglass"
+                                    else -> "PaymentRequestSentCheck"
+                                }
+                            ),
                     )
                 }
                 Display(
-                    text = stringResource(R.string.wallet__payment_request_sent_headline)
-                        .withAccent(accentColor = Colors.Purple),
-                )
-                VerticalSpacer(12.dp)
-                BodyM(
                     text = stringResource(
-                        if (currentRequest.deliveryStatus == PaykitPaymentRequestDeliveryStatus.Sent) {
-                            R.string.wallet__payment_request_sent_description
-                        } else {
-                            R.string.wallet__payment_request_queued_description
+                        when {
+                            isFailed -> R.string.settings__support__title_unsuccess
+                            isSending -> R.string.wallet__payment_request_sending_headline
+                            else -> R.string.wallet__payment_request_sent_headline
                         }
-                    ),
-                    color = Colors.White64,
-                    textAlign = TextAlign.Start,
-                    modifier = Modifier.fillMaxWidth(),
+                    ).withAccent(accentColor = Colors.Purple),
                 )
+                if (!isFailed && !isSending) {
+                    VerticalSpacer(12.dp)
+                    BodyM(
+                        text = stringResource(
+                            if (isQueued) {
+                                R.string.wallet__payment_request_queued_description
+                            } else {
+                                R.string.wallet__payment_request_sent_description
+                            }
+                        ),
+                        color = Colors.White64,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 VerticalSpacer(32.dp)
                 Caption13Up(
                     text = stringResource(R.string.wallet__payment_request_recipient),
@@ -846,11 +907,12 @@ internal fun PaymentRequestSentContent(
                     style = AppTextStyles.CaptionM.copy(letterSpacing = 1.sp),
                 )
                 VerticalSpacer(8.dp)
-                PaymentRequestCard(
-                    request = currentRequest,
+                RecipientCard(
                     contact = contact,
-                    compactSubtitle = currentRequest.note?.takeIf(String::isNotBlank)
-                        ?: paymentRequestStatus(currentRequest),
+                    amount = sent.amount,
+                    subtitle = sent.note,
+                    status = stringResource(PaymentRequestDisplay.statusRes(sent)),
+                    modifier = Modifier.testTag("PaymentRequestSentCard"),
                 )
                 VerticalSpacer(16.dp)
             }
@@ -858,6 +920,7 @@ internal fun PaymentRequestSentContent(
         PrimaryButton(
             text = stringResource(R.string.common__ok),
             onClick = onDone,
+            modifier = Modifier.testTag("PaymentRequestSentOk"),
         )
         VerticalSpacer(16.dp)
     }
@@ -873,27 +936,8 @@ internal fun PaymentRequestExpiration.title(): String = stringResource(
     }
 )
 
-private val previewDraft = PaykitPaymentRequestDraft(
-    amount = PaykitAmount(PaykitAsset.BTC, 25_000uL),
-    note = "Dinner",
-    expiresAt = Instant.parse("2027-01-15T09:00:00Z"),
-)
-
-private val previewTarget = PaykitPaymentRequestTarget(
-    publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
-)
-
-private val previewCreatedRequest = PaykitPaymentRequest(
-    paymentRequestId = "payment-request",
-    counterparty = previewTarget.publicKey,
-    amount = previewDraft.amount,
-    paymentReference = "preview",
-    note = previewDraft.note,
-    createdAt = Instant.parse("2027-01-15T08:00:00Z"),
-    expiresAt = previewDraft.expiresAt,
-    acceptedPaymentEndpointIdentifiers = listOf("btc-lightning-bolt11"),
-    direction = PaykitPaymentRequestDirection.Outgoing,
-)
+private const val PREVIEW_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+private val PREVIEW_METHODS = persistentListOf(MethodId.Bolt11.rawValue, MethodId.P2wpkh.rawValue)
 
 @Preview(showSystemUi = true)
 @Composable
@@ -901,11 +945,18 @@ private fun PaymentRequestDetailsPreview() {
     AppThemeSurface {
         BottomSheetPreview {
             PaymentRequestDetailsContent(
-                initialDraft = previewDraft,
-                contact = PubkyProfile.placeholder(previewTarget.publicKey),
-                isCreating = false,
+                uiState = CreatePaymentRequestUiState(
+                    payer = PREVIEW_KEY,
+                    amount = PaykitAmount(PaykitAsset.BTC, 25_000uL),
+                    note = "Dinner",
+                    receivingMethods = PREVIEW_METHODS,
+                ),
+                contact = PubkyProfile.placeholder(PREVIEW_KEY),
                 onBack = {},
                 onEditAmount = {},
+                onNoteChange = {},
+                onExpirationChange = {},
+                onToggleMethod = {},
                 onSend = {},
                 modifier = Modifier.sheetHeight(),
             )
@@ -919,9 +970,9 @@ private fun PaymentRequestRecipientPreview() {
     AppThemeSurface {
         BottomSheetPreview {
             PaymentRequestRecipientContent(
-                targets = persistentListOf(previewTarget),
+                targets = persistentListOf(PaykitPaymentRequestTarget(PREVIEW_KEY)),
                 targetsStatus = PaykitPaymentRequestTargetsStatus.Loaded,
-                contacts = persistentListOf(PubkyProfile.placeholder(previewTarget.publicKey)),
+                contacts = persistentListOf(PubkyProfile.placeholder(PREVIEW_KEY)),
                 onBack = {},
                 onPaste = { "" },
                 onSelected = {},
@@ -937,9 +988,15 @@ private fun PaymentRequestSentPreview() {
     AppThemeSurface {
         BottomSheetPreview {
             PaymentRequestSentContent(
-                request = previewCreatedRequest,
-                history = persistentListOf(),
-                contact = PubkyProfile.placeholder(previewTarget.publicKey),
+                sent = PaykitSentRequest(
+                    id = "sent",
+                    payer = PREVIEW_KEY,
+                    sats = 25_000uL,
+                    note = "Dinner",
+                    createdAtMs = 0,
+                    status = PaykitSentRequest.Status.REQUESTED,
+                ),
+                contact = PubkyProfile.placeholder(PREVIEW_KEY),
                 onDone = {},
                 modifier = Modifier.sheetHeight(),
             )

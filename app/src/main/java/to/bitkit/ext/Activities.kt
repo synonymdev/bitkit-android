@@ -20,6 +20,11 @@ fun Activity.walletId(): String = when (this) {
 
 fun scopedActivityId(walletId: String, activityId: String): String = "$walletId:$activityId"
 
+/** The entries of [walletId]'s activities in a map by [scopedActivityId], under [newWalletId]. */
+fun <T> Map<String, T>.ofWallet(walletId: String, newWalletId: String = walletId): Map<String, T> =
+    filterKeys { it.startsWith("$walletId:") }
+        .mapKeys { scopedActivityId(newWalletId, it.key.removePrefix("$walletId:")) }
+
 fun Activity.scopedId(): String = scopedActivityId(walletId(), rawId())
 
 fun Activity.isFromHardwareWallet(): Boolean = walletId() != WalletScope.default
@@ -69,6 +74,10 @@ fun Activity.contact(): String? = when (this) {
     is Activity.Lightning -> v1.contact
     is Activity.Onchain -> v1.contact
 }
+
+/** A payment made is kept by its quote as it is, a received one by its transfer in lower case. */
+internal fun Map<String, String>.contactForUsdtTransfer(transferId: String): String? =
+    this[transferId] ?: this[transferId.lowercase()]
 
 fun Activity.matchesPaymentId(paymentHashOrTxId: String): Boolean = when (this) {
     is Activity.Lightning -> paymentHashOrTxId == v1.id

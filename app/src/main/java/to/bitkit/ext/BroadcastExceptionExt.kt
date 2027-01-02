@@ -43,6 +43,18 @@ fun Throwable.isHardwareBroadcastRefusalForNavigation(): Boolean =
         message.isKnownHardwareRefusal()
     }
 
+/**
+ * Whether a server answered bitkit-core's one broadcast with a reason it never gives for a transaction that is out. It
+ * proves nothing about an earlier broadcast of the same transaction.
+ */
+fun Throwable.isProvenHardwareRefusal(): Boolean = generateSequence(this) { it.cause }.any {
+    val prefix = "broadcast failed: electrum server error: "
+    it is BroadcastException.ElectrumException && it.errorDetails.startsWith(prefix, ignoreCase = true) &&
+        refusalMessageFromJson(it.errorDetails.drop(prefix.length))?.isKnownHardwareRefusal(isProof = true) == true
+}
+
+private val provenRefusals = listOf("min relay fee not met", "mempool min fee not met", "non-final")
+
 private fun refusalMessageFromJson(payload: String): String? = runCatching {
     when (val element = Json.parseToJsonElement(payload)) {
         is JsonPrimitive -> element.takeIf { it.isString }?.contentOrNull
@@ -51,7 +63,7 @@ private fun refusalMessageFromJson(payload: String): String? = runCatching {
     }
 }.getOrNull()
 
-private fun String.isKnownHardwareRefusal(): Boolean {
+private fun String.isKnownHardwareRefusal(isProof: Boolean = false): Boolean {
     val rpcPrefix = "sendrawtransaction RPC error: "
     val message = if (startsWith(rpcPrefix, ignoreCase = true)) {
         refusalMessageFromJson(drop(rpcPrefix.length)) ?: return false
@@ -68,14 +80,9 @@ private fun String.isKnownHardwareRefusal(): Boolean {
         """insufficient fee, rejecting replacement [0-9a-f]{64}; new feerate """ +
             """[0-9]+\.[0-9]{8} btc/kvb <= old feerate [0-9]+\.[0-9]{8} btc/kvb""",
     )
-    if (replacementRefusal.matches(message.lowercase())) return true
-    val reasons = listOf(
-        "min relay fee not met",
-        "mempool min fee not met",
-        "bad-txns-inputs-missingorspent",
-        "txn-mempool-conflict",
-        "non-final",
-    )
+    if (!isProof && replacementRefusal.matches(message.lowercase())) return true
+    val otherRefusals = listOf("bad-txns-inputs-missingorspent", "txn-mempool-conflict")
+    val reasons = if (isProof) provenRefusals else provenRefusals + otherRefusals
     return message.lineSequence().any { line ->
         val reason = line.trim().lowercase()
         reasons.any { known -> reason == known || reason.startsWith("$known,") || reason.startsWith("$known ") }

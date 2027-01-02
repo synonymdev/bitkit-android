@@ -8,9 +8,14 @@ import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.SendFailureDetails
+import to.bitkit.repositories.LnurlInvoiceTimeoutError
+import to.bitkit.repositories.NodeNotRunningError
+import to.bitkit.repositories.NodeRunTimeoutError
 import to.bitkit.services.SparkError
 import to.bitkit.utils.LdkError
+import to.bitkit.utils.ServiceError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
@@ -50,6 +55,25 @@ class PaymentFailureReasonExtTest {
     }
 
     @Test
+    fun `a node that isn't running shows the existing payment failure copy`() {
+        val message = "Generic payment failed"
+        whenever(context.getString(R.string.wallet__payment_failed_description)).thenReturn(message)
+
+        val stopped = NodeNotRunningError("payInvoice", NodeLifecycleState.Stopped)
+        val errors = listOf(
+            stopped,
+            NodeRunTimeoutError("payInvoice"),
+            ServiceError.NodeNotSetup(),
+            ServiceError.NodeNotStarted(),
+        )
+
+        errors.forEach { assertEquals(message, it.toSendFailureDetails(context).message) }
+        // The reason stays for support.
+        assertTrue(stopped.toSendFailureDetails(context).failureType.contains("Stopped"))
+        assertEquals("NodeIsNotSetup", ServiceError.NodeNotSetup().toSendFailureDetails(context).failureType)
+    }
+
+    @Test
     fun `a refused pre-restore invoice asks for a new invoice`() {
         val message = "Please request a new invoice."
         whenever(context.getString(R.string.wallet__payment_failed_description)).thenReturn("Generic payment failed")
@@ -58,6 +82,15 @@ class PaymentFailureReasonExtTest {
         assertEquals(message, SparkError.RestoredInvoiceUnverified().toSendFailureMessage(context))
         val wrapped = IllegalStateException(SparkError.RestoredInvoiceUnverified())
         assertEquals(message, wrapped.toSendFailureMessage(context))
+    }
+
+    @Test
+    fun `an LNURL service without an answer shows the existing copy of a failed invoice fetch`() {
+        val message = "Error fetching lnurl invoice"
+        whenever(context.getString(R.string.wallet__payment_failed_description)).thenReturn("Generic payment failed")
+        whenever(context.getString(R.string.wallet__error_lnurl_invoice_fetch)).thenReturn(message)
+
+        assertEquals(message, LnurlInvoiceTimeoutError().toSendFailureDetails(context).message)
     }
 
     @Test

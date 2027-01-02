@@ -40,9 +40,9 @@ class ScreenDeepLinksTest : BaseUnitTest() {
     @Test
     fun `required arguments are appended as path segments`() {
         if (!ScreenDeepLinks.isEnabled) return
-        val links = ScreenDeepLinks.linksFor(Routes.ActivityAssignContact::class)
+        val links = ScreenDeepLinks.linksFor(Routes.ChannelDetail::class)
 
-        assertEquals("bitkit://screen/activity-assign-contact/{id}", links.single().uriPattern)
+        assertEquals("bitkit://screen/channel-detail/{channelId}", links.single().uriPattern)
     }
 
     @Test
@@ -56,12 +56,9 @@ class ScreenDeepLinksTest : BaseUnitTest() {
     @Test
     fun `arguments with defaults are appended as query parameters`() {
         if (!ScreenDeepLinks.isEnabled) return
-        val links = ScreenDeepLinks.linksFor(Routes.Contacts::class)
+        val links = ScreenDeepLinks.linksFor(Routes.ReportIssue::class)
 
-        assertEquals(
-            "bitkit://screen/contacts?showAddContactSheet={showAddContactSheet}",
-            links.single().uriPattern,
-        )
+        assertEquals("bitkit://screen/report-issue?prefillMessage={prefillMessage}", links.single().uriPattern)
     }
 
     @Test

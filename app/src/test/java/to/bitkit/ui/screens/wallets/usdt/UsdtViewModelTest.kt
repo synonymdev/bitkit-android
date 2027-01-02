@@ -11,7 +11,6 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,9 +53,8 @@ import to.bitkit.repositories.toUsdtSpendingQuote
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.UsdtSpendingFixtures
 import to.bitkit.utils.AppError
-import to.bitkit.viewmodels.AppViewModel
+import to.bitkit.viewmodels.PaykitPaymentChangedError
 import to.bitkit.viewmodels.SanityWarning
-import to.bitkit.viewmodels.SendUiState
 import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -66,107 +64,36 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class UsdtViewModelTest : BaseUnitTest() {
-    @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun `initial subscription prepares before authorization and cancellation requires explicit retry`() = test {
+    @Test
+    fun `a subscription's first payment asks for the PIN by itself once it is quoted`() = test {
         val viewModel = createViewModel()
-        val app = mock<AppViewModel>()
-        whenever(app.takeInitialUsdtSubscriptionAuthorization()).thenReturn(true, false)
-        val uiState = SendUiState(usdtRecipient = quote.recipient, paykitAmount = "1")
-        val ready = CompletableDeferred<Result<UsdtQuote>>()
-        whenever(repo.quote(any(), any(), any(), any())).doSuspendableAnswer { ready.await() }
-        var automaticPayment = false
-        val preparation = launch { preparePayment(viewModel, app, uiState) { automaticPayment = it } }
-        advanceUntilIdle()
-        assertTrue(automaticPayment)
+        val automatic = launch { payOnceQuoted(viewModel) }
+        runCurrent()
         assertFalse(viewModel.state.value.authenticationRequired)
-        verify(repo, never()).send(any(), anyOrNull(), any())
-        ready.complete(Result.success(quote))
-        preparation.join()
+
+        viewModel.quote(quote.recipient, "1", quote.destination)
         advanceUntilIdle()
+
+        automatic.join()
         assertTrue(viewModel.state.value.authenticationRequired)
-        viewModel.cancelAuthentication()
-        preparePayment(viewModel, app, uiState) { automaticPayment = it }
-        assertFalse(automaticPayment)
-        advanceUntilIdle()
-        assertFalse(viewModel.state.value.authenticationRequired)
-        verify(repo, times(1)).quote(any(), any(), any(), any())
-        verify(repo, never()).send(any(), anyOrNull(), any())
-
-        viewModel.confirm().join()
-        assertTrue(viewModel.state.value.authenticationRequired)
-        viewModel.authenticationVerified()
-        advanceUntilIdle()
-        preparePayment(viewModel, app, uiState)
-        viewModel.authenticationVerified()
-        advanceUntilIdle()
-        assertTrue(viewModel.state.value.submitted)
-        verify(repo, times(1)).send(any(), anyOrNull(), any())
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun `manual initial subscription preparation never shows automatic progress or authorizes`() = test {
-        val viewModel = createViewModel()
-        val app = mock<AppViewModel>()
-        whenever(app.takeInitialUsdtSubscriptionAuthorization()).thenReturn(false)
-        val uiState = SendUiState(
-            usdtRecipient = quote.recipient,
-            paykitAmount = "1",
-            isInitialSubscriptionPayment = true,
-        )
-        val ready = CompletableDeferred<Result<UsdtQuote>>()
-        whenever(repo.quote(any(), any(), any(), any())).doSuspendableAnswer { ready.await() }
-        var automaticPayment = true
-        val preparation = launch { preparePayment(viewModel, app, uiState) { automaticPayment = it } }
-        advanceUntilIdle()
-        assertTrue(viewModel.state.value.busy)
-        assertFalse(automaticPayment)
-        ready.complete(Result.success(quote))
-        preparation.join()
-        advanceUntilIdle()
-        assertEquals(quote, viewModel.state.value.quote)
-        assertFalse(viewModel.state.value.authenticationRequired)
         verify(repo, never()).send(any(), anyOrNull(), any())
     }
 
-    @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun `failed initial subscription quote cannot authorize automatically after recovery`() = test {
-        for (error in listOf(UsdtException.InsufficientBalance(), UsdtException.QuoteExpired())) {
-            val viewModel = createViewModel()
-            val app = mock<AppViewModel>()
-            whenever(app.takeInitialUsdtSubscriptionAuthorization()).thenReturn(true, false)
-            val uiState = SendUiState(usdtRecipient = quote.recipient, paykitAmount = "1")
-            whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(error), Result.success(quote))
-            preparePayment(viewModel, app, uiState)
-            advanceUntilIdle()
-            assertNull(viewModel.state.value.quote)
-            assertFalse(viewModel.state.value.authenticationRequired)
-            preparePayment(viewModel, app, uiState)
-            advanceUntilIdle()
-            assertEquals(quote, viewModel.state.value.quote)
-            assertFalse(viewModel.state.value.authenticationRequired)
-            verify(repo, never()).send(any(), anyOrNull(), any())
-        }
-    }
-
     @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun `cancelled initial subscription preparation cannot authorize when quote finishes`() = test {
+    fun `a subscription's first payment that couldn't be quoted never goes out by itself later`() = test {
         val viewModel = createViewModel()
-        val app = mock<AppViewModel>()
-        whenever(app.takeInitialUsdtSubscriptionAuthorization()).thenReturn(true, false)
-        val uiState = SendUiState(usdtRecipient = quote.recipient, paykitAmount = "1")
-        val ready = CompletableDeferred<Result<UsdtQuote>>()
-        whenever(repo.quote(any(), any(), any(), any())).doSuspendableAnswer { ready.await() }
-        val preparation = launch { preparePayment(viewModel, app, uiState) }
+        whenever(repo.quote(any(), any(), any(), any()))
+            .thenReturn(Result.failure(UsdtException.QuoteExpired()), Result.success(quote))
+        val automatic = launch { payOnceQuoted(viewModel) }
+
+        viewModel.quote(quote.recipient, "1", quote.destination)
         advanceUntilIdle()
-        preparation.cancelAndJoin()
-        ready.complete(Result.success(quote))
+        automatic.join()
+        viewModel.quote(quote.recipient, "1", quote.destination)
         advanceUntilIdle()
-        preparePayment(viewModel, app, uiState)
-        advanceUntilIdle()
+
         assertEquals(quote, viewModel.state.value.quote)
         assertFalse(viewModel.state.value.authenticationRequired)
         verify(repo, never()).send(any(), anyOrNull(), any())
@@ -192,34 +119,6 @@ class UsdtViewModelTest : BaseUnitTest() {
         viewModel.edit()
         viewModel.quote(quote.recipient, "1", quote.destination).join()
         verify(repo, times(2)).quote(any(), any(), any(), any())
-    }
-
-    @Test
-    fun `detached Paykit handler cannot fall back to raw send after authentication`() = test {
-        val viewModel = createViewModel()
-        viewModel.sendPayment = { error("Detached handler must not run") }
-        viewModel.quote(quote.recipient, "1", quote.destination).join()
-        viewModel.confirm().join()
-        viewModel.sendPayment = null
-        viewModel.authenticationVerified()
-        assertEquals(R.string.wallet__payment_request_unavailable, viewModel.state.value.error)
-        assertFalse(viewModel.state.value.submitted)
-        verify(repo, never()).send(any(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `detached Paykit handler cannot fall back while payment settings load`() = test {
-        val viewModel = createViewModel()
-        val delayed = MutableSharedFlow<SettingsData>()
-        whenever(settingsStore.data).thenReturn(delayed)
-        viewModel.sendPayment = { error("Detached handler must not run") }
-        viewModel.quote(quote.recipient, "1", quote.destination).join()
-        val confirmation = viewModel.confirm()
-        viewModel.sendPayment = null
-        delayed.emit(SettingsData(isPinEnabled = false))
-        confirmation.join()
-        assertEquals(R.string.wallet__payment_request_unavailable, viewModel.state.value.error)
-        verify(repo, never()).send(any(), anyOrNull(), any())
     }
 
     @Test
@@ -1007,18 +906,6 @@ class UsdtViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `paykit payments never offer spending`() = test {
-        offerSpending()
-        val viewModel = createViewModel()
-        viewModel.sendPayment = {}
-
-        viewModel.quote(quote.recipient, "1", quote.destination).join()
-
-        assertFalse(viewModel.state.value.canPayFromSpending)
-        verify(sparkRepo, never()).usdtRoute(any(), any())
-    }
-
-    @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `paying from spending quotes the typed usdt in sats rounded up and drops the usdt quote`() = test {
         offerSpending()
@@ -1247,6 +1134,92 @@ class UsdtViewModelTest : BaseUnitTest() {
             assertEquals(second, viewModel.state.value.spendingQuote)
             verify(sparkRepo, never()).quoteUsdt(any(), any(), any(), any(), any(), eq(false))
         }
+    }
+
+    @Test
+    fun `detached Paykit handler cannot fall back to raw send after authentication`() = test {
+        val viewModel = createViewModel()
+        viewModel.sendPayment = { error("Detached handler must not run") }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        viewModel.confirm().join()
+        viewModel.sendPayment = null
+        viewModel.authenticationVerified()
+        assertEquals(R.string.wallet__payment_request_unavailable, viewModel.state.value.error)
+        assertFalse(viewModel.state.value.submitted)
+        verify(repo, never()).send(any(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `detached Paykit handler cannot fall back while payment settings load`() = test {
+        val viewModel = createViewModel()
+        val delayed = MutableSharedFlow<SettingsData>()
+        whenever(settingsStore.data).thenReturn(delayed)
+        viewModel.sendPayment = { error("Detached handler must not run") }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        val confirmation = viewModel.confirm()
+        viewModel.sendPayment = null
+        delayed.emit(SettingsData(isPinEnabled = false))
+        confirmation.join()
+        assertEquals(R.string.wallet__payment_request_unavailable, viewModel.state.value.error)
+        verify(repo, never()).send(any(), anyOrNull(), any())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a paykit payment warns like any other before it is handed over`() = test {
+        settings.value = settings.value.copy(isPinForPaymentsEnabled = false)
+        val viewModel = createViewModel(walletState = UsdtWalletState(balance = 1_500_000u))
+        val paid = mutableListOf<UsdtQuote>()
+        viewModel.sendPayment = { paid += it }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        viewModel.confirm().join()
+        assertEquals(SanityWarning.OVER_HALF_USDT_BALANCE, viewModel.state.value.warning)
+        assertTrue(paid.isEmpty())
+
+        viewModel.acceptWarning()
+        advanceUntilIdle()
+        assertEquals(listOf(quote), paid)
+    }
+
+    @Test
+    fun `a paykit payment that changed since its review drops the quote without a message`() = test {
+        settings.value = settings.value.copy(isPinForPaymentsEnabled = false)
+        val viewModel = createViewModel()
+        viewModel.sendPayment = { throw PaykitPaymentChangedError(leavesReview = false) }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        viewModel.confirm().join()
+
+        assertNull(viewModel.state.value.quote)
+        assertNull(viewModel.state.value.error)
+        assertTrue(viewModel.state.value.canQuote)
+    }
+
+    @Test
+    fun `a paykit payment that ended its review asks for no new quote on the way out`() = test {
+        settings.value = settings.value.copy(isPinForPaymentsEnabled = false)
+        val viewModel = createViewModel()
+        viewModel.sendPayment = { throw PaykitPaymentChangedError(leavesReview = true) }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        viewModel.confirm().join()
+
+        assertNull(viewModel.state.value.quote)
+        assertNull(viewModel.state.value.error)
+        assertFalse(viewModel.state.value.canQuote)
+    }
+
+    @Test
+    fun `paykit payments never offer spending`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        viewModel.sendPayment = {}
+
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        assertFalse(viewModel.state.value.canPayFromSpending)
+        verify(sparkRepo, never()).usdtRoute(any(), any())
     }
 
     @Test

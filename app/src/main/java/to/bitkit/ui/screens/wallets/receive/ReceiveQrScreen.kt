@@ -86,6 +86,8 @@ import to.bitkit.ui.components.rememberQrBitmap
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.wallets.activity.components.CustomTabRowWithSpacing
 import to.bitkit.ui.screens.wallets.usdt.UsdtDepositReceiveScreen
+import to.bitkit.ui.screens.wallets.usdt.UsdtDepositViewModel
+import to.bitkit.ui.screens.wallets.usdt.UsdtViewModel
 import to.bitkit.ui.shared.effects.SetMaxBrightness
 import to.bitkit.ui.shared.effects.offerPaymentNearby
 import to.bitkit.ui.shared.modifiers.sheetHeight
@@ -121,9 +123,11 @@ fun ReceiveQrScreen(
     onRetryHardwareAddress: () -> Unit = {},
     onRetryInvoice: () -> Unit = {},
     onVerifyHardwareAddress: () -> Unit = {},
+    canReceiveWithSpark: Boolean = false,
     showPaymentRequestContacts: Boolean = false,
     onClickPaymentRequestContacts: () -> Unit = {},
-    canReceiveWithSpark: Boolean = false,
+    usdtViewModel: UsdtViewModel? = null,
+    usdtDepositViewModel: UsdtDepositViewModel? = null,
 ) {
     SetMaxBrightness()
 
@@ -340,7 +344,8 @@ fun ReceiveQrScreen(
             ).navigationBarsPadding()
         ) {
             UsdtDepositReceiveScreen(
-                viewModel = hiltViewModel(),
+                viewModel = usdtViewModel ?: hiltViewModel(),
+                deposits = usdtDepositViewModel ?: hiltViewModel(),
                 tabs = visibleTabs,
                 tabLabels = tabLabels,
                 onSelectTab = ::selectReceiveTab,

@@ -19,6 +19,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Instant
 
 @Config(application = Application::class, sdk = [34])
 @RunWith(RobolectricTestRunner::class)
@@ -44,6 +46,57 @@ class SettingsStoreTest : BaseUnitTest() {
 
         assertNull(SettingsStore(context).switchBalanceUnit())
         assertEquals(PrimaryDisplay.BITCOIN, sut.data.first().primaryDisplay)
+    }
+
+    @Test
+    fun `the Paykit switch is on until turned off, and never hides the Pubky identity`() = test {
+        assertTrue(sut.isPaykitSwitchOn.first())
+
+        sut.setPaykitSwitchOn(false)
+
+        assertFalse(SettingsStore(context).isPaykitSwitchOn.first())
+        assertTrue(sut.isPaykitEnabled.first())
+    }
+
+    @Test
+    fun `a profile stays unread until it is known whether it is to be set up`() = test {
+        listOf(true, false).forEach { isPending ->
+            sut.setPubkyProfileUnread()
+            assertTrue(SettingsStore(context).isPubkyProfileUnread.first())
+
+            sut.setPubkyProfileSetupPending(isPending)
+
+            assertFalse(sut.isPubkyProfileUnread.first())
+            assertEquals(isPending, sut.isPubkyProfileSetupPending.first())
+        }
+    }
+
+    @Test
+    fun `a ring sign-in stays undecided until it is decided, also after a restart`() = test {
+        assertFalse(sut.isRingSignInUndecided.first())
+
+        sut.setRingSignInUndecided(true)
+        assertTrue(SettingsStore(context).isRingSignInUndecided.first())
+
+        sut.setRingSignInUndecided(false)
+        assertFalse(SettingsStore(context).isRingSignInUndecided.first())
+    }
+
+    @Test
+    fun `a profile is missing while it is unread, to be set up or deleted`() = test {
+        assertFalse(sut.isPubkyProfileMissing.first())
+
+        sut.setPubkyProfileUnread()
+        assertTrue(sut.isPubkyProfileMissing.first())
+        sut.setPubkyProfileSetupPending(true)
+        assertTrue(sut.isPubkyProfileMissing.first())
+        sut.setPubkyProfileSetupPending(false)
+        assertFalse(sut.isPubkyProfileMissing.first())
+
+        sut.setDeletedPubkyProfile("pubky")
+        assertTrue(sut.isPubkyProfileMissing.first())
+        sut.setDeletedPubkyProfile(null)
+        assertFalse(sut.isPubkyProfileMissing.first())
     }
 
     @Test
@@ -100,26 +153,6 @@ class SettingsStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `restoring settings keeps the restore tip recorded on this device`() = test {
-        sut.update { it.copy(restoreSyncedBlockHeight = 900L) }
-        val backup = SettingsBackupV1(createdAt = 0L, settings = SettingsData(restoreSyncedBlockHeight = 5L))
-
-        assertTrue(sut.restoreFromBackup(backup).isSuccess)
-
-        assertEquals(900L, sut.data.first().restoreSyncedBlockHeight)
-    }
-
-    @Test
-    fun `wiped wallet shows paykit and keeps a later dev settings off`() = test {
-        assertTrue(sut.isPaykitUiResetDone())
-        assertTrue(sut.isPaykitEnabled.first())
-
-        sut.setIsPaykitEnabled(false)
-
-        assertFalse(SettingsStore(context).isPaykitEnabled.first())
-    }
-
-    @Test
     fun `allowances follow the dev settings switch only while dev mode is on`() = test {
         assertEquals(PaykitFeatureFlags.areAllowancesEnabledByDefault, sut.areAllowancesEnabled.first())
 
@@ -129,6 +162,38 @@ class SettingsStoreTest : BaseUnitTest() {
 
         sut.update { it.copy(isDevModeEnabled = false) }
         assertEquals(PaykitFeatureFlags.areAllowancesEnabledByDefault, sut.areAllowancesEnabled.first())
+    }
+
+    @Test
+    fun `whatever switches allowances on notes when, and what leaves them on doesn't`() = test {
+        var nowMs = System.currentTimeMillis()
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(nowMs)
+        }
+        val sut = SettingsStore(context, clock)
+        val withoutDevMode = SettingsData(isDevModeEnabled = false)
+        val switches = listOf<suspend () -> Unit>(
+            { sut.setAreAllowancesEnabled(true) },
+            {
+                sut.noteAllowancesSwitch()
+                sut.update { it.copy(isDevModeEnabled = false) }
+            },
+            { sut.restoreFromBackup(SettingsBackupV1(createdAt = 0L, settings = withoutDevMode)) },
+            { sut.reset() },
+        )
+        switches.forEachIndexed { index, switchOn ->
+            sut.update { it.copy(isDevModeEnabled = true) }
+            sut.setAreAllowancesEnabled(false)
+            nowMs++
+
+            switchOn()
+
+            assertTrue(sut.areAllowancesEnabled.first(), "Switch $index")
+            assertEquals(nowMs, sut.allowancesEnabledAtMs.first(), "Switch $index")
+            val enabledAtMs = nowMs++
+            sut.noteAllowancesSwitch()
+            assertEquals(enabledAtMs, sut.allowancesEnabledAtMs.first(), "Switch $index")
+        }
     }
 
     @Test
@@ -143,14 +208,25 @@ class SettingsStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `restoring settings keeps the restore tip recorded on this device`() = test {
+        sut.update { it.copy(restoreSyncedBlockHeight = 900L) }
+        val backup = SettingsBackupV1(createdAt = 0L, settings = SettingsData(restoreSyncedBlockHeight = 5L))
+
+        assertTrue(sut.restoreFromBackup(backup).isSuccess)
+
+        assertEquals(900L, sut.data.first().restoreSyncedBlockHeight)
+    }
+
+    @Test
     fun `restoring legacy or explicit public settings requires a new opt in and preserves private sharing`() = test {
-        for (independentSharing in listOf(false, true)) {
+        for ((independentSharing, wasShared) in listOf(false to true, true to true, true to false)) {
             val backup = SettingsBackupV1(
                 createdAt = 0L,
                 settings = SettingsData(
                     hasIndependentPaykitSharing = independentSharing,
-                    hasConfirmedPublicPaykitEndpoints = true,
-                    sharesPublicPaykitEndpoints = true,
+                    hasConfirmedPublicPaykitEndpoints = wasShared,
+                    sharesPublicPaykitEndpoints = wasShared,
+                    publicPaykitCleanupPending = true,
                     sharesPrivatePaykitEndpoints = true,
                 ),
             )
@@ -159,7 +235,8 @@ class SettingsStoreTest : BaseUnitTest() {
             assertFalse(restored.sharesPublicPaykitEndpoints)
             assertFalse(restored.hasConfirmedPublicPaykitEndpoints)
             assertTrue(restored.sharesPrivatePaykitEndpoints)
-            assertTrue(restored.publicPaykitCleanupPending)
+            // A backup doesn't say whose removal it was, so none counts as asked for.
+            assertFalse(restored.publicPaykitCleanupPending)
             assertEquals(!independentSharing, restored.legacyPublicAddressQuarantinePending)
             assertTrue(restored.hasIndependentPaykitSharing)
         }

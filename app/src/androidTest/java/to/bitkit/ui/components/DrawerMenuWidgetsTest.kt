@@ -70,7 +70,6 @@ class DrawerMenuWidgetsTest {
                     hasSeenWidgetsIntro = false,
                     hasSeenShopIntro = true,
                     profileIdentityExists = flowOf(false),
-                    onBeforeNavigate = {},
                     showWidgets = true,
                 )
             }
@@ -103,7 +102,6 @@ class DrawerMenuWidgetsTest {
                     hasSeenWidgetsIntro = true,
                     hasSeenShopIntro = true,
                     profileIdentityExists = flowOf(false),
-                    onBeforeNavigate = {},
                     showWidgets = true,
                     onOpenWidgetsHome = { openWidgetsHome.value = true },
                 )
@@ -140,7 +138,6 @@ class DrawerMenuWidgetsTest {
                     hasSeenWidgetsIntro = true,
                     hasSeenShopIntro = true,
                     profileIdentityExists = flowOf(false),
-                    onBeforeNavigate = {},
                     showWidgets = false,
                     onOpenWidgetsHome = { error("Should not request home widgets page") },
                     onOpenWidgetsSheet = { openWidgetsSheet.value = true },
@@ -157,42 +154,6 @@ class DrawerMenuWidgetsTest {
     }
 
     @Test
-    fun subscriptionsIsTheOnlyPaykitEntryInDrawerWhenPaykitIsEnabled() {
-        composeTestRule.setContent {
-            val navController = rememberNavController()
-            val drawerState = rememberDrawerState(DrawerValue.Open)
-
-            DrawerMenuTestSurface {
-                NavHost(
-                    navController = navController,
-                    startDestination = Routes.Home,
-                ) {
-                    composable<Routes.Home> {
-                        Text("Home", modifier = Modifier.testTag("HomeRoute"))
-                    }
-                    composable<Routes.Subscriptions> {
-                        Text("Subscriptions", modifier = Modifier.testTag("SubscriptionsRoute"))
-                    }
-                }
-                DrawerMenu(
-                    drawerState = drawerState,
-                    rootNavController = navController,
-                    hasSeenWidgetsIntro = true,
-                    hasSeenShopIntro = true,
-                    profileIdentityExists = flowOf(true),
-                    onBeforeNavigate = {},
-                    showWidgets = true,
-                    isPaykitEnabled = true,
-                )
-            }
-        }
-
-        composeTestRule.onNodeWithTag("DrawerSubscriptions").performClick()
-
-        composeTestRule.onNodeWithTag("SubscriptionsRoute").assertIsDisplayed()
-    }
-
-    @Test
     fun paykitEntriesAreHiddenFromDrawerWhenPaykitIsDisabled() {
         composeTestRule.setContent {
             val navController = rememberNavController()
@@ -205,7 +166,6 @@ class DrawerMenuWidgetsTest {
                     hasSeenWidgetsIntro = true,
                     hasSeenShopIntro = true,
                     profileIdentityExists = flowOf(true),
-                    onBeforeNavigate = {},
                     showWidgets = true,
                     isPaykitEnabled = false,
                 )

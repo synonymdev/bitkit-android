@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalTime::class)
-
 package to.bitkit.ui.screens.paymentrequests
 
 import android.content.res.Configuration
@@ -40,8 +38,8 @@ import org.junit.Rule
 import org.junit.Test
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitPaymentRequestDraft
 import to.bitkit.repositories.AmountInputHandler
-import to.bitkit.repositories.PaykitPaymentRequestDraft
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AmountInputViewModel
@@ -49,7 +47,6 @@ import java.util.Locale
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 @ComposeUi
@@ -208,5 +205,4 @@ class PaymentRequestAmountLocaleTest {
             }
         }
     }
-
 }

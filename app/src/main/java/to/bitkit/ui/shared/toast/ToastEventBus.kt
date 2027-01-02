@@ -17,6 +17,8 @@ object ToastEventBus {
         testTag: String? = null,
         replaceKey: String? = null,
         interruptible: Boolean = true,
+        waitsForUnlock: Boolean = false,
+        earlierPayment: Toast.EarlierPayment? = null,
     ) {
         _events.emit(
             Toast(
@@ -28,9 +30,13 @@ object ToastEventBus {
                 testTag = testTag,
                 interruptible = interruptible,
                 replaceKey = replaceKey,
+                waitsForUnlock = waitsForUnlock,
+                earlierPayment = earlierPayment,
             )
         )
     }
+
+    suspend fun send(toast: Toast) = _events.emit(toast)
 
     suspend fun send(error: Throwable) {
         _events.emit(

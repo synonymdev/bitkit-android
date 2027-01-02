@@ -21,6 +21,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import to.bitkit.R
 import to.bitkit.ui.components.BodyM
+import to.bitkit.ui.components.ButtonPair
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.PrimaryButton
@@ -78,7 +79,7 @@ fun SparkExitIntroScreen(
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                 val cancelText = stringResource(R.string.common__cancel)
                 val continueText = stringResource(R.string.common__continue)
-                SparkExitButtonPair(secondaryLabel = cancelText, primaryLabel = continueText) {
+                ButtonPair(secondaryLabel = cancelText, primaryLabel = continueText) {
                     SecondaryButton(
                         text = cancelText,
                         onClick = onBack,

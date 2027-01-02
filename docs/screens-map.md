@@ -79,6 +79,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 
 | Android | Figma |
 | - | - |
+| AuthorizedAppsScreen.kt | `todo` |
 | CreateProfileScreen.kt | Profile › Profile Create |
 | EditProfileScreen.kt | Profile › Profile Edit |
 | PayContactsScreen.kt | Profile › Pay Contacts Setup |

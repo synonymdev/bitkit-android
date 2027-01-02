@@ -126,6 +126,23 @@ internal object Env {
 
     val vssStoreIdPrefix get() = "bitkit_v1_${network.name.lowercase()}"
 
+    private val paykitServers
+        get() = PaykitServers.resolve(
+            network = network,
+            isDebug = isDebug,
+            isE2eTest = isE2eTest,
+            isTestPushEnabled = BuildConfig.PAYKIT_TEST_PUSH_ENABLED,
+        )
+
+    /** The Pubky Dispatch the Paykit wallet enrolls at: staging off mainnet, none on mainnet until production runs. */
+    val paykitDispatchOrigin: String? get() = paykitServers.dispatchOrigin
+
+    /** The relay that wakes Bitkit for Paykit messages: in staging builds, and a local one where a build enables it. */
+    val paykitPushRelayOrigin: String? get() = paykitServers.pushRelayOrigin
+
+    /** The Firebase project [paykitPushRelayOrigin] sends through, or null when it asks for none. */
+    val paykitPushProject: String? get() = paykitServers.pushProject
+
     private val backupTestEndpoints get() = BackupTestEndpoints.resolve(
         enabled = isDebug && isE2eTest,
         vss = BuildConfig.E2E_VSS_SERVER_URL,

@@ -2,14 +2,18 @@ package to.bitkit.ui.screens.profile
 
 import android.content.Context
 import app.cash.turbine.test
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argThat
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -17,30 +21,38 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
+import to.bitkit.models.Toast
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.ProfileEditBase
-import to.bitkit.repositories.PubkyProfileOwner
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.RingSignInError
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
-import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+
+private const val SHOWN_KEY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+private val SIGN_IN = PubkySignIn(publicKey = "pubkyalice", generation = 0)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProfileViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
-    private val fixture = ProfileRemovalUiFixture(pubkyRepo)
+    private val paykitAppsRepo = mock<PaykitAppsRepo> { on { canListApps() } doReturn false }
+    private val ringSignInRepo: RingSignInRepo = mock()
 
     @Test
     fun `saved public profile is shown without enabling edits while restoration waits`() = test {
@@ -91,20 +103,6 @@ class ProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `profile shows the update reason while restoration needs an update`() = test {
-        val needsUpdate = MutableStateFlow(true)
-        val sut = createSut(publicKey = null, restorationNeedsUpdate = needsUpdate)
-        sut.uiState.test {
-            advanceUntilIdle()
-            assertTrue(expectMostRecentItem().needsUpdate)
-
-            needsUpdate.value = false
-            advanceUntilIdle()
-            assertFalse(expectMostRecentItem().needsUpdate)
-        }
-    }
-
-    @Test
     fun `init loads the profile unless a profile load is in flight`() = test {
         val loaded = createProfile()
         listOf(
@@ -123,12 +121,14 @@ class ProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `init loads once more only when the in-flight load fails`() = test {
+    fun `init loads once more only when the in-flight load fails or lacks tags`() = test {
         listOf(
             Triple("succeeds", createProfile(), 0),
             Triple("fails", null, 1),
+            Triple(LACKS_TAGS, createProfile(tags = emptyList()), 1),
         ).forEachCase({ it.first }) { (case, loaded, loads) ->
             clearInvocations(pubkyRepo)
+            whenever(pubkyRepo.isMissingTags).thenReturn(case == LACKS_TAGS)
             val profileFlow = MutableStateFlow<PubkyProfile?>(null)
             val isLoadingFlow = MutableStateFlow(true)
             createSut(
@@ -158,6 +158,62 @@ class ProfileViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(pubkyRepo, times(2)).loadProfile()
+    }
+
+    @Test
+    fun `retry asks ring instead of loading the profile only when ring removed bitkit from it`() = test {
+        val sut = createSut(createProfile())
+        advanceUntilIdle()
+        clearInvocations(pubkyRepo)
+
+        whenever { ringSignInRepo.reconnectRemoved() }.thenReturn(Result.success(true))
+        sut.retry()
+        advanceUntilIdle()
+        verify(pubkyRepo, never()).loadProfile()
+
+        whenever { ringSignInRepo.reconnectRemoved() }.thenReturn(Result.success(false))
+        sut.retry()
+        advanceUntilIdle()
+        verify(pubkyRepo).loadProfile()
+    }
+
+    @Test
+    fun `a retry that finds the user ended the sign-in in ring asks ring in the same tap`() = test {
+        var isAskedAgain = false
+        var isRemoved = false
+        val sut = createSut(
+            publicKey = null,
+            onRestore = {
+                isRemoved = isAskedAgain
+                false
+            },
+        )
+        doAnswer { isAskedAgain = true }.whenever(pubkyRepo).askAgainForRevocation()
+        val answers = mutableListOf<Boolean>()
+        whenever { ringSignInRepo.reconnectRemoved() }
+            .doSuspendableAnswer { Result.success(isRemoved.also { answers += it }) }
+        advanceUntilIdle()
+
+        sut.retry()
+        advanceUntilIdle()
+
+        assertEquals(listOf(false, true), answers)
+        verifyBlocking(pubkyRepo, times(2)) { restoreSessionIfNeeded() }
+    }
+
+    @Test
+    fun `how asking ring again failed is told once the app is unlocked`() = test {
+        val sut = createSut(createProfile())
+        whenever { ringSignInRepo.reconnectRemoved() }.thenReturn(Result.failure(RingSignInError()))
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        advanceUntilIdle()
+
+        sut.retry()
+        advanceUntilIdle()
+
+        assertTrue(toasts.single().waitsForUnlock)
+        collectJob.cancel()
     }
 
     @Test
@@ -301,31 +357,48 @@ class ProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `addTag saves the updated profile and closes the sheet`() = test {
+    fun `tags never change while only the copy of a profile being deleted is left`() = test {
         val profile = createProfile()
-        val sut = createSut(profile)
-        val editBase = ProfileEditBase(profile, "revision", tagsUnread = true)
-        whenever(pubkyRepo.profileEditBase()).thenReturn(editBase)
-        advanceUntilIdle()
-
-        sut.uiState.test {
-            var state = awaitItem()
-            while (state.profile == null) state = awaitItem()
-            sut.showAddTagSheet()
-            assertTrue(awaitItem().showAddTagSheet)
-
-            sut.addTag("Bitcoin")
-            assertFalse(awaitItem().showAddTagSheet)
-        }
-        advanceUntilIdle()
-        verify(pubkyRepo).saveProfile(
-            name = "Alice",
-            bio = "Builder",
-            links = listOf(PubkyProfileLink("Website", "https://example.com")),
-            tags = listOf("Founder", "Bitcoin"),
-            imageUrl = "https://example.com/avatar.png",
-            editBase = editBase,
+        val isDeletionOpen = MutableStateFlow(true)
+        val sut = createSut(
+            profile = profile,
+            publicKey = profile.publicKey,
+            revision = null,
+            isDeletionOpen = isDeletionOpen,
         )
+        sut.uiState.test {
+            advanceUntilIdle()
+            expectMostRecentItem().let {
+                assertTrue(it.canEdit)
+                assertFalse(it.canEditTags)
+            }
+            isDeletionOpen.value = false
+            advanceUntilIdle()
+            assertTrue(expectMostRecentItem().canEditTags)
+            sut.removeTag(profile.tags.first())
+            advanceUntilIdle()
+            // The save itself refuses once a deletion is open, also from a sheet opened before it began.
+            verify(pubkyRepo).saveProfile(any(), any(), any(), any(), any(), argThat { keepsDeletion })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `tags of a profile that is still there change after a deletion that failed`() = test {
+        val profile = createProfile()
+        val sut = createSut(
+            profile = profile,
+            publicKey = profile.publicKey,
+            isDeletionOpen = MutableStateFlow(true),
+        )
+        sut.uiState.test {
+            advanceUntilIdle()
+            assertTrue(expectMostRecentItem().canEditTags)
+            sut.removeTag(profile.tags.first())
+            advanceUntilIdle()
+            verify(pubkyRepo).saveProfile(any(), any(), any(), any(), any(), any())
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 
     @Test
@@ -343,6 +416,73 @@ class ProfileViewModelTest : BaseUnitTest() {
             assertFalse(awaitItem().showAddTagSheet)
         }
         verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), any(), any())
+    }
+
+    @Test
+    fun `sign out signs out only the identity shown when its dialog opened`() = test {
+        val shown = PubkySignIn(publicKey = SHOWN_KEY, generation = 0)
+        val signIn = MutableStateFlow<PubkySignIn?>(shown)
+        val sut = createSut(createProfile(), publicKey = SHOWN_KEY, signIn = signIn)
+        advanceUntilIdle()
+        whenever(pubkyRepo.signOut(anyOrNull(), any(), any())).thenReturn(Result.success(Unit))
+
+        sut.effects.test {
+            sut.showSignOutConfirmation()
+            sut.signOut()
+            advanceUntilIdle()
+            assertEquals(ProfileEffect.SignedOut, awaitItem())
+
+            sut.showSignOutConfirmation()
+            val other = PubkySignIn(publicKey = "pubkyother", generation = 1)
+            signIn.value = other
+            advanceUntilIdle()
+            assertFalse(sut.uiState.value.showSignOutDialog)
+            whenever(pubkyRepo.signOut(anyOrNull(), any(), any()))
+                .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+            sut.signOut()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        verifyBlocking(pubkyRepo, times(2)) { signOut(shown, false) }
+        verifyBlocking(pubkyRepo, never()) { forgetUnrestoredIdentity() }
+        verifyBlocking(pubkyRepo, times(2)) { signOut(anyOrNull(), any(), any()) }
+    }
+
+    @Test
+    fun `a tag added from a sheet opened for another identity is never saved`() = test {
+        val signIn = MutableStateFlow<PubkySignIn?>(SIGN_IN)
+        val sut = createSut(createProfile(tags = listOf("Founder")), signIn = signIn)
+        advanceUntilIdle()
+        sut.showAddTagSheet()
+        val other = PubkySignIn(publicKey = "pubkyother", generation = 1)
+        signIn.value = other
+        whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(createProfile(), "revision", signIn = other))
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.showAddTagSheet)
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a tag update a sign-out stops ends quietly`() = test {
+        val sut = createSut(createProfile(tags = listOf("Founder", "Bitcoin")))
+        // After createSut, whose own stub saves.
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.removeTag("Founder")
+        advanceUntilIdle()
+
+        assertTrue(toasts.isEmpty())
+        verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
+        collectJob.cancel()
     }
 
     @Test
@@ -429,242 +569,41 @@ class ProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `unknown wallet recovery cannot prepare profile disconnect`() = test {
-        val sut = createSut(
-            publicKey = null,
-            recoveryPending = MutableStateFlow(true),
-            recoveryCanDisconnect = MutableStateFlow(false),
-        )
+    fun `authorized apps are offered only while signed in with a wallet that can list them`() = test {
+        val signIn = MutableStateFlow<PubkySignIn?>(SIGN_IN)
+        val sut = createSut(profile = createProfile(), signIn = signIn)
+
         sut.uiState.test {
             advanceUntilIdle()
-            assertTrue(sut.uiState.value.recoveryPending)
-            assertFalse(sut.uiState.value.recoveryCanDisconnect)
-            sut.showSignOutConfirmation()
+            assertFalse(expectMostRecentItem().showsAuthorizedApps)
+
+            whenever { paykitAppsRepo.canListApps() }.thenReturn(true)
+            signIn.value = PubkySignIn(publicKey = "pubkybob", generation = 1)
             advanceUntilIdle()
-            assertFalse(sut.uiState.value.showSignOutDialog)
-            assertFalse(sut.uiState.value.isSigningOut)
-            cancelAndIgnoreRemainingEvents()
+            assertTrue(expectMostRecentItem().showsAuthorizedApps)
+
+            signIn.value = null
+            advanceUntilIdle()
+            assertFalse(expectMostRecentItem().showsAuthorizedApps)
         }
-        verify(pubkyRepo, never()).executeProfileLogout(any())
     }
 
     @Test
-    fun `pending restart without credentials shows local recovery without authentication`() = test {
-        val pending = MutableStateFlow<Boolean?>(null)
-        fixture.current = PubkyProfileOwner(null, 4)
-        val sut = createSut(publicKey = null, recoveryPending = pending)
-        val id = UUID.randomUUID().toString()
-        fixture.store.withAccess(id) { fixture.store.begin(id) }
-        advanceUntilIdle()
-        verify(pubkyRepo, never()).restoreSessionIfNeeded()
-        verify(pubkyRepo, never()).loadProfile()
+    fun `authorized apps are offered or not as the key was shared or removed while the user was away`() = test {
+        val sut = createSut(profile = createProfile(), signIn = MutableStateFlow(SIGN_IN))
+
         sut.uiState.test {
-            awaitItem()
-            pending.value = true
-            advanceUntilIdle()
-            assertTrue(sut.uiState.value.recoveryPending)
-            assertFalse(sut.uiState.value.isLoading)
-            assertFalse(sut.uiState.value.canEdit)
-            sut.showSignOutConfirmation()
-            advanceUntilIdle()
-            assertTrue(sut.uiState.value.localDisconnect)
-            assertTrue(sut.uiState.value.showSignOutDialog)
-            sut.effects.test {
-                sut.signOut()
+            for (isListed in listOf(true, false)) {
+                whenever { paykitAppsRepo.canListApps() }.thenReturn(isListed)
+                sut.onResume()
                 advanceUntilIdle()
-                assertIs<ProfileEffect.SignedOut>(awaitItem())
+                assertEquals(isListed, expectMostRecentItem().showsAuthorizedApps)
             }
-            cancelAndIgnoreRemainingEvents()
         }
-        verify(pubkyRepo, never()).executeProfileLogout(any())
-        verify(fixture.privateRepo, never()).removePublishedEndpointsForProfileRemoval(any())
-        assertNull(fixture.store.pendingAttempt())
-    }
-
-    @Test
-    fun `existing profile screen can finish its ended profile cleanup locally`() = test {
-        val pending = MutableStateFlow<Boolean?>(false)
-        val sut = createSut(recoveryPending = pending)
-        advanceUntilIdle()
-        sut.uiState.test {
-            awaitItem()
-            val id = UUID.randomUUID().toString()
-            fixture.store.withAccess(id) { fixture.store.begin(id) }
-            fixture.current = fixture.ended
-            pending.value = true
-            advanceUntilIdle()
-            sut.showSignOutConfirmation()
-            advanceUntilIdle()
-            assertTrue(sut.uiState.value.showSignOutDialog)
-            assertTrue(sut.uiState.value.localDisconnect)
-            sut.signOut()
-            advanceUntilIdle()
-            assertNull(fixture.store.pendingAttempt())
-            verify(pubkyRepo, never()).executeProfileLogout(any())
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `sign out waits for confirmation and delayed effect is bound to ended owner`() = test {
-        val sut = createSut(createProfile())
-        advanceUntilIdle()
-        sut.signOut()
-        advanceUntilIdle()
-        verify(pubkyRepo, never()).executeProfileLogout(any())
-        sut.showSignOutConfirmation()
-        advanceUntilIdle()
-        sut.effects.test {
-            sut.signOut()
-            sut.signOut()
-            advanceUntilIdle()
-            val effect = assertIs<ProfileEffect.SignedOut>(awaitItem())
-            assertTrue(sut.isRemovalCurrent(effect))
-            fixture.current = PubkyProfileOwner(PubkySignIn("replacement", 3), 3)
-            assertFalse(sut.isRemovalCurrent(effect))
-            expectNoEvents()
-        }
-        verify(pubkyRepo, times(1)).executeProfileLogout(any())
-    }
-
-    @Test
-    fun `uncertain sign out offers local confirmation without replaying revocation`() = test {
-        val sut = createSut(createProfile())
-        whenever(pubkyRepo.executeProfileLogout(any())).thenAnswer { throw ProfileTestAppError("lost response") }
-        advanceUntilIdle()
-        sut.showSignOutConfirmation()
-        advanceUntilIdle()
-        sut.effects.test {
-            sut.signOut()
-            advanceUntilIdle()
-            expectNoEvents()
-        }
-        assertNotNull(fixture.store.pendingAttempt())
-        sut.showSignOutConfirmation()
-        advanceUntilIdle()
-        sut.effects.test {
-            sut.signOut()
-            advanceUntilIdle()
-            assertIs<ProfileEffect.SignedOut>(awaitItem())
-        }
-        verify(pubkyRepo, times(1)).executeProfileLogout(any())
-        verify(fixture.privateRepo, times(1)).removePublishedEndpointsForProfileRemoval(any())
-    }
-
-    @Test
-    fun `private completion failure is consumed and never reports signed out`() = test {
-        val sut = createSut(createProfile())
-        whenever(fixture.privateRepo.finishProfileRemoval(fixture.pause))
-            .thenReturn(Result.failure(ProfileTestAppError("storage unavailable")))
-        advanceUntilIdle()
-        sut.showSignOutConfirmation()
-        advanceUntilIdle()
-        sut.effects.test {
-            sut.signOut()
-            advanceUntilIdle()
-            expectNoEvents()
-        }
-        assertNotNull(fixture.store.pendingAttempt())
-    }
-
-    @Test
-    fun `confirmation cannot sign out a replacement of the same identity`() = test {
-        val sut = createSut(createProfile())
-        advanceUntilIdle()
-        sut.showSignOutConfirmation()
-        advanceUntilIdle()
-        fixture.current = PubkyProfileOwner(PubkySignIn("pubkyalice", 3), 3)
-        sut.signOut()
-        advanceUntilIdle()
-        verify(pubkyRepo, never()).executeProfileLogout(any())
-        verify(fixture.privateRepo, never()).finishProfileRemoval(any())
-    }
-
-    @Test
-    fun `unrelated control emission never recaptures a replacement owner`() = test {
-        val sut = createSut(createProfile())
-        advanceUntilIdle()
-        sut.uiState.test {
-            awaitItem()
-            fixture.current = PubkyProfileOwner(PubkySignIn("pubkyalice", 3), 3)
-            sut.showAddTagSheet()
-            advanceUntilIdle()
-            assertEquals(fixture.original, sut.uiState.value.owner)
-            sut.showSignOutConfirmation()
-            advanceUntilIdle()
-            assertFalse(sut.uiState.value.showSignOutDialog)
-            sut.signOut()
-            verify(pubkyRepo, never()).executeProfileLogout(any())
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `initial restoration binds once and later same-key sessions cannot replace its owner`() = test {
-        fixture.current = PubkyProfileOwner(null, fixture.original.storedRevision)
-        val profileFlow = MutableStateFlow<PubkyProfile?>(null)
-        val sut = createSut(profileFlow = profileFlow, publicKey = null)
-        advanceUntilIdle()
-        sut.uiState.test {
-            awaitItem()
-            fixture.current = fixture.original
-            profileFlow.value = createProfile()
-            advanceUntilIdle()
-            assertEquals(fixture.original, sut.uiState.value.owner)
-            fixture.current = PubkyProfileOwner(PubkySignIn("pubkyalice", 3), 3)
-            sut.showAddTagSheet()
-            advanceUntilIdle()
-            assertEquals(fixture.original, sut.uiState.value.owner)
-            sut.showSignOutConfirmation()
-            advanceUntilIdle()
-            assertFalse(sut.uiState.value.showSignOutDialog)
-            sut.signOut()
-            verify(pubkyRepo, never()).executeProfileLogout(any())
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `cancelled local completion retains its owner through a later admission failure`() = test {
-        val sut = createSut(createProfile())
-        org.mockito.kotlin.doAnswer {
-            fixture.current = fixture.ended
-            throw CancellationException("Cancelled after acknowledged credential removal")
-        }.whenever(pubkyRepo).finishProfileRemovalLocally()
-        advanceUntilIdle()
-        sut.showSignOutConfirmation()
-        advanceUntilIdle()
-        sut.effects.test {
-            sut.signOut()
-            advanceUntilIdle()
-            expectNoEvents()
-            assertNotNull(fixture.store.pendingAttempt())
-            verify(fixture.privateRepo, never()).finishProfileRemoval(any())
-            sut.showSignOutConfirmation()
-            advanceUntilIdle()
-            fixture.admissionFailure = IllegalStateException("Temporarily busy")
-            sut.signOut()
-            advanceUntilIdle()
-            expectNoEvents()
-            assertNotNull(fixture.store.pendingAttempt())
-            fixture.admissionFailure = null
-            org.mockito.kotlin.doAnswer { fixture.current = fixture.ended }.whenever(
-                pubkyRepo
-            ).finishProfileRemovalLocally()
-            sut.showSignOutConfirmation()
-            advanceUntilIdle()
-            sut.signOut()
-            advanceUntilIdle()
-            assertIs<ProfileEffect.SignedOut>(awaitItem())
-            assertNull(fixture.store.pendingAttempt())
-        }
-        verify(pubkyRepo, times(1)).executeProfileLogout(any())
     }
 
     private fun createSut(
         profile: PubkyProfile? = null,
-        recoveryPending: MutableStateFlow<Boolean?> = MutableStateFlow(false),
-        recoveryCanDisconnect: MutableStateFlow<Boolean> = MutableStateFlow(true),
         profileFlow: MutableStateFlow<PubkyProfile?> = MutableStateFlow(profile),
         readOnlyProfileFlow: MutableStateFlow<PubkyProfile?> = MutableStateFlow(null),
         publicKey: String? = "pubkyalice",
@@ -673,30 +612,36 @@ class ProfileViewModelTest : BaseUnitTest() {
         isLoadingFlow: MutableStateFlow<Boolean> = MutableStateFlow(isLoading),
         isRestoringFlow: MutableStateFlow<Boolean> = MutableStateFlow(false),
         cachedProfile: PubkyCachedProfile? = null,
-        restorationNeedsUpdate: MutableStateFlow<Boolean> = MutableStateFlow(false),
+        signIn: MutableStateFlow<PubkySignIn?> = MutableStateFlow(SIGN_IN),
+        revision: String? = "revision",
+        isDeletionOpen: MutableStateFlow<Boolean> = MutableStateFlow(false),
         onLoadProfile: () -> Unit = {},
         onRestore: suspend () -> Boolean = { false },
     ): ProfileViewModel {
         whenever(context.getString(any<Int>())).thenReturn("")
-        fixture.setup()
-        whenever(pubkyRepo.profileRecoveryPending).thenReturn(recoveryPending)
-        whenever(pubkyRepo.profileRecoveryCanDisconnect).thenReturn(recoveryCanDisconnect)
+        whenever { pubkyRepo.forgetUnrestoredIdentity() }.thenReturn(Result.success(false))
         whenever(pubkyRepo.profile).thenReturn(profileFlow)
-        whenever(pubkyRepo.profileEditBase()).thenAnswer { ProfileEditBase(profileFlow.value, "revision") }
+        whenever(pubkyRepo.profileEditBase()).thenAnswer {
+            ProfileEditBase(profileFlow.value, revision, signIn = signIn.value)
+        }
+        whenever(pubkyRepo.isProfileDeletionOpen).thenReturn(isDeletionOpen)
+        whenever(pubkyRepo.signIn).thenReturn(signIn)
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn.value }
         whenever(pubkyRepo.readOnlyProfile).thenReturn(readOnlyProfileFlow)
         whenever(pubkyRepo.publicKey).thenReturn(publicKeyFlow)
         whenever(pubkyRepo.isLoadingProfile).thenReturn(isLoadingFlow)
         whenever(pubkyRepo.isRestoringSession).thenReturn(isRestoringFlow)
         whenever(pubkyRepo.cachedProfile).thenReturn(MutableStateFlow(cachedProfile))
-        whenever(pubkyRepo.restorationNeedsUpdate).thenReturn(restorationNeedsUpdate)
         whenever { pubkyRepo.restoreSessionIfNeeded() }.doSuspendableAnswer { onRestore() }
         whenever { pubkyRepo.loadProfile() }.thenAnswer { onLoadProfile() }
+        whenever { pubkyRepo.signOut() }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.saveProfile(any(), any(), any(), any(), any(), any()) }.thenReturn(Result.success(Unit))
 
         return ProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
-            removalCoordinator = fixture.coordinator,
+            paykitAppsRepo = paykitAppsRepo,
+            ringSignInRepo = ringSignInRepo,
         )
     }
 
@@ -716,6 +661,8 @@ class ProfileViewModelTest : BaseUnitTest() {
         status = null,
     )
 }
+
+private const val LACKS_TAGS = "lacks tags"
 
 private class InitLoadCase(val name: String, val profile: PubkyProfile?, val isLoading: Boolean, val loads: Int)
 

@@ -15,6 +15,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -24,11 +25,14 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.TransferRepo
+import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.GivenAddressFixture
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -48,25 +52,32 @@ class TransferViewModelTest : BaseUnitTest() {
     private val clock = mock<Clock>()
     private val sparkState = MutableStateFlow(SparkState())
     private val sparkRepo = mock<SparkRepo>()
+    private val walletRepo = mock<WalletRepo>()
+    private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
 
     @Before
     fun setUp() {
         whenever(context.getString(any())).thenReturn("")
         whenever(sparkRepo.state).thenReturn(sparkState)
-        whenever { sparkRepo.withdrawAll(any(), any()) }.thenReturn(Result.success(Unit))
+        whenever { sparkRepo.withdrawAll(any(), any(), any()) }.thenReturn(Result.success(Unit))
         whenever { sparkRepo.estimateWithdrawAllFeeSats(any()) }.thenReturn(Result.success(SPARK_FEE))
-        whenever { lightningRepo.newAddress() }.thenReturn(Result.success(CLAIM_ADDRESS))
+        whenever { addressReservationRepo.nextSavingsAddress() }.thenReturn(Result.success(CLAIM_ADDRESS))
         whenever { lightningRepo.closeChannel(any(), any(), anyOrNull()) }.thenReturn(Result.success(Unit))
 
-        sut = TransferViewModel(
-            context = context,
-            lightningRepo = lightningRepo,
-            transferRepo = transferRepo,
-            clock = clock,
-            sparkRepo = sparkRepo,
-        )
-        sut.sharesNodeChain = { true }
+        sut = createSut()
     }
+
+    private fun createSut(
+        reservations: PrivatePaykitAddressReservationRepo = addressReservationRepo,
+    ) = TransferViewModel(
+        context = context,
+        lightningRepo = lightningRepo,
+        transferRepo = transferRepo,
+        clock = clock,
+        sparkRepo = sparkRepo,
+        walletRepo = walletRepo,
+        addressReservationRepo = reservations,
+    ).apply { sharesNodeChain = { true } }
 
     @Test
     fun `savings selection moves everything by default`() {
@@ -116,7 +127,7 @@ class TransferViewModelTest : BaseUnitTest() {
 
         assertFalse(sut.hasChannelsToClose())
         assertTrue(sut.closeSelectedChannels().isEmpty())
-        verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
+        verify(sparkRepo).withdrawAll(eq(CLAIM_ADDRESS), eq(SPARK_FEE), any())
         verify(lightningRepo, never()).awaitPeerConnected(any())
         verify(lightningRepo, never()).closeChannel(any(), any(), anyOrNull())
     }
@@ -131,7 +142,7 @@ class TransferViewModelTest : BaseUnitTest() {
 
         sut.closeSelectedChannels()
 
-        verify(sparkRepo, never()).withdrawAll(any(), any())
+        verify(sparkRepo, never()).withdrawAll(any(), any(), any())
         assertTrue(sut.isSparkWithdrawFailed.value, "the withdrawal was skipped without telling the user")
     }
 
@@ -153,7 +164,7 @@ class TransferViewModelTest : BaseUnitTest() {
 
         assertFalse(committed)
         sut.closeSelectedChannels()
-        verify(sparkRepo, never()).withdrawAll(any(), any())
+        verify(sparkRepo, never()).withdrawAll(any(), any(), any())
     }
 
     @Test
@@ -172,7 +183,7 @@ class TransferViewModelTest : BaseUnitTest() {
 
         assertFalse(committed)
         sut.closeSelectedChannels()
-        verify(sparkRepo, never()).withdrawAll(any(), any())
+        verify(sparkRepo, never()).withdrawAll(any(), any(), any())
     }
 
     @Test
@@ -189,7 +200,7 @@ class TransferViewModelTest : BaseUnitTest() {
 
         assertTrue(committed)
         sut.closeSelectedChannels()
-        verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
+        verify(sparkRepo).withdrawAll(eq(CLAIM_ADDRESS), eq(SPARK_FEE), any())
     }
 
     @Test
@@ -208,7 +219,7 @@ class TransferViewModelTest : BaseUnitTest() {
 
         sut.closeSelectedChannels()
 
-        verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
+        verify(sparkRepo).withdrawAll(eq(CLAIM_ADDRESS), eq(SPARK_FEE), any())
     }
 
     /** A receive lands during the transition, so the confirm screen prices Spark's new balance. */
@@ -224,7 +235,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_B), withdrawSpark = false)
 
         assertTrue(sut.closeSelectedChannels().isEmpty())
-        verify(sparkRepo, never()).withdrawAll(any(), any())
+        verify(sparkRepo, never()).withdrawAll(any(), any(), any())
         verify(lightningRepo).closeChannel(CHANNEL_B, false, null)
         verify(lightningRepo, never()).closeChannel(CHANNEL_A, false, null)
     }
@@ -232,7 +243,7 @@ class TransferViewModelTest : BaseUnitTest() {
     @Test
     fun `a failed spark withdrawal is reported while the selected channels still close`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
-        whenever { sparkRepo.withdrawAll(any(), any()) }.thenReturn(Result.failure(AppError(PAY_ERROR)))
+        whenever { sparkRepo.withdrawAll(any(), any(), any()) }.thenReturn(Result.failure(AppError(PAY_ERROR)))
         sut.loadSparkWithdrawFee(SPARK_SATS)
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
 
@@ -246,13 +257,39 @@ class TransferViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the balance forgets spark's part as a withdrawal is sent and once it ended, however it ended`() = test {
+        var result = Result.success(Unit)
+        whenever { sparkRepo.withdrawAll(any(), any(), any()) }.doSuspendableAnswer {
+            // Its quote can stay unanswered, and until then no money moves.
+            verify(walletRepo, never()).beginSparkMove()
+            it.getArgument<suspend () -> Unit>(2)()
+            verify(walletRepo).beginSparkMove()
+            verify(walletRepo, never()).endSparkMove()
+            result
+        }
+        for (ended in listOf(Result.success(Unit), Result.failure(AppError(PAY_ERROR)))) {
+            clearInvocations(walletRepo)
+            result = ended
+            sparkState.value = SparkState(balanceSats = SPARK_SATS)
+            sut.beginSavingsTransfer()
+            sut.loadSparkWithdrawFee(SPARK_SATS)
+            advanceUntilIdle()
+            sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
+            sut.closeSelectedChannels()
+
+            verify(walletRepo).endSparkMove()
+            assertEquals(ended.isFailure, sut.isSparkWithdrawFailed.value)
+        }
+    }
+
+    @Test
     fun `transfer to savings with channels and spark moves both`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
         sut.loadSparkWithdrawFee(SPARK_SATS)
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A, CHANNEL_B), withdrawSpark = true)
 
         assertTrue(sut.closeSelectedChannels().isEmpty())
-        verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
+        verify(sparkRepo).withdrawAll(eq(CLAIM_ADDRESS), eq(SPARK_FEE), any())
         verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
         verify(lightningRepo).closeChannel(CHANNEL_B, false, null)
     }
@@ -271,7 +308,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.closeSelectedChannels()
 
         assertTrue(sut.isSparkWithdrawFailed.value)
-        verify(sparkRepo, never()).withdrawAll(any(), any())
+        verify(sparkRepo, never()).withdrawAll(any(), any(), any())
     }
 
     @Test
@@ -283,7 +320,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.closeSelectedChannels()
         sut.closeSelectedChannels()
 
-        verify(sparkRepo, times(1)).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
+        verify(sparkRepo, times(1)).withdrawAll(eq(CLAIM_ADDRESS), eq(SPARK_FEE), any())
     }
 
     @Test
@@ -323,7 +360,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         // The wallet is wiped and another restored in the same process, so the first address is no longer its own.
-        whenever { lightningRepo.newAddress() }.thenReturn(Result.success("bcrt1qrestored"))
+        whenever { addressReservationRepo.nextSavingsAddress() }.thenReturn(Result.success("bcrt1qrestored"))
 
         sut.beginSavingsTransfer()
         sut.loadSparkWithdrawFee(SPARK_SATS)
@@ -331,8 +368,24 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
         sut.closeSelectedChannels()
 
-        verify(sparkRepo).withdrawAll(eq("bcrt1qrestored"), any())
-        verify(sparkRepo, never()).withdrawAll(eq(CLAIM_ADDRESS), any())
+        verify(sparkRepo).withdrawAll(eq("bcrt1qrestored"), any(), any())
+        verify(sparkRepo, never()).withdrawAll(eq(CLAIM_ADDRESS), any(), any())
+    }
+
+    @Test
+    fun `spark's withdrawal never goes to an address a contact holds`() = test {
+        val given = GivenAddressFixture(testDispatcher, lightningRepo).apply { stubLightningRepo() }
+        val sut = createSut(given.reservations)
+        whenever(sparkRepo.estimateWithdrawAllFeeSats(any())).thenReturn(Result.success(SPARK_FEE))
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+
+        sut.beginSavingsTransfer()
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        advanceUntilIdle()
+        sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
+        sut.closeSelectedChannels()
+
+        verify(sparkRepo).withdrawAll(eq(GivenAddressFixture.PAST_GIVEN), any(), any())
     }
 
     @Test
@@ -351,11 +404,15 @@ class TransferViewModelTest : BaseUnitTest() {
     @Test
     fun `a spark withdrawal refused for its fee is priced again`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
-        whenever { sparkRepo.withdrawAll(any(), any()) }.thenReturn(Result.failure(SparkError.WithdrawalFeeChanged()))
+        whenever { sparkRepo.withdrawAll(any(), any(), any()) }
+            .thenReturn(Result.failure(SparkError.WithdrawalFeeChanged()))
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
         sut.closeSelectedChannels()
+        // Nothing was sent.
+        verify(walletRepo, never()).beginSparkMove()
+        verify(walletRepo, never()).endSparkMove()
         whenever(sparkRepo.estimateWithdrawAllFeeSats(CLAIM_ADDRESS)).thenReturn(Result.success(SPARK_FEE + 200uL))
 
         sut.loadSparkWithdrawFee(SPARK_SATS)
@@ -368,7 +425,7 @@ class TransferViewModelTest : BaseUnitTest() {
     fun `leaving progress during spark's withdrawal still closes the selected channels`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
         val withdrawn = CompletableDeferred<Result<Unit>>()
-        whenever { sparkRepo.withdrawAll(any(), any()) }.doSuspendableAnswer { withdrawn.await() }
+        whenever { sparkRepo.withdrawAll(any(), any(), any()) }.doSuspendableAnswer { withdrawn.await() }
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
@@ -386,7 +443,7 @@ class TransferViewModelTest : BaseUnitTest() {
     fun `a new savings transfer leaves an earlier one's channels to close`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
         val withdrawn = CompletableDeferred<Result<Unit>>()
-        whenever { sparkRepo.withdrawAll(any(), any()) }.doSuspendableAnswer { withdrawn.await() }
+        whenever { sparkRepo.withdrawAll(any(), any(), any()) }.doSuspendableAnswer { withdrawn.await() }
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
@@ -408,7 +465,7 @@ class TransferViewModelTest : BaseUnitTest() {
     fun `a second savings confirm never sends spark's withdrawal again`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
         val withdrawn = CompletableDeferred<Result<Unit>>()
-        whenever { sparkRepo.withdrawAll(any(), any()) }.doSuspendableAnswer { withdrawn.await() }
+        whenever { sparkRepo.withdrawAll(any(), any(), any()) }.doSuspendableAnswer { withdrawn.await() }
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
@@ -424,7 +481,7 @@ class TransferViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         second.join()
 
-        verify(sparkRepo, times(1)).withdrawAll(any(), any())
+        verify(sparkRepo, times(1)).withdrawAll(any(), any(), any())
     }
 
     private companion object {

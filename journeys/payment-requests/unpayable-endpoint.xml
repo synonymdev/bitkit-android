@@ -1,14 +1,12 @@
 <journey name="unpayable payment request endpoint">
   <description>
-    Requires a linked fixture issuer that can bind a new request to a one-time on-chain address already recorded as paid by this payer, then issue a request for a fresh address. See README.md for setup; report this journey as blocked if that fixture is unavailable. Checks rejection feedback without sending another payment.
+    Requires a Paykit v0.2 client as the issuer, saved as a contact, that can bind a new request to an on-chain address this payer already paid for an earlier request, then issue a request for a fresh address. Report this journey as blocked if that issuer is unavailable. The payee could not tell the two payments apart, so the payment is refused as it is swiped, before anything is sent.
   </description>
   <actions>
-    <action>Launch the E2E Bitkit app with Paykit UI enabled and the fixture issuer saved as a contact and linked as identities</action>
+    <action>Launch the E2E Bitkit app with the issuer saved as a contact</action>
     <action>Have the issuer send a new one-time BTC request with a future expiration and its bound on-chain endpoint set to the address already paid by this payer</action>
-    <action>Wait for incoming preparation to finish; verify the loading confirmation closes and the unavailable-payment toast (id "PaymentRequestUnavailableToast") appears</action>
-    <action>Open the pending-request bell (id "PaymentRequestsBell") and verify the unpaid request remains listed</action>
-    <action>Tap Pay for that request and wait for preparation to finish</action>
-    <action>Verify the unavailable-payment toast (id "PaymentRequestUnavailableToast") appears and the request list or details return without a loading confirmation</action>
+    <action>On the confirmation (id "PaymentRequestConfirm"), swipe to pay (id "GRAB"); verify the failure screen (id "SendFailure") says "This request can't be paid right now. Nothing was sent."</action>
+    <action>Close it, open the pending-request bell (id "PaymentRequestsBell") and verify the unpaid request remains listed and Activity shows no new payment</action>
     <action>Have the issuer send a different request bound to a fresh unused address</action>
     <action>Verify the new request reaches confirmation rather than waiting behind the rejected request</action>
     <action>Dismiss the confirmation without paying and verify no new payment was created</action>

@@ -19,16 +19,24 @@ import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.ext.create
+import to.bitkit.ext.scopedActivityId
+import to.bitkit.models.WalletScope
+import to.bitkit.repositories.PrivatePaykitContactResolver
+import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.test.BaseUnitTest
-import to.bitkit.test.receiptResolverFixture
+import to.bitkit.test.connectionRecoveryFixture
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ActivityServiceLightningMessageTest : BaseUnitTest() {
     companion object {
@@ -40,32 +48,67 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
 
     private val cacheStore = mock<CacheStore>()
     private val lightningService = mock<LightningService>()
+    private val contactResolver = mock<PrivatePaykitContactResolver>()
+
+    // Pays 5,000 sats at 300 s to the invoice whose first try the node has as failed at 200 s.
+    private val again = PaykitMethodAttempt(
+        attemptId = "again",
+        endpoint = "btc-lightning-bolt11",
+        payload = "invoice",
+        amountValue = "0.00005",
+        rail = PaykitMethodAttempt.Rail.LIGHTNING,
+        createdAtMs = 300_500,
+        earlierNodeRecordMs = 200_000,
+    )
 
     private var row: Activity? = null
 
     @Test
-    fun `set message does not write back a row the payment sync replaced meanwhile`() = coreTest {
-        row = Activity.Lightning(sent(status = PaymentState.PENDING, message = DESCRIPTION_HASH))
-        val succeeded = sent(status = PaymentState.SUCCEEDED, message = DESCRIPTION_HASH, fee = 1uL, preimage = "pre")
-        whenever(lightningService.listPayments()).thenAnswer {
-            row = Activity.Lightning(succeeded)
-            listOf(payment())
+    fun `the comment of a payment is set without asking the node`() = coreTest {
+        for (message in listOf("", DESCRIPTION_HASH)) {
+            val paid = sent(status = PaymentState.SUCCEEDED, message = message, preimage = "pre")
+            row = Activity.Lightning(paid)
+
+            sut().setLightningMessageIfEmpty(HASH, COMMENT)
+
+            assertEquals(paid.copy(message = COMMENT), (row as Activity.Lightning).v1)
         }
+        verify(cacheStore, times(2)).removePendingLightningMessage(HASH)
+        verifyNoInteractions(lightningService)
+    }
+
+    @Test
+    fun `a note saved on a payment stays when its comment is set`() = coreTest {
+        val noted = sent(status = PaymentState.SUCCEEDED, message = "Lunch")
+        row = Activity.Lightning(noted)
 
         sut().setLightningMessageIfEmpty(HASH, COMMENT)
 
-        assertEquals(succeeded.copy(message = COMMENT), (row as Activity.Lightning).v1)
+        assertEquals(noted, (row as Activity.Lightning).v1)
         verify(cacheStore).removePendingLightningMessage(HASH)
     }
 
     @Test
     fun `set message keeps the pending comment when the row does not exist yet`() = coreTest {
-        whenever(lightningService.listPayments()).thenReturn(listOf(payment()))
-
         sut().setLightningMessageIfEmpty(HASH, COMMENT)
 
         assertNull(row)
         verify(cacheStore, never()).removePendingLightningMessage(any())
+    }
+
+    @Test
+    fun `a send that went through is recorded without the list of all payments`() = coreTest {
+        row = Activity.Lightning(sent(status = PaymentState.PENDING, message = COMMENT))
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(lightningService.paidSend(HASH)).thenReturn(payment())
+
+        sut().handlePaymentEvent(HASH)
+
+        val stored = (row as Activity.Lightning).v1
+        assertEquals(PaymentState.SUCCEEDED, stored.status)
+        assertEquals("pre", stored.preimage)
+        assertEquals(COMMENT, stored.message)
+        verify(lightningService, never()).listPayments()
     }
 
     @Test
@@ -141,6 +184,69 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an earlier try's failure shows as the payment of its invoice that is open`() = coreTest {
+        val failure = payment().copy(status = PaymentStatus.FAILED)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(contactResolver.paymentsMadeAgain()).thenReturn(mapOf(HASH to again))
+        whenever(lightningService.listPayments()).thenReturn(listOf(failure))
+        val reads = listOf<suspend () -> Unit>(
+            { sut().syncLdkNodePaymentsToActivities({ listOf(failure) }) },
+            { sut().handlePaymentEvent(HASH) },
+        )
+        for (read in reads) {
+            for (status in listOf(null, PaymentState.FAILED, PaymentState.PENDING)) {
+                row = status?.let { Activity.Lightning(sent(status = it, message = COMMENT)) }
+
+                repeat(2) {
+                    read()
+
+                    val shown = (row as Activity.Lightning).v1
+                    assertEquals(PaymentState.PENDING, shown.status, "$status")
+                    assertEquals(5_000uL, shown.value, "$status")
+                    assertEquals(300uL, shown.timestamp, "$status")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `an event reads the open payments only for a payment that failed`() = coreTest {
+        val other = payment().copy(id = "other", status = PaymentStatus.FAILED)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(lightningService.listPayments()).thenReturn(listOf(other, payment()))
+
+        sut().handlePaymentEvent(HASH)
+
+        assertEquals(PaymentState.SUCCEEDED, (row as Activity.Lightning).v1.status)
+        verify(contactResolver, never()).paymentsMadeAgain()
+    }
+
+    @Test
+    fun `no other failure shows as pending, nor does one end a success or bring back a deleted row`() = coreTest {
+        val failure = payment().copy(status = PaymentStatus.FAILED)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(contactResolver.paymentsMadeAgain()).thenReturn(mapOf(HASH to again))
+        row = Activity.Lightning(sent(status = PaymentState.PENDING, message = ""))
+        sut().syncLdkNodePaymentsToActivities({ listOf(failure.copy(latestUpdateTimestamp = 201uL)) })
+        assertEquals(PaymentState.FAILED, (row as Activity.Lightning).v1.status, "The later payment failed")
+
+        row = Activity.Lightning(sent(status = PaymentState.SUCCEEDED, message = "", preimage = "pre"))
+        sut().syncLdkNodePaymentsToActivities({ listOf(failure) })
+        assertEquals(PaymentState.SUCCEEDED, (row as Activity.Lightning).v1.status)
+
+        row = null
+        val deleted = AppCacheData(deletedActivities = listOf(scopedActivityId(WalletScope.default, HASH)))
+        whenever(cacheStore.data).thenReturn(flowOf(deleted))
+        sut().syncLdkNodePaymentsToActivities({ listOf(failure) })
+        assertNull(row)
+
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(contactResolver.paymentsMadeAgain()).thenThrow(IllegalStateException("unreadable"))
+        sut().syncLdkNodePaymentsToActivities({ listOf(failure) })
+        assertEquals(PaymentState.FAILED, (row as Activity.Lightning).v1.status, "The sync goes on")
+    }
+
+    @Test
     fun `payment sync keeps a succeeded row over an older pending snapshot`() = coreTest {
         row = Activity.Lightning(sent(status = PaymentState.SUCCEEDED, message = "", fee = 1uL, preimage = "pre"))
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
@@ -148,6 +254,39 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
         sut().syncLdkNodePaymentsToActivities({ listOf(payment().copy(status = PaymentStatus.PENDING)) })
 
         assertEquals(PaymentState.SUCCEEDED, (row as Activity.Lightning).v1.status)
+    }
+
+    @Test
+    fun `a contact goes onto the row as it is by then, and only where it has none and none was removed`() = coreTest {
+        val paid = sent(status = PaymentState.SUCCEEDED, message = COMMENT, fee = 1uL, preimage = "pre")
+        row = Activity.Lightning(paid)
+        val detached = AppCacheData(detachedActivityContacts = setOf(scopedActivityId(paid.walletId, HASH)))
+        whenever(cacheStore.data).thenReturn(flowOf(detached), flowOf(AppCacheData()))
+
+        assertFalse(sut().setStoredContactIfNone(HASH, paid.walletId, "payee"))
+        assertEquals(paid, (row as Activity.Lightning).v1)
+        assertTrue(sut().setStoredContactIfNone(HASH, paid.walletId, "payee"))
+        assertFalse(sut().setStoredContactIfNone(HASH, paid.walletId, "other"))
+
+        assertEquals(paid.copy(contact = "payee"), (row as Activity.Lightning).v1)
+    }
+
+    @Test
+    fun `only a pending send's row ends as failed and keeps its details`() = coreTest {
+        val pending = sent(status = PaymentState.PENDING, message = COMMENT)
+        row = Activity.Lightning(pending)
+        assertEquals(PaymentState.FAILED, sut().failPendingLightningSend(HASH))
+        assertEquals(pending.copy(status = PaymentState.FAILED), (row as Activity.Lightning).v1)
+
+        val paid = pending.copy(status = PaymentState.SUCCEEDED)
+        row = Activity.Lightning(paid)
+        assertEquals(PaymentState.SUCCEEDED, sut().failPendingLightningSend(HASH))
+        assertEquals(paid, (row as Activity.Lightning).v1)
+
+        val received = pending.copy(txType = PaymentType.RECEIVED)
+        row = Activity.Lightning(received)
+        assertNull(sut().failPendingLightningSend(HASH))
+        assertEquals(received, (row as Activity.Lightning).v1)
     }
 
     private fun coreTest(block: suspend () -> Unit) = test {
@@ -172,7 +311,8 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
         cacheStore = cacheStore,
         lightningService = lightningService,
         settingsStore = mock(),
-        privatePaykitContactResolver = javax.inject.Provider { receiptResolverFixture(testDispatcher) },
+        connectionRecovery = { connectionRecoveryFixture(mock()) },
+        privatePaykitContactResolver = { contactResolver },
     )
 
     private fun sent(

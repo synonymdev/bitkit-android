@@ -1,0 +1,13 @@
+<journey name="Payment Request Paid Outside Paykit">
+  <description>
+    Verifies that a request paid to its own address without a payment proof, as from an exchange, counts as paid on the requester's side, and that the payer is no longer offered to pay it an hour later. Uses the requester's Bitkit from README.md, a Paykit client as the payer that can read a request's endpoints and its status, and the regtest faucet or bitcoind to pay the address. Regtest only.
+  </description>
+  <actions>
+    <action>On the requester, send the payer a Payment Request for 10,000 sats that accepts Savings, with an expiry of a day or longer</action>
+    <action>On the Paykit client, read the request's on-chain address and send it 6,000 sats without a proof; mine a block and verify the requester's list (testTag "PaymentRequestsScreen") still shows the request as waiting</action>
+    <action>Send the same address the other 4,000 sats and mine a block</action>
+    <action>Verify within two minutes that the requester's list shows the request as paid, signed with "+" and with the Savings icon</action>
+    <action>Keep the requester's Bitkit open until an hour after the second block, then verify on the Paykit client that the request is cancelled with the reason "Paid outside Paykit"</action>
+    <action>Verify the requester's list still shows the request as paid, not as canceled</action>
+  </actions>
+</journey>

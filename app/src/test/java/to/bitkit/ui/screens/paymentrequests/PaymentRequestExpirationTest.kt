@@ -1,12 +1,9 @@
-@file:OptIn(ExperimentalTime::class)
-
 package to.bitkit.ui.screens.paymentrequests
 
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
-import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 class PaymentRequestExpirationTest {

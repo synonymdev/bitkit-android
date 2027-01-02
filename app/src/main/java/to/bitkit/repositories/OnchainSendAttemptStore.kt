@@ -14,12 +14,13 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import org.lightningdevkit.ldknode.SpendableUtxo
+import to.bitkit.data.backup.PaykitLegacyBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
+import to.bitkit.di.json
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActiveOnchainAttemptBackup
-import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.WalletScope
 import to.bitkit.services.LightningService
 import to.bitkit.utils.AppError
@@ -67,6 +68,14 @@ data class OnchainPreparedReceipt(
     val miningFeeSats: ULong? = null,
 )
 
+/** A Paykit v0.1 payment request an on-chain send paid; attempts saved by earlier builds still carry it. */
+@Serializable
+data class PaykitPaymentRequestId(
+    val paymentRequestId: String,
+    val counterparty: String,
+    val billingPeriodStartsAt: String? = null,
+)
+
 @Serializable
 data class OnchainSendAttempt(
     val walletId: String,
@@ -97,10 +106,12 @@ data class OnchainSendAttempt(
     val verifiedWinningFeeSats: ULong? = null,
     // Write-ahead boundary: false is proof that this original prepared payment never dispatched.
     val initialDispatchAttempted: Boolean = true,
-    // Set once its request was found ended, so a release cut short after its proof was removed can finish.
+    // Set once its release was approved, so one cut short after its proof was removed can finish.
     val releaseApproved: Boolean = false,
     // The transaction spending the original's coins back to the wallet, saved before it is broadcast.
     val releaseTxid: String? = null,
+    // The Paykit v0.2 payment this send is, null for any other send.
+    val paykitAttemptId: String? = null,
 ) {
     val winningFeeRateSatsPerVByte: ULong
         get() = candidateFeeRates[txid?.lowercase()] ?: feeRateSatsPerVByte.takeIf {
@@ -142,8 +153,9 @@ data class OnchainSendAttempt(
      */
     val canBeAbandoned: Boolean
         get() {
-            val isShopPayment = requestId != null && !isTransfer && !payerIdentity.isNullOrBlank()
-            return isUnresolved && (isShopPayment || isBlocktankFunding || mayFundSparkExit) &&
+            // Any Paykit v0.1 request attempt, since nothing resolves its request anymore.
+            val isPaykitRequest = requestId != null && !isTransfer
+            return isUnresolved && (isPaykitRequest || isBlocktankFunding || mayFundSparkExit) &&
                 walletId == WalletScope.default &&
                 initialDispatchAttempted && txid != null && !originalInputs.isNullOrEmpty() &&
                 candidateTxids.isNotEmpty()
@@ -223,6 +235,7 @@ class OnchainSendAttemptStore @Inject constructor(
     private val keychain: Keychain,
     private val lightningService: LightningService,
     private val clock: Clock,
+    private val paykitLegacyBackupStore: PaykitLegacyBackupStore = PaykitLegacyBackupStore(keychain, json),
 ) {
     companion object {
         private val KEY = Keychain.Key.ONCHAIN_SEND_ATTEMPT.name
@@ -262,6 +275,7 @@ class OnchainSendAttemptStore @Inject constructor(
         beforeSendAttempt: suspend () -> Unit,
         payerIdentity: String? = null,
         contactPublicKey: String? = null,
+        paykitAttemptId: String? = null,
     ): OnchainSendAttempt = withContext(ioDispatcher) {
         mutex.withLock {
             val walletIndex = lightningService.currentWalletIndex
@@ -299,6 +313,7 @@ class OnchainSendAttemptStore @Inject constructor(
                     channelId = channelId,
                     contact = contactPublicKey?.let(::JsonPrimitive),
                 ),
+                paykitAttemptId = paykitAttemptId,
             )
             persist(attempt)
             inFlightPreparations += attempt.attemptId
@@ -315,7 +330,8 @@ class OnchainSendAttemptStore @Inject constructor(
 
     private suspend fun releaseInterruptedUnsubmittedPreparation(current: OnchainSendAttempt?): OnchainSendAttempt? {
         if (current == null || current.attemptId in inFlightPreparations || current.restoredFromBackup ||
-            current.walletId != WalletScope.default || current.requestId != null ||
+            // A v0.1 request send is released too: v0.2 keeps no v0.1 proof that would need removing first.
+            current.walletId != WalletScope.default ||
             current.evidence != OnchainSendEvidence.Pending || current.initialDispatchAttempted
         ) {
             return current
@@ -325,25 +341,7 @@ class OnchainSendAttemptStore @Inject constructor(
         return null
     }
 
-    suspend fun releaseInterruptedShopPreparation(
-        removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean,
-    ): Boolean = withContext(ioDispatcher + NonCancellable) {
-        mutex.withLock {
-            val current = loadWithRetainedAccepted(lightningService.currentWalletIndex) ?: return@withLock false
-            if (current.attemptId in inFlightPreparations) return@withLock false
-            if (current.initialDispatchAttempted || current.restoredFromBackup || current.requestId == null) {
-                return@withLock false
-            }
-            if (current.walletId != WalletScope.default || current.payerIdentity.isNullOrBlank()) return@withLock false
-            if (current.evidence != OnchainSendEvidence.Pending) return@withLock false
-            if (!removeOriginalProof(current)) return@withLock false
-            keychain.delete(KEY, current.walletIndex)
-            _backupStateVersion.update { it + 1 }
-            true
-        }
-    }
-
-    /** Records that the payment's request has ended before its original proof is removed. */
+    /** Records that the payment's release was approved, before its original proof is removed. */
     suspend fun approveRelease(expected: OnchainSendAttempt): OnchainSendAttempt? =
         withContext(ioDispatcher + NonCancellable) {
             mutex.withLock {
@@ -628,6 +626,8 @@ class OnchainSendAttemptStore @Inject constructor(
                 ) {
                     "Original local follow-up context is unavailable"
                 }
+                // Before the backup drops the send, whose proof would no longer go up without it.
+                if (current.requestId != null) paykitLegacyBackupStore.settleProof(current)
                 persist(current.copy(localFollowupComplete = true))
                 retainedPositive.remove(walletIndex)
             }
@@ -655,17 +655,15 @@ class OnchainSendAttemptStore @Inject constructor(
         mutex.withLock { loadWithRetainedAccepted(walletIndex)?.takeIf { it.blocksNextSend } }
     }
 
-    // Admission and receipt retention take this mutex before the proof mutex. Capture both
-    // under the same ordering so a pre-dispatch backup cannot mix an empty guard with a sent proof.
-    suspend fun backupSnapshot(
-        walletIndex: Int,
-        captureProofs: suspend () -> List<PaykitPaymentStateBackup.Proof>,
-    ): Pair<OnchainSendAttempt?, List<PaykitPaymentStateBackup.Proof>> = withContext(ioDispatcher) {
-        mutex.withLock {
-            val attempt = releaseInterruptedUnsubmittedPreparation(loadWithRetainedAccepted(walletIndex))
-            attempt?.takeIf { it.blocksNextSend } to captureProofs()
+    // Admission and receipt retention take this mutex, so a capture under it cannot miss a guarded follow-up's write.
+    suspend fun backupSnapshot(walletIndex: Int, capture: suspend () -> Unit): OnchainSendAttempt? =
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                val attempt = releaseInterruptedUnsubmittedPreparation(loadWithRetainedAccepted(walletIndex))
+                capture()
+                attempt?.takeIf { it.blocksNextSend }
+            }
         }
-    }
 
     suspend fun restoreActive(attempt: OnchainSendAttempt) = withContext(ioDispatcher + NonCancellable) {
         mutex.withLock {

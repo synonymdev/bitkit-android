@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalTime::class)
-
 package to.bitkit.ui.screens.subscriptions
 
 import androidx.compose.foundation.layout.Box
@@ -23,30 +21,28 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
-import com.synonym.paykit.PaymentRequestLifecycleState
+import com.synonym.paykit.Recurrence
+import com.synonym.paykit.RecurrenceUnit
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Rule
 import org.junit.Test
+import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
-import to.bitkit.models.PaykitRequestPricing
+import to.bitkit.models.PaykitPaymentRequestTarget
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PubkyProfile
-import to.bitkit.repositories.MethodId
-import to.bitkit.repositories.PaykitPaymentRequestDeliveryStatus
-import to.bitkit.repositories.PaykitPaymentRequestTarget
-import to.bitkit.repositories.PaykitPaymentRequestTargetsStatus
-import to.bitkit.repositories.PaykitRecurrenceUnit
-import to.bitkit.repositories.PaykitSubscription
-import to.bitkit.repositories.PaykitSubscriptionMetadata
-import to.bitkit.repositories.PaykitSubscriptionRecurrence
-import to.bitkit.repositories.PaykitSubscriptionRole
+import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitSubscription
+import to.bitkit.services.paykit.PaykitSubscriptionRole
+import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.toSubscription
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.components.PaykitPaymentOption
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestExpiration
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 @ComposeUi
@@ -59,7 +55,7 @@ class CreateSubscriptionScreenTest {
         var amount by mutableStateOf(0uL)
         var asset by mutableStateOf(PaykitAsset.BTC)
         var name by mutableStateOf("")
-        var frequency by mutableStateOf(PaykitRecurrenceUnit.Month)
+        var frequency by mutableStateOf(SubscriptionFrequency.MONTHLY)
         var isLoadingIcon by mutableStateOf(false)
         var choseRecipient = false
         var clickedMethod: PaykitPaymentOption? = null
@@ -75,6 +71,7 @@ class CreateSubscriptionScreenTest {
                     frequency = frequency,
                     selectedIconUri = null,
                     isLoadingIcon = isLoadingIcon,
+                    isCreating = false,
                     onAmountClick = {},
                     onClickMethod = { clickedMethod = it },
                     onNameChange = { name = it },
@@ -91,16 +88,15 @@ class CreateSubscriptionScreenTest {
         composeTestRule.onNodeWithTag("SubscriptionChooseRecipient").assertIsNotEnabled()
         composeTestRule.runOnIdle { amount = 1000uL }
         composeTestRule.onNodeWithTag("SubscriptionChooseRecipient").assertIsEnabled()
-        listOf(
-            PaykitRecurrenceUnit.Day,
-            PaykitRecurrenceUnit.Week,
-            PaykitRecurrenceUnit.Month,
-            PaykitRecurrenceUnit.Year
-        )
-            .forEach { option ->
-                composeTestRule.onNodeWithTag("Tab-${option.name.lowercase()}").performClick()
-                assertEquals(option, frequency)
-            }
+        mapOf(
+            "day" to SubscriptionFrequency.DAILY,
+            "week" to SubscriptionFrequency.WEEKLY,
+            "month" to SubscriptionFrequency.MONTHLY,
+            "year" to SubscriptionFrequency.YEARLY,
+        ).forEach { (tab, option) ->
+            composeTestRule.onNodeWithTag("Tab-$tab").performClick()
+            assertEquals(option, frequency)
+        }
         composeTestRule.onNodeWithTag("SubscriptionAccept-savings").performClick()
         assertEquals(PaykitPaymentOption.Savings, clickedMethod)
         composeTestRule.runOnIdle { acceptedMethods = persistentListOf() }
@@ -126,6 +122,7 @@ class CreateSubscriptionScreenTest {
         val second = PaykitPaymentRequestTarget("pubky" + "z".repeat(52))
         var selected by mutableStateOf<PaykitPaymentRequestTarget?>(null)
         var expiration by mutableStateOf(PaymentRequestExpiration.Week)
+        var hasAcceptedMethods by mutableStateOf(true)
         var proposedTo: PaykitPaymentRequestTarget? = null
         composeTestRule.setContent {
             AppThemeSurface {
@@ -135,6 +132,7 @@ class CreateSubscriptionScreenTest {
                     contacts = persistentListOf(contact, PubkyProfile.forDisplay(second.publicKey, "Bob", null)),
                     selectedTarget = selected,
                     expiration = expiration,
+                    hasAcceptedMethods = hasAcceptedMethods,
                     isCreating = false,
                     isLoadingIcon = false,
                     onBack = {},
@@ -153,18 +151,21 @@ class CreateSubscriptionScreenTest {
         composeTestRule.onNodeWithTag("SubscriptionExpiration").performClick()
         composeTestRule.onNodeWithText("1 hour").performClick()
         assertEquals(PaymentRequestExpiration.Hour, expiration)
+        composeTestRule.runOnIdle { hasAcceptedMethods = false }
+        composeTestRule.onNodeWithTag("SubscriptionPropose").assertIsNotEnabled()
+        composeTestRule.runOnIdle { hasAcceptedMethods = true }
         composeTestRule.onNodeWithTag("SubscriptionPropose").performClick()
         assertEquals(second, proposedTo)
     }
 
     @Test
     fun confirmationNeverClaimsQueuedProposalWasSent() {
-        var delivery by mutableStateOf(PaykitPaymentRequestDeliveryStatus.Queued)
+        var isDelivered by mutableStateOf(false)
         composeTestRule.setContent {
             AppThemeSurface {
                 Box(Modifier.height(520.dp)) {
                     SubscriptionProposalSent(
-                        subscription.copy(deliveryStatus = delivery, note = "Long subscription name ".repeat(7)),
+                        subscription.copy(isDelivered = isDelivered, note = "Long subscription name ".repeat(7)),
                         contact,
                         onDone = {},
                     )
@@ -177,7 +178,7 @@ class CreateSubscriptionScreenTest {
         composeTestRule.onNodeWithTag("SubscriptionConfirmationBody").performScrollToNode(hasText("Anna"))
         composeTestRule.onNodeWithText("Anna").assertIsDisplayed()
         composeTestRule.onAllNodesWithText("Sent", substring = true, ignoreCase = true).assertCountEquals(0)
-        composeTestRule.runOnIdle { delivery = PaykitPaymentRequestDeliveryStatus.Sent }
+        composeTestRule.runOnIdle { isDelivered = true }
         composeTestRule.onNodeWithText("Sent").assertIsDisplayed()
         composeTestRule.onNodeWithTag("SubscriptionConfirmationBody")
             .performScrollToNode(hasText("You have sent a subscription proposal to"))
@@ -189,23 +190,42 @@ class CreateSubscriptionScreenTest {
         composeTestRule.onNodeWithText("OK").assertIsDisplayed()
     }
 
+    @Test
+    fun confirmationNeverClaimsFailedProposalWasSentOrQueued() {
+        val failed = checkNotNull(
+            PaykitSentRequest(
+                id = "creator-proposal",
+                payer = target.publicKey,
+                sats = 1000uL,
+                note = "Support",
+                createdAtMs = 0L,
+                status = PaykitSentRequest.Status.FAILED,
+                frequency = SubscriptionFrequency.MONTHLY,
+            ).toSubscription()
+        )
+        composeTestRule.setContent {
+            AppThemeSurface {
+                SubscriptionProposalSent(failed, contact, onDone = {})
+            }
+        }
+
+        composeTestRule.onNodeWithTag("SubscriptionConfirmationBody")
+            .performScrollToNode(hasText("Failed To Send", ignoreCase = true))
+        composeTestRule.onAllNodesWithText("Sent", substring = true, ignoreCase = true).assertCountEquals(0)
+        composeTestRule.onAllNodesWithText("Queued", substring = true, ignoreCase = true).assertCountEquals(0)
+    }
+
     private val target = PaykitPaymentRequestTarget("pubky" + "y".repeat(52))
     private val contact = PubkyProfile.forDisplay(target.publicKey, "Anna", null)
-    private val startsAt = Instant.parse("2027-01-15T08:00:00Z")
     private val subscription = PaykitSubscription(
-        paymentRequestId = "creator-proposal",
+        id = "creator-proposal",
         counterparty = target.publicKey,
         amount = PaykitAmount(PaykitAsset.BTC, 1000uL),
-        paymentReference = "invoice",
-        pricing = PaykitRequestPricing(),
         note = "Support",
-        createdAt = startsAt,
         proposalExpiresAt = Instant.parse("2027-01-22T08:00:00Z"),
-        recurrence = PaykitSubscriptionRecurrence(1, PaykitRecurrenceUnit.Month, startsAt, startsAt, null),
-        metadata = PaykitSubscriptionMetadata(description = null, benefits = emptyList()),
-        acceptedPaymentEndpointIdentifiers = emptyList(),
+        recurrence = Recurrence(every = 1uL, unit = RecurrenceUnit.MONTH, anchor = 0uL, startsAt = 0uL, endsAt = null),
         role = PaykitSubscriptionRole.Payee,
-        lifecycleState = PaymentRequestLifecycleState.PROPOSED,
+        state = PaykitSubscription.State.PROPOSED,
         paidPeriods = emptyList(),
     )
 }

@@ -1,9 +1,8 @@
-@file:OptIn(ExperimentalTime::class)
-
 package to.bitkit.ui.screens.subscriptions
 
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,13 +14,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -36,19 +32,16 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -63,33 +56,30 @@ import coil3.compose.AsyncImage
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import to.bitkit.R
 import to.bitkit.ext.getClipboardText
-import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.sanitizeNote
+import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAmountConversion
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitPaymentRequestDraft
+import to.bitkit.models.PaykitPaymentRequestTarget
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PaykitRequestPricing
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.models.Toast
-import to.bitkit.repositories.MethodId
-import to.bitkit.repositories.PaykitPaymentRequestDeliveryStatus
-import to.bitkit.repositories.PaykitPaymentRequestDraft
-import to.bitkit.repositories.PaykitPaymentRequestTarget
-import to.bitkit.repositories.PaykitPaymentRequestTargetsStatus
-import to.bitkit.repositories.PaykitRecurrenceUnit
-import to.bitkit.repositories.PaykitSubscription
-import to.bitkit.repositories.PaykitSubscriptionDraft
 import to.bitkit.repositories.paykitRate
+import to.bitkit.services.paykit.PaykitSubscription
+import to.bitkit.services.paykit.PaykitSubscriptionDraft
+import to.bitkit.services.paykit.PaykitSubscriptionMetadata
+import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.Caption13Up
+import to.bitkit.ui.components.DefaultSheetContainerColor
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.PaykitAcceptedMethods
 import to.bitkit.ui.components.PaykitAmountDisplay
@@ -113,28 +103,23 @@ import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.rememberSubscriptionNotificationsRequest
 import to.bitkit.ui.utils.withAccent
-import to.bitkit.utils.SubscriptionClockOffset
-import to.bitkit.utils.SubscriptionIcon
 import to.bitkit.viewmodels.AmountInputViewModel
-import to.bitkit.viewmodels.AppViewModel
 import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
 
 @Composable
 fun CreateSubscriptionSheet(
-    appViewModel: AppViewModel,
+    onClose: () -> Unit,
+    viewModel: CreateSubscriptionViewModel = hiltViewModel(),
     amountInputViewModel: AmountInputViewModel = hiltViewModel(key = "SubscriptionAmount"),
+    requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
+    isClosing: Boolean = false,
 ) {
     val context = LocalContext.current
-    val resources = LocalResources.current
     val currencies = LocalCurrencies.current
-    val scope = rememberCoroutineScope()
-    val requestNotifications = rememberSubscriptionNotificationsRequest()
-    val contacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
-    val targets by appViewModel.eligiblePaymentRequestTargets.collectAsStateWithLifecycle()
-    val targetsStatus by appViewModel.eligiblePaymentRequestTargetsStatus.collectAsStateWithLifecycle()
-    val isCreating by appViewModel.isCreatingPaymentRequest.collectAsStateWithLifecycle()
-    val receivingMethods by appViewModel.paykitReceivingMethods.collectAsStateWithLifecycle()
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val targets by viewModel.targets.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val receivingMethods = uiState.receivingMethods
     var step by remember { mutableStateOf(SubscriptionCreationStep.Details) }
     var amount by remember { mutableStateOf(PaykitAmount(PaykitAsset.BTC, 0uL)) }
     val amountConversion = remember { PaykitAmountConversion() }
@@ -142,75 +127,60 @@ fun CreateSubscriptionSheet(
     val acceptedMethods = PaykitRequestPricing.subscriptionEndpoints(amount.asset, receivingMethods, restrictedMethods)
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
-    var frequency by remember { mutableStateOf(PaykitRecurrenceUnit.Month) }
+    var frequency by remember { mutableStateOf(SubscriptionFrequency.MONTHLY) }
     var expiration by remember { mutableStateOf(PaymentRequestExpiration.Week) }
     var selectedTarget by remember { mutableStateOf<PaykitPaymentRequestTarget?>(null) }
-    var selectedIconUri by remember { mutableStateOf<Uri?>(null) }
-    var iconBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var isLoadingIcon by remember { mutableStateOf(false) }
-    var createdSubscription by remember { mutableStateOf<PaykitSubscription?>(null) }
+
+    // A proposal being sent keeps the details it is sent with, also while the user is back at an earlier step.
+    val change = { update: () -> Unit -> if (!uiState.isCreating) update() }
+
+    LaunchedEffect(Unit) { viewModel.loadContactsIfNeeded() }
+    // A proposal being sent is left as the sheet begins to close, and not only once it is off screen.
+    LaunchedEffect(isClosing) { if (isClosing) viewModel.leaveProposal() }
+    LaunchedEffect(uiState.created?.id) {
+        if (uiState.created != null) step = SubscriptionCreationStep.Sent
+    }
 
     when (step) {
         SubscriptionCreationStep.Details -> CreateSubscriptionDetails(
             amount = amount,
-            availableMethods = receivingMethods.toImmutableList(),
+            availableMethods = receivingMethods,
             acceptedMethods = acceptedMethods.toImmutableList(),
             name = name,
             description = description,
             frequency = frequency,
-            selectedIconUri = selectedIconUri,
-            isLoadingIcon = isLoadingIcon,
-            onAmountClick = { step = SubscriptionCreationStep.Amount },
+            selectedIconUri = uiState.iconUri,
+            isLoadingIcon = uiState.isLoadingIcon,
+            isCreating = uiState.isCreating,
+            onAmountClick = { change { step = SubscriptionCreationStep.Amount } },
             onClickMethod = { option ->
-                val endpoints = option.endpoints(receivingMethods)
-                if (option.asset != amount.asset) {
-                    runCatching {
-                        amountConversion.convert(
-                            amount,
-                            option.asset,
-                            currencies.paykitRate,
-                            Clock.System.now().toEpochMilliseconds()
-                        )
-                    }.onSuccess {
-                        amount = it
-                        restrictedMethods = endpoints
-                    }.onFailure {
-                        appViewModel.toast(
-                            type = Toast.ToastType.ERROR,
-                            title = resources.getString(R.string.common__error),
-                            description = resources.getString(R.string.wallet__payment_request_rate_unavailable),
-                        )
-                    }
-                } else {
-                    restrictedMethods = if (endpoints.any { it in acceptedMethods }) {
-                        acceptedMethods - endpoints.toSet()
+                change {
+                    val endpoints = option.endpoints(receivingMethods)
+                    if (option.asset != amount.asset) {
+                        runCatching {
+                            amountConversion.convert(
+                                amount,
+                                option.asset,
+                                currencies.paykitRate,
+                                Clock.System.now().toEpochMilliseconds()
+                            )
+                        }.onSuccess {
+                            amount = it
+                            restrictedMethods = endpoints
+                        }.onFailure { viewModel.onRateUnavailable() }
                     } else {
-                        acceptedMethods + endpoints.filter { it !in acceptedMethods }
+                        restrictedMethods = if (endpoints.any { it in acceptedMethods }) {
+                            acceptedMethods - endpoints.toSet()
+                        } else {
+                            acceptedMethods + endpoints.filter { it !in acceptedMethods }
+                        }
                     }
                 }
             },
-            onNameChange = { name = it.take(256) },
-            onDescriptionChange = { description = it.take(1024) },
-            onFrequencyChange = { frequency = it },
-            onIconSelected = { uri ->
-                isLoadingIcon = true
-                scope.launch {
-                    val bytes = withContext(Dispatchers.IO) {
-                        runSuspendCatching { SubscriptionIcon.load(context.contentResolver, uri) }
-                    }
-                    bytes.onSuccess {
-                        iconBytes = it
-                        selectedIconUri = uri
-                    }.onFailure {
-                        appViewModel.toast(
-                            type = Toast.ToastType.ERROR,
-                            title = resources.getString(R.string.common__error),
-                            description = resources.getString(R.string.subscriptions__icon_error),
-                        )
-                    }
-                    isLoadingIcon = false
-                }
-            },
+            onNameChange = { name = it.sanitizeNote(PaykitSubscriptionMetadata.MAX_NAME_LENGTH) },
+            onDescriptionChange = { description = it.take(PaykitSubscriptionMetadata.MAX_DESCRIPTION_LENGTH) },
+            onFrequencyChange = { change { frequency = it } },
+            onIconSelected = viewModel::loadIcon,
             onChooseRecipient = { step = SubscriptionCreationStep.Recipient },
             modifier = Modifier.sheetHeight()
         )
@@ -223,7 +193,7 @@ fun CreateSubscriptionSheet(
             initialDraft = PaykitPaymentRequestDraft(
                 amount = amount,
                 note = name,
-                expiresAt = SubscriptionClockOffset.subscriptionNow() + expiration.duration,
+                expiresAt = Clock.System.now() + expiration.duration,
             ),
             contact = null,
             onBack = { step = SubscriptionCreationStep.Details },
@@ -235,45 +205,45 @@ fun CreateSubscriptionSheet(
             modifier = Modifier.sheetHeight()
         )
         SubscriptionCreationStep.Recipient -> SubscriptionRecipient(
-            targets = targets.toImmutableList(),
-            targetsStatus = targetsStatus,
+            targets = targets.targets.toImmutableList(),
+            targetsStatus = targets.status,
             contacts = contacts.toImmutableList(),
             selectedTarget = selectedTarget,
             expiration = expiration,
-            isCreating = isCreating,
-            isLoadingIcon = isLoadingIcon,
-            onBack = { step = SubscriptionCreationStep.Details },
+            hasAcceptedMethods = acceptedMethods.isNotEmpty(),
+            isCreating = uiState.isCreating,
+            isLoadingIcon = uiState.isLoadingIcon,
+            onBack = {
+                viewModel.leaveProposal()
+                step = SubscriptionCreationStep.Details
+            },
             onPaste = { context.getClipboardText()?.trim().orEmpty() },
-            onSelected = { selectedTarget = it },
-            onExpirationChange = { expiration = it },
+            onSelected = { change { selectedTarget = it } },
+            onExpirationChange = { change { expiration = it } },
             onPropose = {
                 requestNotifications()
                 selectedTarget?.let { target ->
-                    appViewModel.createSubscription(
+                    viewModel.create(
                         draft = PaykitSubscriptionDraft(
                             amount = amount,
                             name = name,
                             description = description,
                             frequency = frequency,
-                            expiresAt = SubscriptionClockOffset.subscriptionNow() + expiration.duration,
-                            iconBytes = iconBytes,
-                            acceptedPaymentEndpointIdentifiers = acceptedMethods,
+                            expiresIn = expiration.duration,
+                            acceptedEndpointIdentifiers = acceptedMethods,
                         ),
-                        target = target,
-                    ) {
-                        createdSubscription = it
-                        step = SubscriptionCreationStep.Sent
-                    }
+                        payer = target.publicKey,
+                    )
                 }
             },
         )
-        SubscriptionCreationStep.Sent -> createdSubscription?.let {
+        SubscriptionCreationStep.Sent -> uiState.created?.let {
             SubscriptionProposalSent(
                 subscription = it,
                 contact = contacts.firstOrNull { contact ->
                     PubkyPublicKeyFormat.matches(contact.publicKey, it.counterparty)
                 } ?: PubkyProfile.placeholder(it.counterparty),
-                onDone = appViewModel::hideSheet,
+                onDone = onClose,
                 modifier = Modifier.sheetHeight()
             )
         }
@@ -287,14 +257,15 @@ internal fun CreateSubscriptionDetails(
     acceptedMethods: ImmutableList<String>,
     name: String,
     description: String,
-    frequency: PaykitRecurrenceUnit,
+    frequency: SubscriptionFrequency,
     selectedIconUri: Uri?,
     isLoadingIcon: Boolean,
+    isCreating: Boolean,
     onAmountClick: () -> Unit,
     onClickMethod: (PaykitPaymentOption) -> Unit,
     onNameChange: (String) -> Unit,
     onDescriptionChange: (String) -> Unit,
-    onFrequencyChange: (PaykitRecurrenceUnit) -> Unit,
+    onFrequencyChange: (SubscriptionFrequency) -> Unit,
     onIconSelected: (Uri) -> Unit,
     onChooseRecipient: () -> Unit,
     modifier: Modifier = Modifier,
@@ -313,152 +284,141 @@ internal fun CreateSubscriptionDetails(
         }
     }
 
-    val density = LocalDensity.current
-    val isKeyboardVisible = WindowInsets.ime.getBottom(density) > 0
-    var footerHeight by remember { mutableStateOf(0.dp) }
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Colors.Gray7)
+            .background(DefaultSheetContainerColor)
             .navigationBarsPadding()
             .imePadding()
             .padding(horizontal = 16.dp)
             .testTag("CreateSubscription")
     ) {
         SheetTopBar(titleText = stringResource(R.string.subscriptions__create_subscription))
-        Box(modifier = Modifier.weight(1f)) {
-            LazyColumn(
-                contentPadding = PaddingValues(bottom = if (isKeyboardVisible) 0.dp else footerHeight),
-                modifier = Modifier.fillMaxSize().padding(bottom = if (isKeyboardVisible) footerHeight else 0.dp)
-            ) {
-                item {
-                    VerticalSpacer(8.dp)
-                    Caption13Up(text = stringResource(R.string.wallet__payment_request_amount), color = Colors.White64)
-                    VerticalSpacer(16.dp)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        modifier = Modifier
-                            .clickableAlpha(onClick = onAmountClick)
-                            .testTag("SubscriptionEditAmount")
-                    ) {
-                        PaykitAmountDisplay(
-                            amount = amount,
-                            modifier = Modifier.weight(1f, fill = false).width(IntrinsicSize.Max)
+        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            item {
+                VerticalSpacer(8.dp)
+                Caption13Up(text = stringResource(R.string.wallet__payment_request_amount), color = Colors.White64)
+                VerticalSpacer(16.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier
+                        .clickableAlpha(onClick = onAmountClick)
+                        .testTag("SubscriptionEditAmount")
+                ) {
+                    PaykitAmountDisplay(
+                        amount = amount,
+                        modifier = Modifier.weight(1f, fill = false).width(IntrinsicSize.Max)
+                    )
+                    Icon(
+                        painter = painterResource(R.drawable.ic_pencil_simple),
+                        contentDescription = stringResource(R.string.common__edit),
+                        tint = Colors.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                VerticalSpacer(24.dp)
+                Caption13Up(text = stringResource(R.string.subscriptions__frequency), color = Colors.White64)
+                VerticalSpacer(8.dp)
+                SubscriptionFrequencyPicker(frequency, onFrequencyChange)
+                VerticalSpacer(24.dp)
+                PaykitAcceptedMethods(
+                    title = stringResource(R.string.subscriptions__accepted_payments),
+                    availableMethods = availableMethods,
+                    selectedMethods = acceptedMethods,
+                    testTagPrefix = "Subscription",
+                    onClickMethod = onClickMethod,
+                    modifier = Modifier.testTag("SubscriptionAcceptedMethods")
+                )
+                VerticalSpacer(24.dp)
+                Caption13Up(
+                    text = stringResource(R.string.subscriptions__name),
+                    color = Colors.White64,
+                    style = AppTextStyles.CaptionM.copy(letterSpacing = 1.sp),
+                )
+                VerticalSpacer(8.dp)
+                TextInput(
+                    value = name,
+                    onValueChange = onNameChange,
+                    placeholder = stringResource(R.string.subscriptions__name_placeholder),
+                    singleLine = true,
+                    enabled = !isCreating,
+                    modifier = Modifier.fillMaxWidth().testTag("SubscriptionName")
+                )
+                VerticalSpacer(24.dp)
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Caption13Up(
+                            text = stringResource(R.string.subscriptions__description),
+                            color = Colors.White64,
+                            style = AppTextStyles.CaptionM.copy(letterSpacing = 1.sp),
                         )
-                        Icon(
-                            painter = painterResource(R.drawable.ic_pencil_simple),
-                            contentDescription = stringResource(R.string.common__edit),
-                            tint = Colors.White,
-                            modifier = Modifier.size(24.dp)
+                        VerticalSpacer(8.dp)
+                        TextInput(
+                            value = description,
+                            onValueChange = onDescriptionChange,
+                            placeholder = stringResource(R.string.subscriptions__description_placeholder),
+                            minLines = 4,
+                            maxLines = 4,
+                            enabled = !isCreating,
+                            modifier = Modifier.fillMaxWidth().testTag("SubscriptionDescription")
                         )
                     }
-                    VerticalSpacer(24.dp)
-                    Caption13Up(text = stringResource(R.string.subscriptions__frequency), color = Colors.White64)
-                    VerticalSpacer(8.dp)
-                    SubscriptionFrequencyPicker(frequency, onFrequencyChange)
-                    VerticalSpacer(24.dp)
-                    PaykitAcceptedMethods(
-                        title = stringResource(R.string.subscriptions__accepted_payments),
-                        availableMethods = availableMethods,
-                        selectedMethods = acceptedMethods,
-                        testTagPrefix = "Subscription",
-                        onClickMethod = onClickMethod,
-                        modifier = Modifier.testTag("SubscriptionAcceptedMethods")
-                    )
-                    VerticalSpacer(24.dp)
-                    Caption13Up(
-                        text = stringResource(R.string.subscriptions__name),
-                        color = Colors.White64,
-                        style = AppTextStyles.CaptionM.copy(letterSpacing = 1.sp),
-                    )
-                    VerticalSpacer(8.dp)
-                    TextInput(
-                        value = name,
-                        onValueChange = onNameChange,
-                        placeholder = stringResource(R.string.subscriptions__name_placeholder),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("SubscriptionName")
-                    )
-                    VerticalSpacer(24.dp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Caption13Up(
-                                text = stringResource(R.string.subscriptions__description),
-                                color = Colors.White64,
-                                style = AppTextStyles.CaptionM.copy(letterSpacing = 1.sp),
-                            )
-                            VerticalSpacer(8.dp)
-                            TextInput(
-                                value = description,
-                                onValueChange = onDescriptionChange,
-                                placeholder = stringResource(R.string.subscriptions__description_placeholder),
-                                minLines = 4,
-                                maxLines = 4,
-                                modifier = Modifier.fillMaxWidth().testTag("SubscriptionDescription")
-                            )
-                        }
-                        Column {
-                            Caption13Up(
-                                text = stringResource(R.string.subscriptions__custom_icon),
-                                color = Colors.White64,
-                                style = AppTextStyles.CaptionM.copy(letterSpacing = 1.sp),
-                            )
-                            VerticalSpacer(8.dp)
-                            val iconDescription = stringResource(R.string.subscriptions__custom_icon_description)
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Colors.White10)
-                                    .clickable(enabled = !isLoadingIcon, onClick = launchPhotoPicker)
-                                    .semantics { contentDescription = iconDescription }
-                                    .testTag("SubscriptionIconPicker")
-                            ) {
-                                if (selectedIconUri == null) {
-                                    SubscriptionDefaultIcon(size = 40.dp)
-                                } else {
-                                    AsyncImage(
-                                        model = selectedIconUri,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
-                                    )
-                                }
+                    Column {
+                        Caption13Up(
+                            text = stringResource(R.string.subscriptions__custom_icon),
+                            color = Colors.White64,
+                            style = AppTextStyles.CaptionM.copy(letterSpacing = 1.sp),
+                        )
+                        VerticalSpacer(8.dp)
+                        val iconDescription = stringResource(R.string.subscriptions__custom_icon_description)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Colors.White10)
+                                .clickable(enabled = !isLoadingIcon && !isCreating, onClick = launchPhotoPicker)
+                                .semantics { contentDescription = iconDescription }
+                                .testTag("SubscriptionIconPicker")
+                        ) {
+                            if (selectedIconUri == null) {
+                                SubscriptionDefaultIcon(size = 40.dp)
+                            } else {
+                                AsyncImage(
+                                    model = selectedIconUri,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
+                                )
                             }
                         }
                     }
-                    VerticalSpacer(24.dp)
                 }
-            }
-            Column(
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .onSizeChanged { footerHeight = with(density) { it.height.toDp() } }
-            ) {
-                PrimaryButton(
-                    text = stringResource(R.string.subscriptions__choose_recipient),
-                    textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
-                    onClick = onChooseRecipient,
-                    enabled = amount.atomic > 0uL && name.isNotBlank() &&
-                        !isLoadingIcon && acceptedMethods.isNotEmpty(),
-                    modifier = Modifier.testTag("SubscriptionChooseRecipient")
-                )
-                VerticalSpacer(16.dp)
+                VerticalSpacer(24.dp)
             }
         }
+        PrimaryButton(
+            text = stringResource(R.string.subscriptions__choose_recipient),
+            textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
+            onClick = onChooseRecipient,
+            enabled = amount.atomic > 0uL && name.isNotBlank() &&
+                !isLoadingIcon && acceptedMethods.isNotEmpty(),
+            modifier = Modifier.testTag("SubscriptionChooseRecipient")
+        )
+        VerticalSpacer(16.dp)
     }
 }
 
 @Composable
 private fun SubscriptionFrequencyPicker(
-    selected: PaykitRecurrenceUnit,
-    onSelected: (PaykitRecurrenceUnit) -> Unit,
+    selected: SubscriptionFrequency,
+    onSelected: (SubscriptionFrequency) -> Unit,
 ) {
     CustomTabRowWithSpacing(
         tabs = creationFrequencies,
-        currentTabIndex = creationFrequencies.indexOfFirst { it.unit == selected },
-        onTabChange = { onSelected(it.unit) },
+        currentTabIndex = creationFrequencies.indexOfFirst { it.frequency == selected },
+        onTabChange = { onSelected(it.frequency) },
         selectedColor = Colors.White,
         labelStyle = AppTextStyles.CaptionB.copy(letterSpacing = 0.sp),
         labelMinHeight = 18.dp,
@@ -472,6 +432,7 @@ internal fun SubscriptionRecipient(
     contacts: ImmutableList<PubkyProfile>,
     selectedTarget: PaykitPaymentRequestTarget?,
     expiration: PaymentRequestExpiration,
+    hasAcceptedMethods: Boolean,
     isCreating: Boolean,
     isLoadingIcon: Boolean,
     onBack: () -> Unit,
@@ -480,6 +441,8 @@ internal fun SubscriptionRecipient(
     onExpirationChange: (PaymentRequestExpiration) -> Unit,
     onPropose: () -> Unit,
 ) {
+    // The system's Back leaves a proposal being sent just as the button does.
+    BackHandler(enabled = isCreating, onBack = onBack)
     PaymentRequestRecipientContent(
         targets = targets,
         targetsStatus = targetsStatus,
@@ -496,7 +459,7 @@ internal fun SubscriptionRecipient(
                 text = stringResource(R.string.subscriptions__propose_subscription),
                 onClick = onPropose,
                 isLoading = isCreating,
-                enabled = selectedTarget != null && !isLoadingIcon,
+                enabled = selectedTarget != null && hasAcceptedMethods && !isLoadingIcon,
                 modifier = Modifier.testTag("SubscriptionPropose")
             )
             VerticalSpacer(16.dp)
@@ -552,6 +515,8 @@ internal fun SubscriptionProposalSent(
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Only one that Paykit has goes out by itself.
+    val isSending = !subscription.isDelivered && !subscription.hasFailed && !subscription.isWithPaykit
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -562,10 +527,10 @@ internal fun SubscriptionProposalSent(
     ) {
         SheetTopBar(
             titleText = stringResource(
-                if (subscription.deliveryStatus == PaykitPaymentRequestDeliveryStatus.Sent) {
-                    R.string.wallet__payment_request_sent_title
-                } else {
-                    R.string.subscriptions__proposal_queued_title
+                when {
+                    subscription.hasFailed || isSending -> R.string.subscriptions__subscription
+                    subscription.isDelivered -> R.string.wallet__payment_request_sent_title
+                    else -> R.string.subscriptions__proposal_queued_title
                 }
             ),
         )
@@ -576,30 +541,48 @@ internal fun SubscriptionProposalSent(
                     .heightIn(min = maxHeight).testTag("SubscriptionConfirmationBody")
             ) {
                 Image(
-                    painter = painterResource(R.drawable.check),
+                    painter = painterResource(
+                        when {
+                            subscription.hasFailed -> R.drawable.cross
+                            !subscription.isDelivered -> R.drawable.hourglass
+                            else -> R.drawable.check
+                        }
+                    ),
                     contentDescription = null,
-                    modifier = Modifier.size(256.dp).align(Alignment.CenterHorizontally)
+                    modifier = Modifier
+                        .size(256.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .testTag(
+                            when {
+                                subscription.hasFailed -> "SubscriptionProposalSentCross"
+                                !subscription.isDelivered -> "SubscriptionProposalSentHourglass"
+                                else -> "SubscriptionProposalSentCheck"
+                            }
+                        )
                 )
                 Display(
                     text = stringResource(
-                        if (subscription.deliveryStatus == PaykitPaymentRequestDeliveryStatus.Sent) {
-                            R.string.subscriptions__proposal_sent_headline
-                        } else {
-                            R.string.subscriptions__proposal_queued_headline
+                        when {
+                            subscription.hasFailed -> R.string.settings__support__title_unsuccess
+                            isSending -> R.string.subscriptions__proposal_sending_headline
+                            subscription.isDelivered -> R.string.subscriptions__proposal_sent_headline
+                            else -> R.string.subscriptions__proposal_queued_headline
                         }
                     ).withAccent(accentColor = Colors.Purple),
                 )
-                VerticalSpacer(8.dp)
-                BodyM(
-                    text = stringResource(
-                        if (subscription.deliveryStatus == PaykitPaymentRequestDeliveryStatus.Sent) {
-                            R.string.subscriptions__proposal_sent_description
-                        } else {
-                            R.string.subscriptions__proposal_queued_description
-                        }
-                    ),
-                    color = Colors.White64,
-                )
+                if (!subscription.hasFailed && !isSending) {
+                    VerticalSpacer(8.dp)
+                    BodyM(
+                        text = stringResource(
+                            if (subscription.isDelivered) {
+                                R.string.subscriptions__proposal_sent_description
+                            } else {
+                                R.string.subscriptions__proposal_queued_description
+                            }
+                        ),
+                        color = Colors.White64,
+                    )
+                }
                 VerticalSpacer(16.dp)
                 PubkyContactRow(
                     profile = contact,
@@ -629,26 +612,25 @@ internal fun SubscriptionProposalSent(
 }
 
 @Composable
-private fun PaykitRecurrenceUnit.creationTitle(): String = stringResource(
+private fun SubscriptionFrequency.title(): String = stringResource(
     when (this) {
-        PaykitRecurrenceUnit.Day -> R.string.subscriptions__daily
-        PaykitRecurrenceUnit.Week -> R.string.subscriptions__weekly
-        PaykitRecurrenceUnit.Month -> R.string.subscriptions__monthly
-        PaykitRecurrenceUnit.Year -> R.string.subscriptions__yearly
-        PaykitRecurrenceUnit.Minute, PaykitRecurrenceUnit.Hour -> R.string.subscriptions__unsupported_frequency
+        SubscriptionFrequency.DAILY -> R.string.subscriptions__daily
+        SubscriptionFrequency.WEEKLY -> R.string.subscriptions__weekly
+        SubscriptionFrequency.MONTHLY -> R.string.subscriptions__monthly
+        SubscriptionFrequency.YEARLY -> R.string.subscriptions__yearly
     }
 )
 
 private enum class SubscriptionCreationStep { Details, Amount, Recipient, Sent }
 
-private enum class SubscriptionFrequencyOption(val unit: PaykitRecurrenceUnit) : TabItem {
-    Day(PaykitRecurrenceUnit.Day),
-    Week(PaykitRecurrenceUnit.Week),
-    Month(PaykitRecurrenceUnit.Month),
-    Year(PaykitRecurrenceUnit.Year);
+private enum class SubscriptionFrequencyOption(val frequency: SubscriptionFrequency) : TabItem {
+    Day(SubscriptionFrequency.DAILY),
+    Week(SubscriptionFrequency.WEEKLY),
+    Month(SubscriptionFrequency.MONTHLY),
+    Year(SubscriptionFrequency.YEARLY);
 
     override val uiText: String
-        @Composable get() = unit.creationTitle()
+        @Composable get() = frequency.title()
 }
 
 private val creationFrequencies = SubscriptionFrequencyOption.entries.toImmutableList()
@@ -666,10 +648,10 @@ internal fun SubscriptionPaymentMethods(title: String, endpoints: ImmutableList<
                 BodyMSB(text = "USDT", color = Colors.Usdt)
             }
             if (endpoints.any { MethodId.fromRawValue(it)?.isOnchain == true }) {
-                BodyMSB(text = stringResource(R.string.lightning__savings), color = Colors.Brand)
+                BodyMSB(text = stringResource(R.string.wallet__savings__title), color = Colors.Brand)
             }
             if (MethodId.Bolt11.rawValue in endpoints || MethodId.Lnurl.rawValue in endpoints) {
-                BodyMSB(text = stringResource(R.string.lightning__spending), color = Colors.Purple)
+                BodyMSB(text = stringResource(R.string.wallet__spending__title), color = Colors.Purple)
             }
             if (endpoints.isEmpty()) {
                 BodyM(
@@ -692,9 +674,10 @@ private fun CreateSubscriptionDetailsPreview() {
                 acceptedMethods = persistentListOf(MethodId.P2wpkh.rawValue, MethodId.Bolt11.rawValue),
                 name = "Rent Support",
                 description = "Monthly support",
-                frequency = PaykitRecurrenceUnit.Month,
+                frequency = SubscriptionFrequency.MONTHLY,
                 selectedIconUri = null,
                 isLoadingIcon = false,
+                isCreating = false,
                 onAmountClick = {},
                 onClickMethod = {},
                 onNameChange = {},

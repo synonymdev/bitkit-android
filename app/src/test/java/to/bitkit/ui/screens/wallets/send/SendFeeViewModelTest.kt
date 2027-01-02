@@ -2,40 +2,58 @@ package to.bitkit.ui.screens.wallets.send
 
 import android.content.Context
 import com.synonym.bitkitcore.FeeRates
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.BalanceState
 import to.bitkit.models.FeeRate
+import to.bitkit.models.HwWallet
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.TransportType
 import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.components.KEY_DELETE
+import to.bitkit.utils.AppError
 import to.bitkit.viewmodels.OnchainFeeUi
+import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class SendFeeViewModelTest : BaseUnitTest() {
+    private companion object {
+        const val HARDWARE_WALLET_ID = "hardware"
+    }
 
     private lateinit var sut: SendFeeViewModel
     private val lightningRepo: LightningRepo = mock()
     private val currencyRepo: CurrencyRepo = mock()
     private val walletRepo: WalletRepo = mock()
+    private val hwWalletRepo: HwWalletRepo = mock()
     private val settingsStore: SettingsStore = mock()
     private val context: Context = mock()
 
+    private val hwWallets = MutableStateFlow<ImmutableList<HwWallet>>(persistentListOf())
     private val balance = 100_000uL
     private val fee = 1_000uL
 
@@ -49,8 +67,13 @@ class SendFeeViewModelTest : BaseUnitTest() {
         whenever(walletRepo.balanceState)
             .thenReturn(MutableStateFlow(BalanceState(totalOnchainSats = balance)))
 
+        whenever(hwWalletRepo.wallets).thenReturn(hwWallets)
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }
+            .thenReturn(Result.failure(AppError("unknown")))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .thenReturn(Result.failure(AppError("unknown")))
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
-        sut = SendFeeViewModel(lightningRepo, currencyRepo, walletRepo, settingsStore, context)
+        sut = SendFeeViewModel(lightningRepo, currencyRepo, walletRepo, hwWalletRepo, settingsStore, context)
     }
 
     @Test
@@ -110,6 +133,206 @@ class SendFeeViewModelTest : BaseUnitTest() {
 
         assertEquals("", sut.uiState.value.input)
         assertFalse(sut.uiState.value.isPresetSelected)
+    }
+
+    @Test
+    fun `the fees are for what the address asks for and not for the invoice's amount`() = test {
+        // Max fee = min(50k, 20k) = 20k, and with the invoice's amount it would be 50k
+        val state = createSendUiState(amount = 10_000uL, fees = mapOf(FeeRate.FAST to 25_000L))
+        sut.init(state.copy(payMethod = SendMethod.LIGHTNING, fixedOnchainAmount = 80_000uL))
+
+        sut.onKeyPress("5")
+
+        assertTrue(FeeRate.FAST in sut.uiState.value.disabledRates)
+        verifyBlocking(lightningRepo, never()) { calculateTotalFee(eq(10_000uL), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `no rate can be picked when the balance is short of what the address asks for`() = test {
+        val fees = mapOf(FeeRate.FAST to 4_000L, FeeRate.SLOW to 2_000L)
+
+        sut.init(createSendUiState(amount = 10_000uL, fees = fees).copy(fixedOnchainAmount = 120_000uL))
+
+        assertEquals(fees.keys, sut.uiState.value.disabledRates)
+    }
+
+    @Test
+    fun `the balance of the hardware wallet that pays limits its fees`() = test {
+        whenever(walletRepo.balanceState).thenReturn(MutableStateFlow(BalanceState(totalOnchainSats = 2_000uL)))
+        val fees = mapOf(FeeRate.FAST to 500L, FeeRate.NORMAL to 250L, FeeRate.SLOW to 100L)
+
+        // It can send 50,000 at the current speed
+        stubHardwareWallet(balanceSats = 50_250uL)
+        fun state(amount: ULong) = createSendUiState(amount = amount, fees = fees).let {
+            it.copy(
+                hardwareWalletId = HARDWARE_WALLET_ID,
+                hardwareAvailableSats = 50_000uL,
+                onchainFeeUi = it.onchainFeeUi.copy(sats = 250L),
+            )
+        }
+
+        sut.init(state(amount = 3_000uL))
+        assertEquals(emptySet(), sut.uiState.value.disabledRates)
+
+        sut.init(state(amount = 49_900uL))
+        assertEquals(setOf(FeeRate.FAST), sut.uiState.value.disabledRates, "350 left")
+
+        sut.init(state(amount = 50_000uL).copy(fixedOnchainAmount = 50_000uL))
+        assertEquals(setOf(FeeRate.FAST), sut.uiState.value.disabledRates, "250 left")
+
+        sut.init(state(amount = 50_000uL))
+        assertEquals(emptySet(), sut.uiState.value.disabledRates, "All it can send, which follows the speed")
+    }
+
+    @Test
+    fun `a hardware wallet's fees can be picked while the fee of the picked speed isn't known`() = test {
+        val fees = mapOf(FeeRate.NORMAL to 250L, FeeRate.SLOW to 100L)
+        // What it can send at the fast speed, whose estimate failed
+        stubHardwareWallet(balanceSats = 50_000uL)
+        for (sats in listOf(null, 0L)) {
+            val state = createSendUiState(amount = 49_700uL, fees = fees).let {
+                it.copy(
+                    hardwareWalletId = HARDWARE_WALLET_ID,
+                    hardwareAvailableSats = 49_500uL,
+                    speed = TransactionSpeed.Fast,
+                    onchainFeeUi = it.onchainFeeUi.copy(rate = FeeRate.FAST, sats = sats),
+                )
+            }
+
+            sut.init(state)
+
+            assertEquals(emptySet(), sut.uiState.value.disabledRates, "$sats")
+        }
+    }
+
+    @Test
+    fun `a hardware wallet's fees can be picked again after a speed that leaves it nothing to send`() = test {
+        stubHardwareWallet(balanceSats = 10_000uL)
+        val fees = mapOf(FeeRate.FAST to 12_000L, FeeRate.NORMAL to 1_500L, FeeRate.SLOW to 500L)
+        for (sats in listOf(null, 0L, 12_000L)) {
+            val state = createSendUiState(amount = 9_000uL, fees = fees).let {
+                it.copy(
+                    hardwareWalletId = HARDWARE_WALLET_ID,
+                    hardwareAvailableSats = 0uL,
+                    speed = TransactionSpeed.Fast,
+                    onchainFeeUi = it.onchainFeeUi.copy(rate = FeeRate.FAST, sats = sats),
+                )
+            }
+
+            sut.init(state)
+
+            assertEquals(setOf(FeeRate.FAST, FeeRate.NORMAL), sut.uiState.value.disabledRates, "$sats")
+        }
+    }
+
+    @Test
+    fun `a hardware wallet's fees are limited by its balance and not by what sending all of it costs`() = test {
+        stubHardwareWallet(balanceSats = 14_000uL)
+        val fees = mapOf(FeeRate.FAST to 6_627L, FeeRate.NORMAL to 705L)
+        val state = createSendUiState(amount = 2_500uL, fees = fees)
+
+        // Sending everything costs 1,910, as it takes more coins
+        sut.init(
+            state.copy(
+                hardwareWalletId = HARDWARE_WALLET_ID,
+                hardwareAvailableSats = 12_090uL,
+                onchainFeeUi = state.onchainFeeUi.copy(sats = 705L),
+            )
+        )
+
+        assertEquals(emptySet(), sut.uiState.value.disabledRates)
+    }
+
+    @Test
+    fun `a custom rate for a hardware wallet goes by that wallet's own fee`() = test {
+        whenever(context.getString(R.string.wallet__send_fee_total)).thenReturn("{feeSats}")
+        // Savings would need many small coins, at 700 for each sat per byte
+        whenever { lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any()) }
+            .doSuspendableAnswer { Result.success(700uL * it.getArgument<TransactionSpeed.Custom>(2).satsPerVByte) }
+        stubHardwareWallet(balanceSats = 10_000uL)
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }.doSuspendableAnswer {
+            val fee = 141uL * it.getArgument<Long>(3).toULong()
+            if (9_000uL + fee <= 10_000uL) Result.success(fee) else Result.failure(AppError("Insufficient funds"))
+        }
+        val hardware = createSendUiState(amount = 9_000uL)
+            .copy(hardwareWalletId = HARDWARE_WALLET_ID, hardwareAvailableSats = 9_718uL)
+
+        assertCustomRate(hardware, rate = "3", fee = "423", isAccepted = true)
+        assertCustomRate(hardware, rate = "7", fee = "987", isAccepted = true)
+        assertCustomRate(hardware, rate = "8", fee = "0", isAccepted = false)
+        // Another rate can take other coins, whose fee is not a multiple of the lowest rate's
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), eq(6uL)) }
+            .thenReturn(Result.success(1_001uL))
+        assertCustomRate(hardware, rate = "6", fee = "1001", isAccepted = false)
+    }
+
+    @Test
+    fun `a custom rate for all a hardware wallet can send goes by the fee of sending all`() = test {
+        whenever(context.getString(R.string.wallet__send_fee_total)).thenReturn("{feeSats}")
+        stubHardwareWallet(balanceSats = 10_000uL)
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .doSuspendableAnswer { Result.success(10_000uL - 500uL * it.getArgument<Long>(2).toULong()) }
+        val everything = createSendUiState(amount = 9_000uL)
+            .copy(hardwareWalletId = HARDWARE_WALLET_ID, hardwareAvailableSats = 9_000uL)
+
+        assertCustomRate(everything, rate = "9", fee = "4500", isAccepted = true)
+        assertCustomRate(everything, rate = "11", fee = "5500", isAccepted = false)
+        verifyBlocking(hwWalletRepo, never()) { estimateFundingMiningFee(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a rate typed while the hardware wallet's fee is looked up isn't accepted for the one before`() = test {
+        stubHardwareWallet(balanceSats = 10_000uL)
+        val answer = CompletableDeferred<Unit>()
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }.doSuspendableAnswer {
+            answer.await()
+            Result.success(423uL)
+        }
+        sut.init(createSendUiState(amount = 9_000uL).copy(hardwareWalletId = HARDWARE_WALLET_ID))
+        sut.onKeyPress("3")
+
+        sut.validateCustomFee()
+        sut.onKeyPress("0")
+        answer.complete(Unit)
+
+        assertEquals("30", sut.uiState.value.input)
+        assertNotEquals(true, sut.uiState.value.shouldContinue)
+    }
+
+    @Test
+    fun `a rate typed after another one was accepted has to be checked itself`() = test {
+        sut.init(createSendUiState(amount = 10_000uL))
+        sut.onKeyPress("3")
+        sut.validateCustomFee()
+        assertEquals(true, sut.uiState.value.shouldContinue)
+
+        sut.onKeyPress("0")
+
+        assertEquals("30", sut.uiState.value.input)
+        assertEquals(false, sut.uiState.value.shouldContinue)
+    }
+
+    private fun assertCustomRate(state: SendUiState, rate: String, fee: String, isAccepted: Boolean) {
+        sut.init(state)
+        rate.forEach { sut.onKeyPress("$it") }
+        assertEquals(fee, sut.uiState.value.totalFeeText, rate)
+        sut.validateCustomFee()
+        assertEquals(isAccepted, sut.uiState.value.shouldContinue, rate)
+    }
+
+    private fun stubHardwareWallet(balanceSats: ULong) {
+        hwWallets.value = persistentListOf(
+            HwWallet(
+                id = HARDWARE_WALLET_ID,
+                name = "Trezor",
+                model = "Safe 7",
+                transportType = TransportType.USB,
+                isConnected = false,
+                balanceSats = balanceSats,
+                activities = persistentListOf(),
+                fundingBalanceSats = balanceSats,
+            )
+        )
     }
 
     @Test

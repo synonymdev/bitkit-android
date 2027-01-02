@@ -3,7 +3,6 @@ package to.bitkit.data
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -29,7 +28,6 @@ import java.io.IOException
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -77,106 +75,24 @@ class ProfileRemovalStoreTest {
     }
 
     @Test
-    fun `pending profile permits a complete local receipt snapshot but pending wipe does not`() = runTest {
-        val store = ProfileRemovalStore.inMemoryForTesting()
-        val id = UUID.randomUUID().toString()
-        store.withAccess(id) {
-            store.begin(id)
-            assertTrue(store.localDisconnectAvailable.first())
-            assertEquals("historical receipt", store.withReceiptSnapshot { "historical receipt" })
-        }
-        store.withAccess(id, ProfileRemovalScope.WALLET_WIPE) { store.begin(id) }
-        assertFalse(store.localDisconnectAvailable.first())
-        assertFailsWith<ProfileRemovalPending> { store.withReceiptSnapshot { error("must not copy") } }
-        assertFailsWith<IllegalStateException> { store.withAccess(id) { store.complete(id) } }
-        assertEquals(id, store.pendingAttempt())
-    }
-
-    @Test
-    fun `local cleanup waits for the whole snapshot and never exposes its partial clear`() = runTest {
-        val store = ProfileRemovalStore.inMemoryForTesting()
-        val id = UUID.randomUUID().toString()
-        store.withAccess(id) { store.begin(id) }
-        val copying = CompletableDeferred<Unit>()
-        val releaseCopy = CompletableDeferred<Unit>()
-        val source = mutableListOf("first", "second")
-        val snapshot = async {
-            store.withReceiptSnapshot {
-                val first = source.first()
-                copying.complete(Unit)
-                releaseCopy.await()
-                listOf(first, source.last())
-            }
-        }
-        copying.await()
-        var cleared = false
-        val cleanup = launch {
-            store.withAccess(id) {
-                store.withReceiptCleanup {
-                    source.clear()
-                    cleared = true
-                }
-            }
-        }
-        runCurrent()
-        assertFalse(cleared)
-        releaseCopy.complete(Unit)
-        assertEquals(listOf("first", "second"), snapshot.await())
-        cleanup.join()
-        assertTrue(cleared)
-        assertFailsWith<ReceiptAssociationsUnavailable> { store.withReceiptSnapshot { source.toList() } }
-        store.withAccess(id) { store.complete(id) }
-        assertEquals(emptyList(), store.withReceiptSnapshot { source.toList() })
-    }
-
-    @Test
-    fun `partial local cleanup remains blocked after a real DataStore restart`() = runTest {
-        val file = folder.newFile("partial-removal").also { it.delete() }
+    fun `a local cleanup that began stays recorded after a real DataStore restart`() = runTest {
+        val file = folder.newFile("partial-cleanup").also { it.delete() }
         val firstScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         val first = ProfileRemovalStore(DataStoreFactory.create(ProfileRemovalSerializer, scope = firstScope) { file })
         val id = UUID.randomUUID().toString()
         try {
-            first.withAccess(id) {
+            first.withAccess(id, ProfileRemovalScope.WALLET_WIPE) {
                 first.begin(id)
-                assertFailsWith<IOException> {
-                    first.withReceiptCleanup { throw IOException("private state unavailable") }
-                }
+                first.beginLocalCleanup()
             }
         } finally {
             requireNotNull(firstScope.coroutineContext[Job]).cancelAndJoin()
         }
         val second =
             ProfileRemovalStore(DataStoreFactory.create(ProfileRemovalSerializer, scope = backgroundScope) { file })
-        assertEquals(id, second.pendingAttempt())
-        assertFailsWith<ReceiptAssociationsUnavailable> { second.withReceiptSnapshot { error("partial state") } }
-        second.withAccess(id) {
-            second.withReceiptCleanup { }
-            second.complete(id)
-        }
-        assertEquals("complete", second.withReceiptSnapshot { "complete" })
-    }
-
-    @Test
-    fun `legacy marker and unavailable storage never become absent receipt associations`() = runTest {
-        val state = MutableStateFlow(ProfileRemovalState(attemptId = UUID.randomUUID().toString()))
-        var unavailable = false
-        val store = ProfileRemovalStore(object : DataStore<ProfileRemovalState> {
-            override val data = flow {
-                if (unavailable) throw IOException("unavailable")
-                emit(state.value)
-            }
-            override suspend fun updateData(transform: suspend (ProfileRemovalState) -> ProfileRemovalState) =
-                transform(state.value).also { state.value = it }
-        })
-        assertFailsWith<ProfileRemovalPending> { store.withReceiptSnapshot { error("legacy state") } }
-        assertFalse(store.localDisconnectAvailable.first())
-        unavailable = true
-        assertFalse(store.localDisconnectAvailable.first())
-        assertTrue(
-            assertFailsWith<ProfileRemovalPending> {
-                store.withReceiptSnapshot { error("unavailable state") }
-            }.cause is IOException
-        )
+        assertTrue(second.pendingState().localCleanupStarted)
+        second.withAccess(id, ProfileRemovalScope.WALLET_WIPE) { second.complete(id) }
+        assertEquals(ProfileRemovalState(), second.pendingState())
     }
 
     @Test
@@ -194,17 +110,17 @@ class ProfileRemovalStoreTest {
             override suspend fun updateData(transform: suspend (ProfileRemovalState) -> ProfileRemovalState) =
                 transform(state.value).also { state.value = it }
         })
-        val observed = mutableListOf<Boolean>()
-        backgroundScope.launch { store.pending.collect { observed += it } }
+        val observed = mutableListOf<WalletResetRecovery>()
+        backgroundScope.launch { store.walletResetRecovery.collect { observed += it } }
         runCurrent()
         advanceTimeBy(1_750)
         runCurrent()
         assertEquals(4, reads)
-        assertEquals(true, observed.last())
+        assertEquals(WalletResetRecovery.Unavailable, observed.last())
         unavailable = false
         store.withAccess(id) { store.complete(id) }
         runCurrent()
-        assertEquals(false, observed.last())
+        assertEquals(WalletResetRecovery.Clear, observed.last())
         assertNull(store.pendingAttempt())
     }
 
@@ -223,16 +139,16 @@ class ProfileRemovalStoreTest {
             ): ProfileRemovalState =
                 error("Read-only recovery must not mutate cleanup state")
         })
-        val observed = mutableListOf<Boolean>()
-        backgroundScope.launch { store.pending.collect { observed += it } }
+        val observed = mutableListOf<WalletResetRecovery>()
+        backgroundScope.launch { store.walletResetRecovery.collect { observed += it } }
         runCurrent()
         advanceTimeBy(10_000)
         runCurrent()
-        assertEquals(true, observed.last())
+        assertEquals(WalletResetRecovery.Unavailable, observed.last())
         available = true
         advanceTimeBy(60_000)
         runCurrent()
-        assertEquals(false, observed.last())
+        assertEquals(WalletResetRecovery.Clear, observed.last())
         assertTrue(reads <= 12, "Local recovery must retain capped backoff")
     }
 
@@ -243,24 +159,17 @@ class ProfileRemovalStoreTest {
         val first = ProfileRemovalStore(DataStoreFactory.create(ProfileRemovalSerializer, scope = firstScope) { file })
         val attempt = UUID.randomUUID().toString()
         try {
-            first.withAccess(attempt) {
-                first.begin(attempt)
-                first.requireAccess()
-            }
+            first.withAccess(attempt, ProfileRemovalScope.WALLET_WIPE) { first.begin(attempt) }
         } finally {
             requireNotNull(firstScope.coroutineContext[Job]).cancelAndJoin()
         }
         val second =
             ProfileRemovalStore(DataStoreFactory.create(ProfileRemovalSerializer, scope = backgroundScope) { file })
         assertEquals(attempt, second.pendingAttempt())
-        assertFailsWith<ProfileRemovalPending> { second.requireAccess() }
-        assertFailsWith<ProfileRemovalPending> { second.requireNoPending() }
+        assertFailsWith<ProfileRemovalPending> { second.requireWalletAvailable() }
         assertFailsWith<IllegalStateException> { second.complete(attempt) }
         assertFailsWith<IllegalStateException> { second.withAccess(UUID.randomUUID().toString()) {} }
-        second.withAccess(attempt) {
-            second.requireAccess()
-            second.complete(attempt)
-        }
+        second.withAccess(attempt, ProfileRemovalScope.WALLET_WIPE) { second.complete(attempt) }
         assertNull(second.pendingAttempt())
     }
 
@@ -272,7 +181,7 @@ class ProfileRemovalStoreTest {
             store.begin(id)
             currentCoroutineContext().minusKey(Job)
         }
-        assertFailsWith<ProfileRemovalPending> { withContext(stale) { store.requireAccess() } }
+        assertFailsWith<IllegalStateException> { withContext(stale) { store.complete(id) } }
         assertEquals(id, store.pendingAttempt())
     }
 
@@ -282,9 +191,8 @@ class ProfileRemovalStoreTest {
         val id = UUID.randomUUID().toString()
         store.withAccess(id) {
             store.begin(id)
-            val foreign = backgroundScope.async { assertFailsWith<ProfileRemovalPending> { store.requireAccess() } }
+            val foreign = backgroundScope.async { assertFailsWith<IllegalStateException> { store.complete(id) } }
             foreign.await()
-            store.requireAccess()
             assertFailsWith<IllegalStateException> { store.complete(UUID.randomUUID().toString()) }
             assertEquals(id, store.pendingAttempt())
         }
@@ -305,7 +213,6 @@ class ProfileRemovalStoreTest {
             assertNotNull(first.pendingAttempt()).also {
                 assertEquals(WalletResetRecovery.Unreadable(it), first.walletResetRecovery.first())
                 assertFailsWith<ProfileRemovalPending> { first.requireWalletAvailable() }
-                assertFailsWith<ProfileRemovalPending> { first.requireNoPending() }
                 assertFailsWith<IllegalStateException> { first.complete(it) }
             }
         } finally {
@@ -321,8 +228,6 @@ class ProfileRemovalStoreTest {
         assertEquals(recovered, second.pendingAttempt())
         assertEquals(WalletResetRecovery.Unreadable(recovered), second.walletResetRecovery.first())
         assertFailsWith<ProfileRemovalPending> { second.requireWalletAvailable() }
-        assertFalse(second.localDisconnectAvailable.first())
-        assertFailsWith<ProfileRemovalPending> { second.requireReceiptAccountingAccess() }
         assertFailsWith<IllegalStateException> { second.withAccess(recovered) { second.complete(recovered) } }
         second.withAccess(recovered, ProfileRemovalScope.WALLET_WIPE) {
             second.begin(recovered)

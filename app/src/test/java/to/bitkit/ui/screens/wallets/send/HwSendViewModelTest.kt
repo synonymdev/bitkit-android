@@ -8,7 +8,6 @@ import com.synonym.bitkitcore.TrezorException
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -17,7 +16,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Before
 import org.junit.Test
@@ -50,17 +48,12 @@ import to.bitkit.repositories.HwRetainedSend
 import to.bitkit.repositories.HwRetainedSendRepo
 import to.bitkit.repositories.HwWalletMismatchError
 import to.bitkit.repositories.HwWalletRepo
-import to.bitkit.repositories.PaykitPaymentProofRepo
-import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PreActivityMetadataRepo
-import to.bitkit.repositories.RetainedHardwareOnchainPayment
 import to.bitkit.services.ActivityService
 import to.bitkit.services.CoreService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
-import to.bitkit.utils.ServiceError
-import to.bitkit.utils.SignedTransactionId
 import to.bitkit.viewmodels.OnchainFeeUi
 import to.bitkit.viewmodels.SanityWarning
 import to.bitkit.viewmodels.SendUiState
@@ -71,10 +64,8 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HwSendViewModelTest : BaseUnitTest() {
@@ -85,47 +76,17 @@ class HwSendViewModelTest : BaseUnitTest() {
     private val coreService = mock<CoreService>()
     private val activityService = mock<ActivityService>()
     private val activityRepo = mock<ActivityRepo>()
-    private val proofRepo = mock<PaykitPaymentProofRepo>()
     private val keychain = mock<Keychain>()
     private val retainedEntries = mutableMapOf<String, String>()
 
     private lateinit var hwRetainedSendRepo: HwRetainedSendRepo
     private lateinit var sut: HwSendViewModel
-    private var now = Instant.parse("2026-10-06T11:59:59Z")
 
     @Before
     fun setUp() {
         whenever(coreService.activity).thenReturn(activityService)
         whenever { hwWalletRepo.isQrWallet(any()) }.thenReturn(false)
-        whenever { proofRepo.hasRetainedHardwareOnchainPayment(any()) }.thenReturn(false)
 
-        whenever {
-            proofRepo.retainHardwareOnchainCandidate(
-                any(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull()
-            )
-        }
-            .thenReturn(true)
-        whenever {
-            proofRepo.clearHardwareOnchainCandidateBeforeDispatch(
-                any(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull(),
-                any(),
-                any(),
-                any()
-            )
-        }.thenReturn(false)
-        whenever {
-            proofRepo.markHardwareOnchainDispatch(any(), any(), any(), org.mockito.kotlin.anyOrNull(), any(), any())
-        }
-            .thenReturn(true)
         whenever { hwWalletRepo.broadcastFundingAtBoundary(any(), org.mockito.kotlin.anyOrNull(), any()) }
             .doSuspendableAnswer {
                 val beforeDispatch = it.getArgument<suspend () -> Unit>(2)
@@ -148,19 +109,6 @@ class HwSendViewModelTest : BaseUnitTest() {
         hwRetainedSendRepo = HwRetainedSendRepo(testDispatcher, keychain)
         sut = newViewModel()
     }
-
-    private fun newViewModel() = HwSendViewModel(
-        context = context,
-        hwWalletRepo = hwWalletRepo,
-        preActivityMetadataRepo = preActivityMetadataRepo,
-        coreService = coreService,
-        activityRepo = activityRepo,
-        paykitPaymentProofRepo = proofRepo,
-        hwRetainedSendRepo = hwRetainedSendRepo,
-        clock = object : Clock {
-            override fun now() = now
-        },
-    )
 
     @Test
     fun `signing reconnects and retries once after THP channel failure`() = test {
@@ -221,120 +169,184 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `contact payment is prepared once and authorized before each broadcast attempt`() = test {
-        whenever(context.getString(any())).thenReturn("message")
+    fun `a contact's request is signed once and handed to Paykit again only when nothing went out`() = test {
         val fixture = stubSuccessfulPayment()
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(
-            Result.failure(BroadcastException.ElectrumException("connection failed")),
-            Result.success(fixture.broadcast),
+        val answers = ArrayDeque(
+            listOf(HwRequestPayment.NotSent, HwRequestPayment.Sent(fixture.broadcast.txId, isPending = false)),
         )
-        var preparationCalls = 0
-        val prepareContactPayment: suspend (HwFundingSignedTx) -> Boolean = {
-            verify(hwWalletRepo).signFunding(WALLET_ID, fixture.funding)
-            verify(hwWalletRepo, never()).broadcastFunding(fixture.signedTx)
-            preparationCalls += 1
-            true
-        }
-        val authorizationAttempts = mutableListOf<Boolean>()
-        val authorizeContactPayment: suspend (Boolean) -> Boolean = {
-            authorizationAttempts += it
-            true
+        val handedOver = mutableListOf<HwFundingSignedTx>()
+        val payRequest: suspend (HwFundingSignedTx) -> HwRequestPayment = {
+            assertFalse(sut.uiState.value.canLeave)
+            handedOver += it
+            answers.removeFirst()
         }
 
-        sut.signAndBroadcast(request(), prepareContactPayment, authorizeContactPayment)
+        sut.signAndBroadcast(shopRequest(), payRequest)
         advanceUntilIdle()
 
-        assertEquals(1, preparationCalls)
-        assertEquals(listOf(false), authorizationAttempts)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
+        assertTrue(sut.uiState.value.canLeave)
+        assertTrue(sut.offersRetry(shopRequest()))
 
-        sut.signAndBroadcast(request(), prepareContactPayment, authorizeContactPayment)
+        sut.signAndBroadcast(shopRequest(), payRequest)
         advanceUntilIdle()
 
-        assertEquals(1, preparationCalls)
-        assertEquals(listOf(false, true), authorizationAttempts)
+        assertEquals(listOf(fixture.signedTx, fixture.signedTx), handedOver)
         verify(hwWalletRepo).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(2)).broadcastFunding(fixture.signedTx)
+        verify(hwWalletRepo, never()).broadcastFunding(any(), anyOrNull())
+        assertNull(retainedRecord())
+        val result = sut.results.first()
+        assertEquals(HwSendResult(WALLET_ID, fixture.broadcast.txId, AMOUNT_SATS, isPending = false), result)
         sut.completeBroadcast()
         assertFalse(sut.uiState.value.hasPendingBroadcast)
     }
 
     @Test
-    fun `denied retry keeps the signed transaction after a failed broadcast`() = test {
-        whenever(context.getString(any())).thenReturn("message")
+    fun `a transaction signed for what a request no longer asks is dropped and signed anew`() = test {
         val fixture = stubSuccessfulPayment()
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
-            .thenReturn(Result.failure(BroadcastException.ElectrumException("connection failed")))
-        var isAuthorized = true
-        var preparationCalls = 0
-        val authorizationAttempts = mutableListOf<Boolean>()
 
-        sut.signAndBroadcast(
-            request = request(),
-            prepareContactPayment = {
-                preparationCalls += 1
-                true
-            },
-            authorizeContactPayment = {
-                authorizationAttempts += it
-                isAuthorized
-            },
-        )
+        sut.signAndBroadcast(shopRequest(), payRequest = { HwRequestPayment.Changed })
         advanceUntilIdle()
 
-        isAuthorized = false
-        sut.signAndBroadcast(
-            request = request(),
-            prepareContactPayment = {
-                preparationCalls += 1
-                true
-            },
-            authorizeContactPayment = {
-                authorizationAttempts += it
-                isAuthorized
-            },
-        )
+        assertFalse(sut.uiState.value.hasPendingBroadcast)
+        assertTrue(sut.uiState.value.canLeave)
+        assertFalse(sut.offersRetry(shopRequest()))
+
+        sut.signAndBroadcast(shopRequest(), payRequest = { HwRequestPayment.Sent("txid", isPending = false) })
         advanceUntilIdle()
 
-        assertEquals(1, preparationCalls)
-        assertEquals(listOf(false, true), authorizationAttempts)
-        verify(hwWalletRepo).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo).broadcastFunding(fixture.signedTx)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        assertFalse(sut.uiState.value.isBroadcastUnresolved)
-        assertFalse(sut.uiState.value.isSigning)
+        verify(hwWalletRepo, times(2)).signFunding(WALLET_ID, fixture.funding)
     }
 
     @Test
-    fun `passphrase reconnect keeps contact preparation before broadcast`() = test {
+    fun `passphrase reconnect hands a contact's payment over once`() = test {
         val fixture = stubSuccessfulPayment()
         whenever(hwWalletRepo.needsPassphrase(WALLET_ID)).thenReturn(true, false)
         whenever(hwWalletRepo.reconnectWithPassphrase(WALLET_ID, "hidden wallet"))
             .thenReturn(Result.success(Unit))
-        var preparationCalls = 0
-        val prepareContactPayment: suspend (HwFundingSignedTx) -> Boolean = {
-            preparationCalls += 1
-            true
-        }
-        val authorizationAttempts = mutableListOf<Boolean>()
-        val authorizeContactPayment: suspend (Boolean) -> Boolean = {
-            authorizationAttempts += it
-            true
+        val handedOver = mutableListOf<HwFundingSignedTx>()
+        val payRequest: suspend (HwFundingSignedTx) -> HwRequestPayment = {
+            handedOver += it
+            HwRequestPayment.Sent(fixture.broadcast.txId, isPending = false)
         }
 
-        sut.signAndBroadcast(request(), prepareContactPayment, authorizeContactPayment)
+        sut.signAndBroadcast(shopRequest(), payRequest)
         advanceUntilIdle()
         assertTrue(sut.uiState.value.isPassphraseRequired)
+        assertTrue(handedOver.isEmpty())
 
-        sut.submitPassphrase(WALLET_ID, "hidden wallet") {
-            sut.signAndBroadcast(request(), prepareContactPayment, authorizeContactPayment)
-        }
+        sut.submitPassphrase(WALLET_ID, "hidden wallet") { sut.signAndBroadcast(shopRequest(), payRequest) }
         advanceUntilIdle()
 
-        assertEquals(1, preparationCalls)
-        assertEquals(listOf(false), authorizationAttempts)
-        verify(hwWalletRepo).broadcastFunding(fixture.signedTx)
+        assertEquals(listOf(fixture.signedTx), handedOver)
         assertFalse(sut.uiState.value.isPassphraseRequired)
+    }
+
+    @Test
+    fun `a send that may not be signed asks nothing of the device`() = test {
+        val fixture = stubSuccessfulPayment()
+
+        sut.signAndBroadcast(request(), maySign = { false })
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isSigning)
+        assertFalse(sut.offersRetry(request()))
+        verify(hwWalletRepo, never()).ensureConnected(any())
+        verify(hwWalletRepo, never()).composeFundingTransaction(any(), any(), any(), any())
+        verify(hwWalletRepo, never()).signFunding(any(), any())
+
+        sut.signAndBroadcast(request(), maySign = { true })
+        advanceUntilIdle()
+        verify(hwWalletRepo).signFunding(WALLET_ID, fixture.funding)
+        verify(hwWalletRepo).broadcastFunding(fixture.signedTx)
+    }
+
+    @Test
+    fun `leaving while it is asked whether a send may be signed signs nothing`() = test {
+        stubSuccessfulPayment()
+        val answer = CompletableDeferred<Boolean>()
+
+        sut.signAndBroadcast(request(), maySign = { answer.await() })
+        runCurrent()
+        assertTrue(sut.uiState.value.isSigning)
+        assertTrue(sut.uiState.value.canLeave)
+        sut.cancel()
+        answer.complete(true)
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isSigning)
+        verify(hwWalletRepo, never()).signFunding(any(), any())
+    }
+
+    @Test
+    fun `it is asked whether a send may be signed once the passphrase is in and not for a retry`() = test {
+        whenever(context.getString(any())).thenReturn("message")
+        val fixture = stubSuccessfulPayment()
+        whenever(hwWalletRepo.needsPassphrase(WALLET_ID)).thenReturn(true, false)
+        whenever(hwWalletRepo.reconnectWithPassphrase(WALLET_ID, "hidden wallet"))
+            .thenReturn(Result.success(Unit))
+        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
+            .thenReturn(
+                Result.failure(BroadcastException.ElectrumException("connection failed")),
+                Result.success(fixture.broadcast),
+            )
+        var asked = 0
+        val sign = {
+            sut.signAndBroadcast(request()) {
+                assertFalse(sut.uiState.value.isPassphraseRequired)
+                asked++
+                true
+            }
+        }
+
+        sign()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isPassphraseRequired)
+        assertEquals(0, asked)
+
+        sut.submitPassphrase(WALLET_ID, "hidden wallet", onReady = sign)
+        advanceUntilIdle()
+        assertEquals(2, asked, "Before the device is connected and before it signs")
+        assertTrue(sut.offersRetry(request()))
+
+        sign()
+        advanceUntilIdle()
+        assertEquals(2, asked)
+        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
+        verify(hwWalletRepo, times(2)).broadcastFunding(fixture.signedTx)
+    }
+
+    @Test
+    fun `it is asked again whether a send may be signed each time right before the device signs`() = test {
+        whenever(context.getString(any())).thenReturn("message")
+        val fixture = stubSuccessfulPayment()
+        val locked = AppError(JadeException.DeviceLocked())
+        val steps = mutableListOf<String>()
+        whenever(hwWalletRepo.ensureConnected(WALLET_ID)).doSuspendableAnswer {
+            steps += "connect"
+            Result.success(connectedDevice())
+        }
+        whenever(hwWalletRepo.signFunding(WALLET_ID, fixture.funding)).doSuspendableAnswer {
+            steps += "sign"
+            if (steps.count { it == "sign" } == 1) Result.failure(locked) else Result.success(fixture.signedTx)
+        }
+        val all = listOf("ask", "connect", "ask", "sign", "connect", "ask", "sign")
+        // Which answer is a no, none in the last one
+        for (refused in 1..4) {
+            steps.clear()
+            var isLeavable = true
+            sut.signAndBroadcast(request()) {
+                steps += "ask"
+                isLeavable = isLeavable && sut.uiState.value.canLeave
+                steps.count { it == "ask" } != refused
+            }
+            advanceUntilIdle()
+
+            val asks = all.withIndex().filter { it.value == "ask" }.map { it.index }
+            assertEquals(all.take(asks.getOrNull(refused - 1)?.plus(1) ?: all.size), steps, "$refused")
+            assertTrue(isLeavable, "$refused")
+            assertFalse(sut.uiState.value.isSigning, "$refused")
+        }
+        verify(hwWalletRepo).broadcastFunding(fixture.signedTx)
     }
 
     @Test
@@ -394,122 +406,17 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `Shop broadcast connectivity failure retains original signed payment across cancel`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(
-            Result.failure(BroadcastException.ElectrumException("connection failed")),
-            Result.success(fixture.broadcast),
-        )
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-        sut.cancel()
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(2)).broadcastFunding(fixture.signedTx)
-        assertEquals(original.paymentRequestId, sut.results.first().paymentRequestId)
-        assertEquals(original.paymentIdentity, sut.results.first().paymentIdentity)
-    }
+    fun `a result says for which send it was signed`() = test {
+        stubSuccessfulPayment()
 
-    @Test
-    fun `Shop invalid broadcast failure retains original signed payment across cancel`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(
-            Result.failure(BroadcastException.InvalidTransaction("invalid transaction")),
-            Result.success(fixture.broadcast),
-        )
-        sut.signAndBroadcast(original)
+        sut.signAndBroadcast(request(), session = 7L)
         advanceUntilIdle()
-        assertFalse(sut.uiState.value.isBroadcastUnresolved)
-        assertTrue(sut.uiState.value.canLeave)
-        sut.cancel()
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        assertTrue(sut.uiState.value.canLeave)
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(2)).broadcastFunding(fixture.signedTx)
-        assertEquals(original.paymentRequestId, sut.results.first().paymentRequestId)
-        assertEquals(original.paymentIdentity, sut.results.first().paymentIdentity)
-    }
+        assertEquals(7L, sut.results.first().session)
+        sut.completeBroadcast()
 
-    @Test
-    fun `Shop backend refusal allows leaving while retaining original signed payment`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(
-            Result.failure(
-                BroadcastException.ElectrumException(
-                    """Broadcast failed: Electrum server error: "sendrawtransaction RPC error -26: """ +
-                        """insufficient fee, rejecting replacement """ +
-                        """b3f63e62aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; new feerate """ +
-                        """0.00001000 BTC/kvB <= old feerate 0.00001018 BTC/kvB"""",
-                ),
-            ),
-            Result.failure(
-                BroadcastException.ElectrumException(
-                    """Broadcast failed: Electrum server error: "sendrawtransaction RPC error -25: """ +
-                        """bad-txns-inputs-missingorspent"""",
-                ),
-            ),
-        )
-        sut.signAndBroadcast(original)
+        sut.signAndBroadcast(request())
         advanceUntilIdle()
-        assertTrue(sut.uiState.value.canLeave)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        sut.cancel()
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.canLeave)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(2)).broadcastFunding(fixture.signedTx)
-        verify(proofRepo, times(2)).markHardwareOnchainDispatch(
-            requireNotNull(original.paymentRequestId),
-            WALLET_ID,
-            SignedTransactionId.fromHex(fixture.signedTx.serializedTx),
-            original.paymentIdentity,
-            original.address,
-            original.amountSats,
-        )
-        verify(proofRepo, never()).clearHardwareOnchainCandidateBeforeDispatch(
-            any(),
-            any(),
-            any(),
-            org.mockito.kotlin.anyOrNull(),
-            any(),
-            any(),
-            any(),
-        )
-        assertTrue(sut.uiState.value.canLeave)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        verify(proofRepo, times(2)).markHardwareRefusedForNavigation(
-            requireNotNull(original.paymentRequestId),
-            WALLET_ID,
-            SignedTransactionId.fromHex(fixture.signedTx.serializedTx),
-            original.paymentIdentity,
-            original.address,
-            original.amountSats,
-        )
+        assertNull(sut.results.first().session)
     }
 
     @Test
@@ -675,211 +582,6 @@ class HwSendViewModelTest : BaseUnitTest() {
         verify(hwWalletRepo).broadcastFunding(fixture.signedTx)
     }
 
-    @Test
-    fun `expiry in broadcast queue releases only a never submitted attempt`() = test {
-        val fixture = stubSuccessfulPayment()
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx, deadline))
-            .thenReturn(Result.failure(AppError(ServiceError.PaymentDeadlineExpired())))
-        val attempts = mutableListOf<Boolean>()
-
-        sut.signAndBroadcast(
-            request().copy(paymentDeadlineAt = deadline),
-            authorizeContactPayment = {
-                attempts += it
-                true
-            },
-            onPaymentDeadlineExpired = { attempts += it },
-        )
-        advanceUntilIdle()
-
-        assertEquals(listOf(false, false), attempts)
-        assertFalse(sut.uiState.value.isBroadcastUnresolved)
-        assertFalse(sut.uiState.value.isSigning)
-        sut.cancel()
-        assertFalse(sut.uiState.value.hasPendingBroadcast)
-    }
-
-    @Test
-    fun `changed Shop receipt at native boundary prevents hardware submission`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        whenever(
-            proofRepo.markHardwareOnchainDispatch(
-                any(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull(),
-                any(),
-                any()
-            )
-        )
-            .thenReturn(false)
-        sut.signAndBroadcast(
-            request().copy(
-                paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-                paymentIdentity = "original-identity"
-            )
-        )
-        advanceUntilIdle()
-        verify(proofRepo).markHardwareOnchainDispatch(any(), any(), any(), org.mockito.kotlin.anyOrNull(), any(), any())
-        verify(hwWalletRepo, never()).broadcastFunding(fixture.signedTx)
-    }
-
-    @Test
-    fun `first queued Shop expiry clears exact retained candidate before releasing preparation`() = test {
-        val fixture = stubSuccessfulPayment()
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        val requestId = PaykitPaymentRequestId("request", "counterparty")
-        val original = request().copy(
-            paymentRequestId = requestId,
-            paymentIdentity = "original-identity",
-            paymentDeadlineAt = deadline
-        )
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx, deadline))
-            .thenReturn(Result.failure(AppError(ServiceError.PaymentDeadlineExpired())))
-        var cleared = false
-        whenever(
-            proofRepo.clearHardwareOnchainCandidateBeforeDispatch(
-                requestId,
-                WALLET_ID,
-                "605fe246a6d51450ecff51ac3d0415f8824964e06a60ed6e186fa163cf1e9d4e",
-                "original-identity",
-                ADDRESS,
-                AMOUNT_SATS,
-                false
-            )
-        ).doSuspendableAnswer {
-            cleared = true
-            true
-        }
-        var expired: Boolean? = null
-        sut.signAndBroadcast(original, onPaymentDeadlineExpired = {
-            assertTrue(cleared)
-            expired = it
-        })
-        advanceUntilIdle()
-        assertEquals(false, expired)
-        assertFalse(sut.uiState.value.isBroadcastUnresolved)
-    }
-
-    @Test
-    fun `failed queued Shop candidate rollback preserves uncertainty`() = test {
-        val fixture = stubSuccessfulPayment()
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx, deadline))
-            .thenReturn(Result.failure(AppError(ServiceError.PaymentDeadlineExpired())))
-        var expired: Boolean? = null
-        sut.signAndBroadcast(
-            request().copy(
-                paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-                paymentIdentity = "original-identity",
-                paymentDeadlineAt = deadline
-            ),
-            onPaymentDeadlineExpired = { expired = it }
-        )
-        advanceUntilIdle()
-        assertEquals(true, expired)
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-    }
-
-    @Test
-    fun `expiry during rebroadcast keeps the earlier uncertain attempt`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx, deadline)).thenReturn(
-            Result.failure(BroadcastException.ElectrumException("connection failed")),
-            Result.failure(AppError(ServiceError.PaymentDeadlineExpired())),
-        )
-        val attempts = mutableListOf<Boolean>()
-        val authorize: suspend (Boolean) -> Boolean = {
-            attempts += it
-            attempts.size < 3
-        }
-        val request = request().copy(paymentDeadlineAt = deadline)
-
-        sut.signAndBroadcast(
-            request,
-            authorizeContactPayment = authorize,
-            onPaymentDeadlineExpired = { attempts += it }
-        )
-        advanceUntilIdle()
-        sut.signAndBroadcast(
-            request,
-            authorizeContactPayment = authorize,
-            onPaymentDeadlineExpired = { attempts += it }
-        )
-        advanceUntilIdle()
-
-        assertEquals(listOf(false, true, true), attempts)
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-        assertFalse(sut.uiState.value.isSigning)
-        sut.cancel()
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-        verify(hwWalletRepo).signFunding(WALLET_ID, fixture.funding)
-    }
-
-    @Test
-    fun `expiry before rebroadcast preserves uncertainty without repeating authorization`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx, deadline))
-            .thenReturn(Result.failure(BroadcastException.ElectrumException("connection failed")))
-        val request = request().copy(paymentDeadlineAt = deadline)
-        var authorizations = 0
-        var expiredPriorAttempt: Boolean? = null
-        val authorize: suspend (Boolean) -> Boolean = {
-            authorizations++
-            true
-        }
-        sut.signAndBroadcast(request, authorizeContactPayment = authorize)
-        advanceUntilIdle()
-        now = deadline + 1.seconds
-
-        sut.signAndBroadcast(
-            request,
-            authorizeContactPayment = authorize,
-            onPaymentDeadlineExpired = { expiredPriorAttempt = it },
-        )
-        advanceUntilIdle()
-        sut.cancel()
-
-        assertEquals(1, authorizations)
-        assertEquals(true, expiredPriorAttempt)
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        assertFalse(sut.uiState.value.isSigning)
-        verify(hwWalletRepo).broadcastFunding(fixture.signedTx, deadline)
-    }
-
-    @Test
-    fun `expiry during retry authorization preserves the earlier uncertain attempt`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx, deadline))
-            .thenReturn(Result.failure(BroadcastException.ElectrumException("connection failed")))
-        val request = request().copy(paymentDeadlineAt = deadline)
-        sut.signAndBroadcast(request)
-        advanceUntilIdle()
-
-        sut.signAndBroadcast(request, authorizeContactPayment = {
-            assertTrue(it)
-            now = deadline + 1.seconds
-            false
-        })
-        advanceUntilIdle()
-        sut.cancel()
-
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        assertFalse(sut.uiState.value.isSigning)
-        verify(hwWalletRepo).broadcastFunding(fixture.signedTx, deadline)
-    }
-
     private suspend fun stubSuccessfulPayment(): PaymentFixture {
         val funding = HwFundingTransaction(
             psbt = "psbt",
@@ -928,360 +630,50 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `retained hardware receipt blocks ordinary and foreign request signing after restart`() = test {
-        stubSuccessfulPayment()
-        whenever(context.getString(org.mockito.kotlin.any())).thenReturn("payment blocked")
-        whenever { proofRepo.hasRetainedHardwareOnchainPayment(WALLET_ID) }.thenReturn(true)
-        for (next in listOf(
-            request(),
-            request().copy(
-                paymentRequestId = PaykitPaymentRequestId("foreign-request", "foreign-counterparty"),
-                paymentIdentity = "original-identity"
+    fun `a request's hardware result stays until the sheet took it and is never handed over twice`() = test {
+        val fixture = stubSuccessfulPayment()
+        var handOvers = 0
+        val payRequest: suspend (HwFundingSignedTx) -> HwRequestPayment = {
+            handOvers++
+            HwRequestPayment.Sent(fixture.broadcast.txId, isPending = true)
+        }
+        sut.signAndBroadcast(shopRequest(), payRequest)
+        advanceUntilIdle()
+        assertTrue(sut.results.first().isPending)
+
+        sut.cancel()
+        assertEquals(fixture.broadcast.txId, sut.results.first().txId)
+        assertTrue(sut.uiState.value.isBroadcastUnresolved)
+        sut.signAndBroadcast(shopRequest(), payRequest)
+        sut.signAndBroadcast(shopRequest().copy(paymentRequestId = "different-request"), payRequest)
+        advanceUntilIdle()
+
+        assertEquals(1, handOvers)
+    }
+
+    @Test
+    fun `a request's hardware payment is Sent activity only once Paykit saw it paid`() = test {
+        val fixture = stubSuccessfulPayment()
+        for (isPending in listOf(true, false)) {
+            sut.signAndBroadcast(
+                shopRequest(),
+                payRequest = { HwRequestPayment.Sent(fixture.broadcast.txId, isPending) },
             )
-        )) {
-            sut = newViewModel()
-            sut.signAndBroadcast(next)
             advanceUntilIdle()
+            assertEquals(isPending, sut.results.first().isPending)
+            verify(activityService, times(if (isPending) 0 else 1)).createSentOnchainActivityFromSendResult(
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                anyOrNull(),
+                any(),
+            )
+            sut.completeBroadcast()
         }
-        verify(hwWalletRepo, never()).signFunding(any(), any())
-        verify(hwWalletRepo, never()).broadcastFunding(any(), org.mockito.kotlin.anyOrNull())
-    }
-
-    @Test
-    fun `restored hardware Shop receipt retries only after authorization without signing again`() = test {
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity"
-        )
-        whenever {
-            proofRepo.retainedHardwareOnchainPayment(
-                requireNotNull(original.paymentRequestId),
-                WALLET_ID,
-                original.paymentIdentity,
-                ADDRESS,
-                AMOUNT_SATS
-            )
-        }.thenReturn(to.bitkit.repositories.RetainedHardwareOnchainPayment(fixture.signedTx, true))
-        sut.signAndBroadcast(
-            original,
-            prepareContactPayment = { error("must retain original preparation") },
-            authorizeContactPayment = { attempted ->
-                assertTrue(attempted)
-                false
-            }
-        )
-        advanceUntilIdle()
-        verify(hwWalletRepo, never()).signFunding(any(), any())
-        verify(hwWalletRepo, never()).broadcastFunding(any(), org.mockito.kotlin.anyOrNull())
-        sut.signAndBroadcast(
-            original,
-            prepareContactPayment = { error("must retain original preparation") },
-            authorizeContactPayment = { attempted ->
-                assertTrue(attempted)
-                true
-            }
-        )
-        advanceUntilIdle()
-        verify(hwWalletRepo, never()).signFunding(any(), any())
-        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx)
-    }
-
-    @Test
-    fun `restored unattempted Shop receipt expires without claiming dispatch or signing again`() = test {
-        val fixture = stubSuccessfulPayment()
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-            paymentDeadlineAt = deadline
-        )
-        whenever {
-            proofRepo.retainedHardwareOnchainPayment(
-                requireNotNull(original.paymentRequestId),
-                WALLET_ID,
-                original.paymentIdentity,
-                ADDRESS,
-                AMOUNT_SATS
-            )
-        }.thenReturn(to.bitkit.repositories.RetainedHardwareOnchainPayment(fixture.signedTx, false))
-        now = deadline + 1.seconds
-        var attempted: Boolean? = null
-        sut.signAndBroadcast(
-            original,
-            prepareContactPayment = { error("must retain original preparation") },
-            authorizeContactPayment = { error("expired before authorization") },
-            onPaymentDeadlineExpired = { attempted = it }
-        )
-        advanceUntilIdle()
-        assertEquals(false, attempted)
-        assertFalse(sut.uiState.value.isBroadcastUnresolved)
-        verify(hwWalletRepo, never()).signFunding(any(), any())
-        verify(hwWalletRepo, never()).broadcastFunding(any(), org.mockito.kotlin.anyOrNull())
-    }
-
-    @Test
-    fun `hardware Shop never broadcasts when candidate persistence fails`() = test {
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity"
-        )
-        whenever {
-            proofRepo.retainHardwareOnchainCandidate(
-                any(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull()
-            )
-        }
-            .thenReturn(false)
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        verify(hwWalletRepo, never()).broadcastFunding(fixture.signedTx)
-        verify(proofRepo).retainHardwareOnchainCandidate(
-            requireNotNull(original.paymentRequestId),
-            WALLET_ID,
-            "605fe246a6d51450ecff51ac3d0415f8824964e06a60ed6e186fa163cf1e9d4e",
-            original.paymentIdentity,
-            ADDRESS,
-            AMOUNT_SATS,
-            fixture.signedTx
-        )
-    }
-
-    @Test
-    fun `cancel cannot discard signed hardware receipt while candidate save is suspended`() = test {
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        val resume = CompletableDeferred<Boolean>()
-        whenever {
-            proofRepo.retainHardwareOnchainCandidate(
-                any(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull()
-            )
-        }.doSuspendableAnswer { resume.await() }
-        var submissionActive = false
-        val finishSubmission = { submissionActive = false }
-        sut.signAndBroadcast(
-            original,
-            beginPaymentSubmission = {
-                submissionActive = true
-                finishSubmission
-            },
-        )
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-        sut.cancel()
-        assertTrue(submissionActive)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        resume.complete(true)
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx)
-        assertFalse(submissionActive)
-    }
-
-    @Test
-    fun `hardware candidate save denial retains signed receipt across cancel and retries without signing`() = test {
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        whenever {
-            proofRepo.retainHardwareOnchainCandidate(
-                any(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull()
-            )
-        }
-            .thenReturn(false, true)
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-        sut.cancel()
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx)
-    }
-
-    @Test
-    fun `hardware candidate save exception retains signed receipt across cancel and retries without signing`() = test {
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        whenever {
-            proofRepo.retainHardwareOnchainCandidate(
-                any(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull()
-            )
-        }
-            .thenThrow(IllegalStateException("storage unavailable")).thenReturn(true)
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-        sut.cancel()
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx)
-    }
-
-    @Test
-    fun `observed Shop completion ignores a late suspended broadcast result`() = test {
-        val fixture = stubSuccessfulPayment()
-        val resume = CompletableDeferred<Unit>()
-        val txid = "605fe246a6d51450ecff51ac3d0415f8824964e06a60ed6e186fa163cf1e9d4e"
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).doSuspendableAnswer {
-            withContext(NonCancellable) { resume.await() }
-            Result.success(fixture.broadcast.copy(txId = txid))
-        }
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("original", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        var emitted = 0
-        backgroundScope.launch { sut.results.collect { emitted++ } }
-        sut.signAndBroadcast(original)
-        runCurrent()
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-        var completed: HwSendResult? = null
-        assertTrue(sut.completeReconciledBroadcast(WALLET_ID, txid) { completed = it })
-        assertEquals(original.paymentRequestId, completed?.paymentRequestId)
-        resume.complete(Unit)
-        advanceUntilIdle()
-        assertEquals(0, emitted)
-        assertFalse(sut.uiState.value.hasPendingBroadcast)
-        assertFalse(sut.uiState.value.isBroadcastUnresolved)
-        assertFalse(sut.uiState.value.isSigning)
-        assertFalse(sut.completeReconciledBroadcast(WALLET_ID, txid))
-    }
-
-    @Test
-    fun `exact asynchronous completion clears a timed out Shop broadcast without a result`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val timeout = runCatching { withTimeout(Duration.ZERO) { Unit } }
-            .exceptionOrNull() as TimeoutCancellationException
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(Result.failure(timeout))
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("original", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-        val txid = "605fe246a6d51450ecff51ac3d0415f8824964e06a60ed6e186fa163cf1e9d4e"
-        assertFalse(sut.completeReconciledBroadcast("other-wallet", txid))
-        assertFalse(sut.completeReconciledBroadcast(WALLET_ID, "other-tx"))
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        var completed: HwSendResult? = null
-        assertTrue(sut.completeReconciledBroadcast(WALLET_ID, txid.uppercase()) { completed = it })
-        assertEquals(
-            HwSendResult(
-                WALLET_ID,
-                txid,
-                original.amountSats,
-                original.paymentRequestId,
-                original.paymentIdentity
-            ),
-            completed
-        )
-        assertFalse(sut.uiState.value.hasPendingBroadcast)
-        assertFalse(sut.uiState.value.isBroadcastUnresolved)
-        assertFalse(sut.completeReconciledBroadcast(WALLET_ID, txid))
-
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(Result.success(fixture.broadcast))
-        sut.signAndBroadcast(request())
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(2)).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(2)).broadcastFunding(fixture.signedTx)
-    }
-
-    @Test
-    fun `matching asynchronous completion consumes retained result and permits the next hardware send`() = test {
-        val fixture = stubSuccessfulPayment()
-        sut.signAndBroadcast(request().copy(paymentRequestId = PaykitPaymentRequestId("original", "counterparty")))
-        advanceUntilIdle()
-        assertFalse(sut.completeReconciledBroadcast("other-wallet", fixture.broadcast.txId))
-        assertFalse(sut.completeReconciledBroadcast(WALLET_ID, "other-tx"))
-        assertEquals(fixture.broadcast.txId, sut.results.first().txId)
-        assertTrue(sut.completeReconciledBroadcast(WALLET_ID, fixture.broadcast.txId))
-        sut.signAndBroadcast(request())
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(2)).broadcastFunding(fixture.signedTx)
-    }
-
-    @Suppress("MaxLineLength")
-    @Test
-    fun `core completed hardware result retains original request and never rebroadcasts while proof is pending`() = test {
-        val fixture = stubSuccessfulPayment()
-        val originalId = PaykitPaymentRequestId("original-request", "counterparty", "receiver")
-        val original = request().copy(paymentRequestId = originalId, paymentIdentity = "original-identity")
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-
-        assertEquals(originalId, sut.results.first().paymentRequestId)
-        assertEquals("original-identity", sut.results.first().paymentIdentity)
-        // A failed proof write keeps the result: closing/reopening must replay its exact identity.
-        sut.cancel()
-        assertEquals(fixture.broadcast.txId, sut.results.first().txId)
-        assertEquals(originalId, sut.results.first().paymentRequestId)
-        assertTrue(sut.uiState.value.isBroadcastUnresolved)
-        // Local proof work has not consumed the result yet: neither this request nor another may resend.
-        sut.signAndBroadcast(original)
-        sut.signAndBroadcast(original.copy(paymentRequestId = originalId.copy(paymentRequestId = "different-request")))
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx)
-    }
-
-    @Test
-    fun `hardware Shop core result does not create Sent activity before exact observation`() = test {
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(paymentRequestId = PaykitPaymentRequestId("request", "counterparty", "receiver"))
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertEquals(fixture.broadcast.txId, sut.results.first().txId)
-        verify(activityService, never()).createSentOnchainActivityFromSendResult(
-            any(),
-            any(),
-            any(),
-            any(),
-            any(),
-            any(),
-            org.mockito.kotlin.anyOrNull(),
-            any(),
-        )
-        verify(activityRepo, never()).notifyPaymentActivityChanged()
-        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx)
+        verify(hwWalletRepo, never()).broadcastFunding(any(), anyOrNull())
     }
 
     @Test
@@ -1299,290 +691,6 @@ class HwSendViewModelTest : BaseUnitTest() {
             null,
             WALLET_ID,
         )
-    }
-
-    @Test
-    fun `refused Shop payment stays dismissable after its deadline`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-            paymentDeadlineAt = deadline,
-        )
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx, deadline))
-            .thenReturn(Result.failure(BroadcastException.InvalidTransaction("bad-txns-inputs-missingorspent")))
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.canLeave)
-        now = deadline + 1.seconds
-        var expiredAttempted: Boolean? = null
-        sut.signAndBroadcast(original, onPaymentDeadlineExpired = { expiredAttempted = it })
-        advanceUntilIdle()
-        assertEquals(true, expiredAttempted)
-        assertTrue(sut.uiState.value.canLeave)
-        sut.cancel()
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.canLeave)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx, deadline)
-    }
-
-    @Test
-    fun `retained Shop payment retries original bytes after display fee changes`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
-            .thenReturn(Result.failure(BroadcastException.InvalidTransaction("bad-txns-inputs-missingorspent")))
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.canLeave)
-        sut.cancel()
-        advanceUntilIdle()
-        sut.signAndBroadcast(original.copy(satsPerVByte = SATS_PER_VBYTE + 1uL))
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(2)).broadcastFunding(fixture.signedTx)
-    }
-
-    @Test
-    fun `retained Shop payment retries original bytes after tags change`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-            tags = listOf("original-tag"),
-        )
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(
-            Result.failure(BroadcastException.InvalidTransaction("bad-txns-inputs-missingorspent")),
-            Result.failure(BroadcastException.ElectrumException("response lost after dispatch")),
-        )
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.canLeave)
-        sut.cancel()
-        advanceUntilIdle()
-        sut.signAndBroadcast(original.copy(tags = listOf("new-display-tag")))
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(2)).broadcastFunding(fixture.signedTx)
-        verify(proofRepo, times(2)).retainHardwareOnchainCandidate(
-            requireNotNull(original.paymentRequestId),
-            original.walletId,
-            SignedTransactionId.fromHex(fixture.signedTx.serializedTx),
-            original.paymentIdentity,
-            original.address,
-            original.amountSats,
-            fixture.signedTx,
-        )
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        assertFalse(sut.uiState.value.canLeave)
-    }
-
-    @Test
-    fun `pre-dispatch retry marker denial after refusal keeps the sheet dismissable`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
-            .thenReturn(Result.failure(BroadcastException.InvalidTransaction("bad-txns-inputs-missingorspent")))
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.canLeave)
-        whenever(
-            proofRepo.markHardwareOnchainDispatch(
-                any(),
-                any(),
-                any(),
-                org.mockito.kotlin.anyOrNull(),
-                any(),
-                any(),
-            )
-        ).thenReturn(false)
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx)
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        assertTrue(sut.uiState.value.canLeave)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        verify(proofRepo, never()).clearHardwareOnchainCandidateBeforeDispatch(
-            any(),
-            any(),
-            any(),
-            org.mockito.kotlin.anyOrNull(),
-            any(),
-            any(),
-            any(),
-        )
-    }
-
-    @Test
-    fun `retry setup failure before boundary after refusal keeps the sheet dismissable`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
-            .thenReturn(Result.failure(BroadcastException.InvalidTransaction("bad-txns-inputs-missingorspent")))
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.canLeave)
-        whenever(hwWalletRepo.broadcastFundingAtBoundary(any(), org.mockito.kotlin.anyOrNull(), any()))
-            .thenReturn(Result.failure(IllegalStateException("device setup failed before callback")))
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx)
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        verify(proofRepo, times(1)).markHardwareOnchainDispatch(
-            any(),
-            any(),
-            any(),
-            org.mockito.kotlin.anyOrNull(),
-            any(),
-            any(),
-        )
-        assertTrue(sut.uiState.value.canLeave)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-    }
-
-    @Test
-    fun `retained Shop retry still rejects changed payment identity or recipient`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-        )
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
-            .thenReturn(Result.failure(BroadcastException.InvalidTransaction("bad-txns-inputs-missingorspent")))
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        for (changed in listOf(
-            original.copy(paymentIdentity = "different-payer"),
-            original.copy(paymentRequestId = PaykitPaymentRequestId("different-request", "counterparty")),
-            original.copy(address = "different-recipient"),
-            original.copy(amountSats = original.amountSats + 1uL),
-        )) {
-            sut.signAndBroadcast(changed)
-            advanceUntilIdle()
-            assertTrue(sut.uiState.value.canLeave)
-            assertTrue(sut.uiState.value.hasPendingBroadcast)
-        }
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx)
-    }
-
-    @Test
-    fun `restored refused Shop receipt remains dismissable after expiry without sending`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-            paymentDeadlineAt = now - 1.seconds,
-        )
-        whenever(
-            proofRepo.retainedHardwareOnchainPayment(
-                requireNotNull(original.paymentRequestId),
-                WALLET_ID,
-                original.paymentIdentity,
-                original.address,
-                original.amountSats,
-            )
-        ).thenReturn(RetainedHardwareOnchainPayment(fixture.signedTx, true, true))
-        var attempted: Boolean? = null
-        sut.signAndBroadcast(original, onPaymentDeadlineExpired = { attempted = it })
-        advanceUntilIdle()
-        assertEquals(true, attempted)
-        assertTrue(sut.uiState.value.canLeave)
-        assertTrue(sut.uiState.value.hasPendingBroadcast)
-        verify(hwWalletRepo, never()).signFunding(any(), any())
-        verify(hwWalletRepo, never()).broadcastFunding(any(), org.mockito.kotlin.anyOrNull())
-    }
-
-    @Test
-    fun `fresh unknown retry after refusal re-arms navigation protection`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        val original = request().copy(
-            paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-            paymentIdentity = "original-identity",
-            paymentDeadlineAt = now + 1.seconds,
-        )
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx, original.paymentDeadlineAt)).thenReturn(
-            Result.failure(BroadcastException.InvalidTransaction("invalid transaction")),
-            Result.failure(BroadcastException.ElectrumException("response lost after dispatch")),
-        )
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.canLeave)
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertFalse(sut.uiState.value.canLeave)
-        now += 2.seconds
-        sut.signAndBroadcast(original)
-        advanceUntilIdle()
-        assertFalse(sut.uiState.value.canLeave)
-        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-        verify(hwWalletRepo, times(2)).broadcastFunding(fixture.signedTx, original.paymentDeadlineAt)
-    }
-
-    @Test
-    fun `a new view model with the same repository rebroadcasts without signing`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(
-            Result.failure(UNKNOWN_FAILURE),
-            Result.success(fixture.broadcast),
-        )
-        sut.signAndBroadcast(request())
-        advanceUntilIdle()
-
-        sut = newViewModel()
-        val attempts = mutableListOf<Boolean>()
-        sut.signAndBroadcast(
-            request(),
-            prepareContactPayment = { error("must keep the original preparation") },
-            authorizeContactPayment = {
-                attempts += it
-                true
-            },
-        )
-        advanceUntilIdle()
-
-        assertEquals(listOf(true), attempts)
-        assertEquals(fixture.broadcast.txId, sut.results.first().txId)
-        assertSignedOnceAndBroadcast(fixture, times = 2)
-        verify(hwWalletRepo, times(1)).ensureConnected(WALLET_ID)
-        assertNull(retainedRecord())
-    }
-
-    @Test
-    fun `a changed fee rebroadcasts the original bytes`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(Result.failure(UNKNOWN_FAILURE))
-        sut.signAndBroadcast(request())
-        advanceUntilIdle()
-
-        for (viewModel in listOf(sut, newViewModel())) {
-            viewModel.signAndBroadcast(request().copy(satsPerVByte = SATS_PER_VBYTE + 5uL, tags = listOf("new-tag")))
-            advanceUntilIdle()
-            assertTrue(viewModel.uiState.value.canLeave)
-        }
-
-        assertSignedOnceAndBroadcast(fixture, times = 3)
     }
 
     @Test
@@ -1633,29 +741,6 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a different address or amount is refused with no device contact`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(Result.failure(UNKNOWN_FAILURE))
-        sut.signAndBroadcast(request())
-        advanceUntilIdle()
-
-        for (viewModel in listOf(sut, newViewModel())) {
-            for (different in listOf(request().copy(address = OTHER_ADDRESS), request().copy(amountSats = 1uL))) {
-                viewModel.signAndBroadcast(different)
-                advanceUntilIdle()
-                assertTrue(viewModel.uiState.value.canLeave)
-            }
-        }
-
-        verify(hwWalletRepo, times(1)).needsPassphrase(WALLET_ID)
-        verify(hwWalletRepo, times(1)).ensureConnected(WALLET_ID)
-        verify(hwWalletRepo, times(1)).composeFundingTransaction(any(), any(), any(), any())
-        assertSignedOnceAndBroadcast(fixture, times = 1)
-        assertEquals(fixture.signedTx, retainedRecord()?.signedTx)
-    }
-
-    @Test
     fun `a first attempt connect failure leaves no record and leaving drops the bytes`() = test {
         whenever(context.getString(any())).thenReturn("message")
         val fixture = stubSuccessfulPayment()
@@ -1687,24 +772,17 @@ class HwSendViewModelTest : BaseUnitTest() {
             Result.failure(REFUSAL),
             Result.success(fixture.broadcast),
         )
-        val attempts = mutableListOf<Boolean>()
-        val authorize: suspend (Boolean) -> Boolean = {
-            attempts += it
-            true
-        }
-
-        sut.signAndBroadcast(request(), authorizeContactPayment = authorize)
+        sut.signAndBroadcast(request())
         advanceUntilIdle()
-        sut.signAndBroadcast(request(), authorizeContactPayment = authorize)
+        sut.signAndBroadcast(request())
         advanceUntilIdle()
 
-        assertEquals(listOf(false, false), attempts)
         verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
         assertNull(retainedRecord())
         assertFalse(sut.uiState.value.hasPendingBroadcast)
         assertTrue(sut.uiState.value.canLeave)
 
-        sut.signAndBroadcast(request(), authorizeContactPayment = authorize)
+        sut.signAndBroadcast(request())
         advanceUntilIdle()
 
         verify(hwWalletRepo, times(2)).signFunding(WALLET_ID, fixture.funding)
@@ -1921,19 +999,6 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `first attempt expiry in the broadcast queue releases the record`() = test {
-        val fixture = stubSuccessfulPayment()
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx, deadline))
-            .thenReturn(Result.failure(AppError(ServiceError.PaymentDeadlineExpired())))
-
-        sut.signAndBroadcast(request().copy(paymentDeadlineAt = deadline))
-        advanceUntilIdle()
-
-        assertNull(retainedRecord())
-    }
-
-    @Test
     fun `a retry after the watcher observed the transaction rebroadcasts and never signs twice`() = test {
         whenever(context.getString(any())).thenReturn("message")
         val fixture = stubSuccessfulPayment()
@@ -2036,49 +1101,6 @@ class HwSendViewModelTest : BaseUnitTest() {
 
         assertTrue(sut.offersRetry(request()))
         assertFalse(sut.offersRetry(request().copy(address = OTHER_ADDRESS)))
-    }
-
-    @Test
-    fun `a reopened same payment with an observed record warns with no device contact then yes send signs anew`() =
-        test {
-            whenever(context.getString(any())).thenReturn("message")
-            val fixture = stubSuccessfulPayment()
-            whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(
-                Result.failure(UNKNOWN_FAILURE),
-                Result.success(fixture.broadcast),
-            )
-            sut.signAndBroadcast(request())
-            advanceUntilIdle()
-            markObserved()
-            clearInvocations(hwWalletRepo)
-
-            sut = newViewModel()
-            assertEquals(HwRetainedSendStatus.Blocking, sut.retainedSendStatus(ADDRESS, AMOUNT_SATS, WALLET_ID, false))
-            verifyNoInteractions(hwWalletRepo)
-
-            sut.consentToNewSignature(WALLET_ID, ADDRESS, AMOUNT_SATS)
-            assertEquals(true, retainedRecord()?.observed)
-            assertEquals(HwRetainedSendStatus.None, sut.retainedSendStatus(ADDRESS, AMOUNT_SATS, WALLET_ID, false))
-            assertFalse(sut.offersRetry(request()))
-
-            sut.signAndBroadcast(request())
-            advanceUntilIdle()
-
-            verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
-            assertEquals(fixture.broadcast.txId, sut.results.first().txId)
-        }
-
-    @Test
-    fun `an observed record stays blocking for the same payment after a restart`() = test {
-        val fixture = stubSuccessfulPayment()
-        hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
-        markObserved()
-
-        hwRetainedSendRepo = HwRetainedSendRepo(testDispatcher, keychain)
-        sut = newViewModel()
-
-        assertEquals(true, retainedRecord()?.observed)
-        assertEquals(HwRetainedSendStatus.Blocking, sut.retainedSendStatus(ADDRESS, AMOUNT_SATS, WALLET_ID, false))
     }
 
     @Test
@@ -2726,73 +1748,6 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a failed read after a restore on expiry keeps consent and the next tap signs anew`() = test {
-        val fixture = stubSuccessfulPayment()
-        val replacement = stubReplacementPayment()
-        hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
-        val original = retainedEntries[WALLET_ID]
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        val request = replacementRequest().copy(paymentDeadlineAt = deadline)
-        stubFailedReadAfterRestore(replacement, AppError(ServiceError.PaymentDeadlineExpired()), deadline)
-
-        sut.consentToNewSignature(WALLET_ID, OTHER_ADDRESS, AMOUNT_SATS)
-        sut.signAndBroadcast(request)
-        advanceUntilIdle()
-
-        assertEquals(original, retainedEntries[WALLET_ID])
-        assertFalse(sut.uiState.value.hasPendingBroadcast)
-        assertEquals(HwRetainedSendStatus.None, sut.retainedSendStatus(OTHER_ADDRESS, AMOUNT_SATS, WALLET_ID, false))
-        assertTrue(hwRetainedSendRepo.record(WALLET_ID).isFailure)
-
-        sut.signAndBroadcast(request)
-        advanceUntilIdle()
-
-        verify(hwWalletRepo, times(2)).signFunding(WALLET_ID, replacement.funding)
-        verify(hwWalletRepo, never()).broadcastFunding(fixture.signedTx)
-        assertEquals(replacement.broadcast.txId, sut.results.first().txId)
-    }
-
-    @Test
-    fun `consent is stale after cancel, after a different request and after a restart`() = test {
-        whenever(context.getString(any())).thenReturn("message")
-        val fixture = stubSuccessfulPayment()
-        stubReplacementPayment()
-        hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
-        val original = retainedEntries[WALLET_ID]
-        val consent = { sut.consentToNewSignature(WALLET_ID, OTHER_ADDRESS, AMOUNT_SATS) }
-
-        consent()
-        sut.cancel()
-        sut.signAndBroadcast(replacementRequest())
-        advanceUntilIdle()
-
-        consent()
-        sut.signAndBroadcast(replacementRequest().copy(amountSats = 1uL))
-        advanceUntilIdle()
-        sut.signAndBroadcast(replacementRequest())
-        advanceUntilIdle()
-
-        consent()
-        assertEquals(
-            HwRetainedSendStatus.Blocking,
-            sut.retainedSendStatus(OTHER_ADDRESS, 1uL, WALLET_ID, false),
-        )
-        assertEquals(
-            HwRetainedSendStatus.Blocking,
-            sut.retainedSendStatus(OTHER_ADDRESS, AMOUNT_SATS, WALLET_ID, false),
-        )
-
-        consent()
-        sut = newViewModel()
-        sut.signAndBroadcast(replacementRequest())
-        advanceUntilIdle()
-
-        verify(hwWalletRepo, never()).ensureConnected(any())
-        verify(hwWalletRepo, never()).signFunding(any(), any())
-        assertEquals(original, retainedEntries[WALLET_ID])
-    }
-
-    @Test
     fun `dismissing the passphrase prompt keeps the consent and a submitted passphrase signs anew`() = test {
         whenever(context.getString(any())).thenReturn("message")
         val fixture = stubSuccessfulPayment()
@@ -2847,7 +1802,6 @@ class HwSendViewModelTest : BaseUnitTest() {
         assertTrue(sut.uiState.value.isPassphraseRequired)
         assertFalse(sut.offersRetry(request()))
         assertFalse(sut.uiState.value.hasPendingBroadcast)
-        assertFalse(sut.completeReconciledBroadcast(WALLET_ID, fixture.broadcast.txId))
         verify(hwWalletRepo, never()).broadcastFunding(any(), anyOrNull())
         verify(hwWalletRepo, never()).signFunding(any(), any())
         assertEquals(original, retainedEntries[WALLET_ID])
@@ -3098,52 +2052,6 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `expiry in the broadcast queue restores the replaced record`() = test {
-        val fixture = stubSuccessfulPayment()
-        val replacement = stubReplacementPayment()
-        hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
-        val original = retainedEntries[WALLET_ID]
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        whenever(hwWalletRepo.broadcastFunding(replacement.signedTx, deadline))
-            .thenReturn(Result.failure(AppError(ServiceError.PaymentDeadlineExpired())))
-
-        sut.consentToNewSignature(WALLET_ID, OTHER_ADDRESS, AMOUNT_SATS)
-        sut.signAndBroadcast(replacementRequest().copy(paymentDeadlineAt = deadline))
-        advanceUntilIdle()
-
-        assertEquals(original, retainedEntries[WALLET_ID])
-    }
-
-    @Test
-    fun `expiry in the broadcast queue keeps consent and the next tap signs anew`() = test {
-        val fixture = stubSuccessfulPayment()
-        val replacement = stubReplacementPayment()
-        hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
-        val original = retainedEntries[WALLET_ID]
-        val deadline = Instant.parse("2026-10-06T12:00:00Z")
-        val request = replacementRequest().copy(paymentDeadlineAt = deadline)
-        whenever(hwWalletRepo.broadcastFunding(replacement.signedTx, deadline)).thenReturn(
-            Result.failure(AppError(ServiceError.PaymentDeadlineExpired())),
-            Result.success(replacement.broadcast),
-        )
-
-        sut.consentToNewSignature(WALLET_ID, OTHER_ADDRESS, AMOUNT_SATS)
-        sut.signAndBroadcast(request)
-        advanceUntilIdle()
-
-        assertEquals(original, retainedEntries[WALLET_ID])
-        assertFalse(sut.uiState.value.hasPendingBroadcast)
-        assertFalse(sut.offersRetry(request))
-
-        sut.signAndBroadcast(request)
-        advanceUntilIdle()
-
-        verify(hwWalletRepo, times(2)).signFunding(WALLET_ID, replacement.funding)
-        verify(hwWalletRepo, never()).broadcastFunding(fixture.signedTx, deadline)
-        assertEquals(replacement.broadcast.txId, sut.results.first().txId)
-    }
-
-    @Test
     fun `a send stopped during the replace write restores the original and never dispatches`() = test {
         val fixture = stubSuccessfulPayment()
         val replacement = stubReplacementPayment()
@@ -3282,12 +2190,7 @@ class HwSendViewModelTest : BaseUnitTest() {
         sut.cancel()
         advanceUntilIdle()
 
-        sut.signAndBroadcast(
-            request().copy(
-                paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
-                paymentIdentity = "original-identity",
-            )
-        )
+        sut.signAndBroadcast(shopRequest(), payRequest = { HwRequestPayment.Sent("txid", isPending = false) })
         advanceUntilIdle()
 
         verify(hwWalletRepo, times(2)).signFunding(WALLET_ID, fixture.funding)
@@ -3295,12 +2198,25 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `offers retry for a matching record in a reopened sheet without device contact`() = test {
+    fun `a request's payment that was refused keeps no transaction, and drops none of an earlier try`() = test {
         val fixture = stubSuccessfulPayment()
-        hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
+        for (refused in listOf(HwRequestPayment.NotSent, HwRequestPayment.Changed)) {
+            retainedEntries.clear()
+            sut.signAndBroadcast(shopRequest(), payRequest = { refused })
+            advanceUntilIdle()
+            assertNull(retainedRecord(), "$refused")
+            assertEquals(
+                HwRetainedSendStatus.None,
+                sut.retainedSendStatus(ADDRESS, AMOUNT_SATS, WALLET_ID, hasIncomingRequest = false),
+            )
 
-        assertTrue(newViewModel().offersRetry(request().copy(satsPerVByte = SATS_PER_VBYTE + 5uL)))
-        verify(hwWalletRepo, never()).ensureConnected(any())
+            // An ordinary send had the same transaction, which may have gone out then.
+            hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
+            sut.signAndBroadcast(shopRequest(), payRequest = { refused })
+            advanceUntilIdle()
+            assertEquals(fixture.signedTx, retainedRecord()?.signedTx, "$refused")
+        }
+        verify(hwWalletRepo, never()).broadcastFunding(any(), anyOrNull())
     }
 
     @Test
@@ -3356,7 +2272,7 @@ class HwSendViewModelTest : BaseUnitTest() {
         val fixture = stubSuccessfulPayment()
         hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
 
-        assertFalse(sut.offersRetry(request().copy(paymentRequestId = SHOP_REQUEST_ID)))
+        assertFalse(sut.offersRetry(shopRequest()))
     }
 
     @Test
@@ -3427,7 +2343,7 @@ class HwSendViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a Shop review ignores the status and keeps its own lock`() {
-        val shop = reviewState().copy(incomingPaymentRequestId = SHOP_REQUEST_ID, isRetainedHardwarePayment = true)
+        val shop = reviewState().copy(contactPaymentId = "request", isRetainedHardwarePayment = true)
 
         val state = shop.withStatus(HwRetainedSendStatus.Blocking)
 
@@ -3595,7 +2511,6 @@ class HwSendViewModelTest : BaseUnitTest() {
         verify(hwWalletRepo, never()).broadcastFunding(any(), anyOrNull())
         assertEquals(original, retainedEntries[WALLET_ID])
         assertFalse(sut.uiState.value.hasPendingBroadcast)
-        assertFalse(sut.completeReconciledBroadcast(WALLET_ID, fixture.broadcast.txId))
         assertFalse(sut.offersRetry(request()))
 
         sut.signAndBroadcast(request())
@@ -3621,15 +2536,11 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     /** The first broadcast fails with [failure], and the one read after the write that restores the record fails. */
-    private suspend fun stubFailedReadAfterRestore(
-        payment: PaymentFixture,
-        failure: Throwable,
-        deadline: Instant? = null,
-    ) {
+    private suspend fun stubFailedReadAfterRestore(payment: PaymentFixture, failure: Throwable) {
         var broadcasts = 0
         var isRestorePending = false
         var isReadFailing = false
-        whenever(hwWalletRepo.broadcastFunding(payment.signedTx, deadline)).doSuspendableAnswer {
+        whenever(hwWalletRepo.broadcastFunding(payment.signedTx)).doSuspendableAnswer {
             if (broadcasts++ > 0) return@doSuspendableAnswer Result.success(payment.broadcast)
             isRestorePending = true
             Result.failure(failure)
@@ -3687,6 +2598,8 @@ class HwSendViewModelTest : BaseUnitTest() {
         tags = emptyList(),
     )
 
+    private fun shopRequest() = request().copy(paymentRequestId = "request")
+
     private data class PaymentFixture(
         val funding: HwFundingTransaction,
         val signedTx: HwFundingSignedTx,
@@ -3708,7 +2621,6 @@ class HwSendViewModelTest : BaseUnitTest() {
         const val BROADCAST_UNCERTAIN_TEXT = "Your transaction may have been broadcast."
         const val CORRUPT_ENTRY = "{\"walletId\":\"hardware-wallet\""
         val RETAINED_KEY = Keychain.Key.HW_RETAINED_SEND.name
-        val SHOP_REQUEST_ID = PaykitPaymentRequestId("request", "counterparty")
         val RETAINED_RETRY = HwRetainedSendStatus.Retry(feeRate = 7uL, miningFeeSats = 300uL)
         val RETAINED_FIXTURE_STATUS = HwRetainedSendStatus.Retry(feeRate = SATS_PER_VBYTE, miningFeeSats = 1_000uL)
         val UNKNOWN_FAILURE = BroadcastException.ElectrumException("Broadcast failed: response lost")
@@ -3717,5 +2629,84 @@ class HwSendViewModelTest : BaseUnitTest() {
             """Broadcast failed: Electrum server error: "sendrawtransaction RPC error -25: """ +
                 """bad-txns-inputs-missingorspent"""",
         )
+    }
+
+    private fun newViewModel() = HwSendViewModel(
+        context = context,
+        hwWalletRepo = hwWalletRepo,
+        preActivityMetadataRepo = preActivityMetadataRepo,
+        coreService = coreService,
+        activityRepo = activityRepo,
+        hwRetainedSendRepo = hwRetainedSendRepo,
+    )
+
+    @Test
+    fun `a changed fee rebroadcasts the original bytes`() = test {
+        whenever(context.getString(any())).thenReturn("message")
+        val fixture = stubSuccessfulPayment()
+        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx)).thenReturn(Result.failure(UNKNOWN_FAILURE))
+        sut.signAndBroadcast(request())
+        advanceUntilIdle()
+
+        for (viewModel in listOf(sut, newViewModel())) {
+            viewModel.signAndBroadcast(request().copy(satsPerVByte = SATS_PER_VBYTE + 5uL, tags = listOf("new-tag")))
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.canLeave)
+        }
+
+        assertSignedOnceAndBroadcast(fixture, times = 3)
+    }
+
+    @Test
+    fun `an observed record stays blocking for the same payment after a restart`() = test {
+        val fixture = stubSuccessfulPayment()
+        hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
+        markObserved()
+
+        hwRetainedSendRepo = HwRetainedSendRepo(testDispatcher, keychain)
+        sut = newViewModel()
+
+        assertEquals(true, retainedRecord()?.observed)
+        assertEquals(HwRetainedSendStatus.Blocking, sut.retainedSendStatus(ADDRESS, AMOUNT_SATS, WALLET_ID, false))
+    }
+
+    @Test
+    fun `consent is stale after cancel, after a different request and after a restart`() = test {
+        whenever(context.getString(any())).thenReturn("message")
+        val fixture = stubSuccessfulPayment()
+        stubReplacementPayment()
+        hwRetainedSendRepo.retain(WALLET_ID, ADDRESS, AMOUNT_SATS, fixture.signedTx).getOrThrow()
+        val original = retainedEntries[WALLET_ID]
+        val consent = { sut.consentToNewSignature(WALLET_ID, OTHER_ADDRESS, AMOUNT_SATS) }
+
+        consent()
+        sut.cancel()
+        sut.signAndBroadcast(replacementRequest())
+        advanceUntilIdle()
+
+        consent()
+        sut.signAndBroadcast(replacementRequest().copy(amountSats = 1uL))
+        advanceUntilIdle()
+        sut.signAndBroadcast(replacementRequest())
+        advanceUntilIdle()
+
+        consent()
+        assertEquals(
+            HwRetainedSendStatus.Blocking,
+            sut.retainedSendStatus(OTHER_ADDRESS, 1uL, WALLET_ID, false),
+        )
+        assertEquals(
+            HwRetainedSendStatus.Blocking,
+            sut.retainedSendStatus(OTHER_ADDRESS, AMOUNT_SATS, WALLET_ID, false),
+        )
+
+        consent()
+        sut = newViewModel()
+        sut.signAndBroadcast(replacementRequest())
+        advanceUntilIdle()
+
+        verify(hwWalletRepo, never()).ensureConnected(any())
+        verify(hwWalletRepo, never()).signFunding(any(), any())
+        assertEquals(original, retainedEntries[WALLET_ID])
     }
 }

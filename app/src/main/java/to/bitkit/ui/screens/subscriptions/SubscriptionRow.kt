@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
-import to.bitkit.repositories.PaykitSubscription
+import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.CaptionB
 import to.bitkit.ui.components.PaykitAmountCell
@@ -47,7 +47,7 @@ internal fun SubscriptionRow(
             .background(Colors.Gray6)
             .clickableAlpha(onClick = onClick)
             .padding(16.dp)
-            .testTag("SubscriptionRow-${subscription.paymentRequestId}")
+            .testTag("SubscriptionRow-${subscription.id}")
     ) {
         SubscriptionAvatar(subscription = subscription, contact = contact, size = 40.dp)
         Column(modifier = Modifier.padding(start = 16.dp).weight(1f)) {

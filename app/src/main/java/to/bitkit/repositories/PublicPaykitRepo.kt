@@ -1,837 +1,624 @@
 package to.bitkit.repositories
 
 import androidx.annotation.VisibleForTesting
-import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.Scanner
-import com.synonym.bitkitcore.paykitRouteFilterEndpoints
-import com.synonym.bitkitcore.validateBitcoinAddress
-import kotlinx.coroutines.CancellationException
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.PublicEndpoint
+import com.synonym.paykit.PublicationState
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletNotice
+import com.synonym.paykit.WalletNoticeKind
+import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.Bolt11Invoice
-import org.lightningdevkit.ldknode.Network
+import org.lightningdevkit.ldknode.Event
+import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
-import to.bitkit.env.Env
+import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
-import to.bitkit.models.PaykitUsdt
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.models.toCoreNetwork
-import to.bitkit.models.toLdkNetwork
-import to.bitkit.nfc.isAddresslessRequest
-import to.bitkit.nfc.reachesLnurlFallback
 import to.bitkit.services.CoreService
-import to.bitkit.services.PaykitSdkOperationLock.Priority
-import to.bitkit.services.PaykitSdkService
-import to.bitkit.services.PublicEndpointSync
-import to.bitkit.services.isWalletWipeInProgress
+import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitUsdtLiveRail
+import to.bitkit.services.paykit.PaykitUsdtProfile
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
-import to.bitkit.utils.NetworkValidationHelper
-import to.bitkit.utils.encodeToUrl
-import java.util.Locale
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
-import kotlin.time.ExperimentalTime
 
-sealed class PublicPaykitError(message: String) : AppError(message) {
-    data object InvalidPayload : PublicPaykitError("Invalid Paykit payment endpoint payload")
-    data object NoSupportedEndpoint : PublicPaykitError("No supported public payment endpoint is available")
-    data object RouteHintsUnavailable : PublicPaykitError("Reachable Lightning payment endpoint is not available yet")
-    data object SessionNotActive : PublicPaykitError("No active Paykit session")
-    data object WalletNotReady : PublicPaykitError("Wallet is not ready to publish Paykit endpoints")
-    data object PublicationFailed : PublicPaykitError("Failed to publish Paykit payment endpoints")
-    data object PaykitDisabled : PublicPaykitError("Paykit is disabled")
-}
-
-sealed interface PublicPaykitPaymentResult {
-    data class Opened(
-        val paymentRequest: String,
-        val privatePaymentContext: PrivatePaykitPaymentContext? = null,
-        val endpoints: List<Endpoint> = emptyList(),
-    ) : PublicPaykitPaymentResult
-
-    data object NoEndpoint : PublicPaykitPaymentResult
-    data object NotOpened : PublicPaykitPaymentResult
-    data object PrivateLinkPending : PublicPaykitPaymentResult
-    data object WaitingForUpdatedPaymentList : PublicPaykitPaymentResult
-}
-
-internal enum class IncomingPaykitPaymentRequestFailureReason(
-    val logValue: String,
-) {
-    NoSupportedEndpoint("no_supported_endpoint"),
-    EndpointNotPayable("endpoint_not_payable"),
-    PaymentDetailsPending("payment_details_pending"),
-    InvalidPaymentTarget("invalid_payment_target"),
-    PaymentTargetNotRoutable("payment_target_not_routable"),
-    RequestExpired("request_expired"),
-    ResolutionFailed("resolution_failed"),
-    ;
-
-    val category: String
-        get() = when (this) {
-            NoSupportedEndpoint, EndpointNotPayable, PaymentDetailsPending, ResolutionFailed -> "resolution"
-            InvalidPaymentTarget, PaymentTargetNotRoutable, RequestExpired -> "presentation"
-        }
-}
-
-internal val PublicPaykitPaymentResult.incomingPaymentRequestFailureReason:
-    IncomingPaykitPaymentRequestFailureReason?
-    get() = when (this) {
-        is PublicPaykitPaymentResult.Opened -> null
-        PublicPaykitPaymentResult.NoEndpoint -> IncomingPaykitPaymentRequestFailureReason.NoSupportedEndpoint
-        PublicPaykitPaymentResult.NotOpened -> IncomingPaykitPaymentRequestFailureReason.EndpointNotPayable
-        PublicPaykitPaymentResult.PrivateLinkPending,
-        PublicPaykitPaymentResult.WaitingForUpdatedPaymentList ->
-            IncomingPaykitPaymentRequestFailureReason.PaymentDetailsPending
-    }
-
-data class PrivatePaykitPaymentContext(
-    val paymentAppsByEndpoint: Map<String, String>,
-    val paymentListVersion: ULong?,
-    val previousPaymentListVersion: ULong? = null,
-)
-
-/** The payee's current private endpoint for an automatic Allowance payment. */
-data class PrivatePaykitAllowancePayment(
-    val endpoint: Endpoint,
-    /** The payee Paykit app that owns [endpoint]; the payment proof names it. */
-    val appId: String,
-    val context: PrivatePaykitPaymentContext,
-    val lightningPaymentHash: String?,
-    val lightningInvoiceHasAmount: Boolean,
-)
-
-@OptIn(ExperimentalTime::class)
+/**
+ * The wallet's public payment endpoints on Paykit v0.2: the Lightning invoice, the on-chain address and the USDT
+ * address the user's settings share, offered to anyone through the signed app record. Kept current from the feed,
+ * after each receive.
+ */
 @Singleton
 class PublicPaykitRepo @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-    private val pubkyRepo: PubkyRepo,
+    private val settingsStore: SettingsStore,
     private val lightningRepo: LightningRepo,
     private val coreService: CoreService,
-    private val paykitSdkService: PaykitSdkService,
-    private val settingsStore: SettingsStore,
-    private val clock: Clock,
     private val usdtRepo: UsdtRepo,
+    private val usdtRail: Lazy<PaykitUsdtLiveRail>,
     private val addressReservationRepo: PrivatePaykitAddressReservationRepo,
+    private val pubkyStore: PubkyStore,
+    private val pubkyRepo: Lazy<PubkyRepo>,
+    private val backupRepo: Lazy<BackupRepo>,
+    private val clock: Clock,
 ) {
     companion object {
-        private val methodIdPattern = Regex("^[a-z0-9]+-[a-z0-9]+-[a-z0-9]+$")
+        private const val TAG = "PublicPaykitRepo"
+        private const val CHANGE_PENDING_CODE = "public_endpoint_change_pending"
 
-        internal val payablePreferenceOrder = listOf(
-            MethodId.Bolt11,
-            MethodId.Lnurl,
-            MethodId.P2tr,
-            MethodId.P2wpkh,
-            MethodId.P2sh,
-            MethodId.P2pkh,
-            MethodId.UsdtArbitrum,
-        )
+        /** Invoices made for one offer when a clear overtakes the first. */
+        private const val BOLT11_ATTEMPTS = 2
 
-        private val publicBolt11Expiry = 24.hours
-        private val publicBolt11RefreshWindow = 30.minutes
+        /** How long a published invoice is valid. */
+        private val PUBLIC_BOLT11_EXPIRY = 24.hours
+
+        /** How long before its expiry a published invoice is replaced. */
+        private val PUBLIC_BOLT11_REFRESH_WINDOW = 30.minutes
 
         @VisibleForTesting
         internal var lightningRouteHintsValidator: ((String) -> Boolean)? = null
 
-        fun isLightningPaymentOptionEnabled(settings: SettingsData): Boolean =
-            settings.publicPaykitLightningEnabled
+        fun isLightningPaymentOptionEnabled(settings: SettingsData): Boolean = settings.publicPaykitLightningEnabled
 
-        fun isOnchainPaymentOptionEnabled(settings: SettingsData): Boolean =
-            settings.publicPaykitOnchainEnabled
+        fun isOnchainPaymentOptionEnabled(settings: SettingsData): Boolean = settings.publicPaykitOnchainEnabled
 
         fun isUsdtPaymentOptionEnabled(settings: SettingsData, wallet: UsdtWalletState): Boolean =
             settings.isUsdtEnabled(wallet) && settings.publicPaykitUsdtEnabled
 
-        fun parseEndpoint(
-            methodId: String,
-            endpointData: String,
-            network: Network = Env.network,
-        ): Endpoint? {
-            if (!methodIdPattern.matches(methodId)) return null
+        fun hasLightningRouteHints(bolt11: String): Boolean = lightningRouteHintsValidator?.invoke(bolt11)
+            ?: runCatching { Bolt11Invoice.fromStr(bolt11).routeHints().any { it.isNotEmpty() } }.getOrDefault(false)
 
-            val knownMethodId = MethodId.fromRawValue(methodId, network) ?: return null
-            if (knownMethodId == MethodId.UsdtArbitrum) {
-                return PaykitUsdt.address(endpointData)?.let {
-                    Endpoint(methodId = knownMethodId, value = it, rawPayload = endpointData)
-                }
+        /** Whether the published invoice is due to be replaced before it expires. */
+        fun isPublicBolt11Due(settings: SettingsData, nowMs: Long): Boolean =
+            settings.sharesPublicPaykitEndpoints && isLightningPaymentOptionEnabled(settings) &&
+                settings.publicPaykitBolt11.isNotBlank() &&
+                nowMs >= settings.publicPaykitBolt11ExpiresAtMillis - PUBLIC_BOLT11_REFRESH_WINDOW.inWholeMilliseconds
+
+        fun publicationName(state: PublicationState): String = when (state) {
+            PublicationState.Published -> "published"
+            is PublicationState.Owed -> "owed"
+            PublicationState.AwaitingRead -> "awaiting_read"
+            PublicationState.AwaitingRecord -> "awaiting_record"
+            PublicationState.NotPublishing -> "not_publishing"
+            PublicationState.NothingAccepted -> "nothing_accepted"
+            PublicationState.Superseded -> "superseded"
+            is PublicationState.Unchecked -> "unchecked"
+            PublicationState.Other -> "other"
+        }
+
+        /** Paykit kept the edit and signs it once what stopped its signing clears (host guide, wallet errors). */
+        fun isChangePending(error: Throwable): Boolean = when (error) {
+            is WalletException.NeedsUser -> error.failure.code() == CHANGE_PENDING_CODE
+            is WalletException.RetryLater -> error.failure.code() == CHANGE_PENDING_CODE
+            is WalletException.Recovery -> error.failure.code() == CHANGE_PENDING_CODE
+            else -> false
+        }
+    }
+
+    private val nodeScope = CoroutineScope(ioDispatcher + SupervisorJob())
+
+    private val mutex = Mutex()
+
+    private val isSyncOwed = AtomicBoolean(true)
+
+    // An offer Paykit holds unsigned: sending it again changes nothing, so it waits for the signing.
+    @Volatile
+    private var pendingOffer: Set<PublicEndpoint>? = null
+
+    // The USDT setting the last published offer followed; a change to it publishes again.
+    @Volatile
+    private var publishedUsdt: Boolean? = null
+
+    // The address types monitored when the last offer was published: an address of a type no longer monitored is
+    // replaced, so a change to them publishes again.
+    @Volatile
+    private var publishedAddressTypes: Set<String>? = null
+
+    // Whether the wallet could receive over Lightning when the last offer was published: Spark connects after the
+    // node starts, so the invoice joins the offer once it can.
+    @Volatile
+    private var publishedCanReceive: Boolean? = null
+
+    // Whether the node ran when the last offer was published: without it the address can't be checked, so its start
+    // publishes again.
+    @Volatile
+    private var publishedNodeRunning: Boolean? = null
+
+    // Whether Spark was exiting when the last offer was published: it takes no payment then, so its invoice goes down.
+    @Volatile
+    private var publishedSparkExiting: Boolean? = null
+
+    // Whether the last offer was made with sharing on and the profile set up: a remote profile deletion sets the
+    // profile back to setup, so a change to either publishes again and withdraws.
+    @Volatile
+    private var publishedShares: Boolean? = null
+
+    // Moved on by every clear of the invoice, so an invoice made before a clear is never saved after it.
+    private val bolt11Generation = AtomicLong(0L)
+
+    // Withdrawn for a teardown: no pass publishes again until the wallet opens next.
+    @Volatile
+    private var isWithdrawn = false
+
+    // Set until the empty offer is really published, so a withdrawal that failed or gave up is tried again.
+    @Volatile
+    private var isWithdrawalOwed = false
+
+    // The pass under way, which a withdrawal ends: making its invoice or reading its address would take up the time a
+    // teardown has.
+    @Volatile
+    private var pass: Job? = null
+
+    /** Whether the homeserver took the public endpoints down and nothing was published since. */
+    val isTakenDown: Boolean get() = isWithdrawn && !isWithdrawalOwed
+
+    // A profile deletion halts by itself: a wallet that opens during one ends the withdrawal it began with.
+    private fun isHalted() = isWithdrawn || backupRepo.get().isWiping.value ||
+        backupRepo.get().isRestoreInProgress() || pubkyRepo.get().isDeletingProfile()
+
+    /** Asks the next pass after a receive to bring the offer in line with the settings. */
+    fun requestSync() = isSyncOwed.set(true)
+
+    /** Lets an opening wallet publish again after a withdrawal, and asks its first pass to sync. */
+    fun resume() {
+        isWithdrawn = false
+        isWithdrawalOwed = false
+        // A change held unsigned before the close is Paykit's to report again; this open offers afresh.
+        pendingOffer = null
+        requestSync()
+    }
+
+    /** Public payments are always on for a profile set up in this app, as in 3.2.0. */
+    suspend fun enableForNewProfile(): Result<Unit> = setPublicEnabled(true)
+
+    suspend fun setPublicEnabled(isEnabled: Boolean): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (isEnabled && !isPaykitUiEnabled()) throw PublicPaykitError.PaykitDisabled()
+            settingsStore.update {
+                it.copy(hasConfirmedPublicPaykitEndpoints = isEnabled, sharesPublicPaykitEndpoints = isEnabled)
             }
-            val payload = PaykitIssuerInterop.parseEndpointPayload(endpointData) ?: return null
-
-            return Endpoint(
-                methodId = knownMethodId,
-                value = payload.value,
-                min = payload.min,
-                max = payload.max,
-                rawPayload = endpointData,
-            )
+            requestSync()
         }
+    }
 
-        /**
-         * Parses an endpoint a contact published. One the app can't pay is logged with the reason bitkit-core's
-         * shared endpoint filter gives, so an unknown identifier is never dropped silently.
-         */
-        fun parseContactEndpoint(
-            methodId: String,
-            endpointData: String,
-            network: Network = Env.network,
-        ): Endpoint? {
-            parseEndpoint(methodId, endpointData, network)?.let { endpoint ->
-                // Endpoints carry a bare invoice, LNURL or address. bitkit-core decodes a `bitcoin:` URI without an
-                // address as the request inside it, which the send and allowance paths do not pay, so such a value is
-                // skipped and the contact's other endpoints stay reachable, as is one it reads only through its LNURL
-                // fallback.
-                val skipReason = when {
-                    isAddresslessRequest(endpoint.value) -> "AddresslessUri"
-                    reachesLnurlFallback(endpoint.value) -> "LnurlFallback"
-                    else -> return endpoint
-                }
-                Logger.info("Skipped contact endpoint '$methodId': '$skipReason'", context = "PublicPaykitRepo")
-                return null
-            }
-            val reason = runCatching {
-                val endpoint = PaykitEndpoint(methodId, PaykitIssuerInterop.endpointValue(endpointData))
-                paykitRouteFilterEndpoints(listOf(endpoint), network.toCoreNetwork())
-                    .skipped.firstOrNull()?.reason?.name
-            }.getOrNull() ?: "UnreadablePayload"
-            Logger.info("Skipped contact endpoint '$methodId': '$reason'", context = "PublicPaykitRepo")
-            return null
+    /** Replaces the published invoice once it is paid, and checks the address after an on-chain receive. */
+    internal suspend fun watchReceipts(onStarted: () -> Unit = {}) {
+        // A receipt or channel change before this watch began went unseen: the invoice is made afresh. A failed clear
+        // still leaves the watch on.
+        runSuspendCatching { clearPublicBolt11() }
+            .onFailure { Logger.warn("Failed to drop the public invoice as the watch began", it, context = TAG) }
+        requestSync()
+        onStarted()
+        lightningRepo.nodeEvents.collect { event ->
+            // One event that fails to read the settings leaves the watch on for the next.
+            runSuspendCatching { onNodeEvent(event) }
+                .onFailure { Logger.warn("Failed to follow a node event for public endpoints", it, context = TAG) }
         }
+    }
 
-        fun serializePayload(value: String): String {
-            return PaykitIssuerInterop.serializeEndpointPayload(value)
-                ?: throw PublicPaykitError.InvalidPayload
-        }
-
-        fun hasLightningRouteHints(bolt11: String): Boolean =
-            lightningRouteHintsValidator?.invoke(bolt11)
-                ?: runCatching {
-                    Bolt11Invoice.fromStr(bolt11).routeHints().any { it.isNotEmpty() }
-                }.getOrDefault(false)
-
-        fun paymentRequest(endpoints: List<Endpoint>): String {
-            val sortedEndpoints = endpoints.sortedBy { payablePreferenceOrder.indexOf(it.methodId) }
-            val lightning = sortedEndpoints.firstOrNull { it.methodId == MethodId.Bolt11 }
-            val onchain = sortedEndpoints.firstOrNull { it.methodId.isOnchain }
-
-            if (lightning != null && onchain != null) {
-                return "bitcoin:${onchain.value}?lightning=${lightning.value.encodeToUrl()}"
+    private suspend fun onNodeEvent(event: Event) {
+        when (event) {
+            is Event.PaymentReceived -> {
+                val settings = settingsStore.data.first()
+                if (!event.paymentHash.equals(settings.publicPaykitBolt11PaymentHash, ignoreCase = true)) return
+                clearPublicBolt11()
+                requestSync()
             }
 
-            return sortedEndpoints.firstOrNull()?.paymentRequest.orEmpty()
-        }
+            // The invoice's route hints changed with the channel.
+            is Event.ChannelReady, is Event.ChannelClosed -> {
+                clearPublicBolt11()
+                requestSync()
+            }
 
-        fun onchainMethodId(address: String): MethodId {
-            val normalizedAddress = address.lowercase(Locale.US)
-            return when {
-                normalizedAddress.startsWith("bc1p") ||
-                    normalizedAddress.startsWith("tb1p") ||
-                    normalizedAddress.startsWith("bcrt1p") ->
-                    MethodId.P2tr
-                normalizedAddress.startsWith("bc1q") ||
-                    normalizedAddress.startsWith("tb1q") ||
-                    normalizedAddress.startsWith("bcrt1q") ->
-                    MethodId.P2wpkh
-                normalizedAddress.startsWith("3") || normalizedAddress.startsWith("2") -> MethodId.P2sh
-                else -> MethodId.P2pkh
+            is Event.OnchainTransactionReceived, is Event.OnchainTransactionConfirmed -> requestSync()
+            else -> Unit
+        }
+    }
+
+    /**
+     * Publishes or withdraws the offer at once when sharing starts or ends, as when a profile is saved, and not only
+     * with the next receive. What fails stays owed, so that one tries it again.
+     */
+    internal suspend fun followSharing(wallet: NativeWallet) {
+        combine(settingsStore.data, settingsStore.isPubkyProfileMissing) { settings, isProfileMissing ->
+            settings.sharesPublicPaykitEndpoints && !isProfileMissing
+        }.distinctUntilChanged().drop(1).collect {
+            runSuspendCatching { syncIfOwed(wallet) }.onFailure {
+                Logger.warn(
+                    "Failed to publish endpoints at once: '${PaykitWalletService.describe(it)}'",
+                    context = TAG,
+                )
             }
         }
     }
 
-    private val publishMutex = Mutex()
-    private val lastAcknowledgedPublication = AtomicReference<EndpointPublication?>(null)
-    private val invoiceMutex = Mutex()
+    /** Runs after each receive: publishes the offer the settings ask for when it is owed or its invoice is due. */
+    internal suspend fun syncIfOwed(wallet: NativeWallet) = withContext(ioDispatcher) {
+        mutex.withLock {
+            // Its own scope, so the lock is held until the pass has ended, also when the feed running it is cancelled.
+            coroutineScope {
+                val job = launch(start = CoroutineStart.LAZY) {
+                    // Whatever fails, the next pass tries it again.
+                    runSuspendCatching { syncLocked(wallet) }.onFailure { isSyncOwed.set(true) }.getOrThrow()
+                }
+                pass = job
+                job.join()
+            }
+        }
+    }
 
-    /** Set while the published invoice is a cached one whose Spark replacement failed, so publication retries. */
-    @Volatile
-    private var isSparkReplacementPending = false
+    private suspend fun syncLocked(wallet: NativeWallet) {
+        // A sync that waited on the lock for a teardown's withdrawal publishes nothing back. A backup restore brings
+        // the address reservations back late: nothing is offered from them before. A wipe under way withdraws what is
+        // published, so nothing new goes out beside it.
+        if (isWithdrawn && isWithdrawalOwed) {
+            runSuspendCatching { withdrawLocked(wallet) }.onFailure {
+                Logger.warn(
+                    "Failed to withdraw public endpoints again: '${PaykitWalletService.describe(it)}'",
+                    context = TAG,
+                )
+            }
+            return
+        }
+        if (isHalted()) return
+        // Cleared before the settings are read, so a change asked for while this pass runs gets its own pass.
+        val wasOwed = isSyncOwed.getAndSet(false)
+        val settings = settingsStore.data.first()
+        val addressTypes = settings.addressTypesToMonitor.toSet() + settings.selectedAddressType
+        val inputs = readInputs(settings)
+        // A profile still being set up shares nothing yet: its owner hasn't chosen to. Nor does one this wallet
+        // deleted, or one not known to be there yet.
+        val shares = settings.sharesPublicPaykitEndpoints && !settingsStore.isPubkyProfileMissing.first()
+        // An invoice comes due only while it is shared: a withdrawn offer leaves its stale one alone.
+        val isDue = wasOwed || shares != publishedShares ||
+            (shares && isPublicBolt11Due(settings, clock.nowMs())) ||
+            inputs.sharesUsdt != publishedUsdt || addressTypes != publishedAddressTypes ||
+            inputs.canReceive != publishedCanReceive || inputs.isNodeRunning != publishedNodeRunning ||
+            inputs.isSparkExiting != publishedSparkExiting
+        if (!isDue) return
+        // A withdrawal goes out whether the v0.1 endpoints are gone or not.
+        if ((shares && !hasRemovedLegacyEndpoints(wallet)) || isHalted()) {
+            isSyncOwed.set(true)
+            return
+        }
+        runSuspendCatching { sync(wallet, settings, inputs, shares) }
+            .onSuccess {
+                if (it == null) {
+                    isSyncOwed.set(true)
+                    return@onSuccess
+                }
+                // What the offer was made from, so a change since is a change from what was published.
+                publishedUsdt = it.sharesUsdt
+                publishedAddressTypes = addressTypes
+                publishedCanReceive = it.canReceive
+                publishedNodeRunning = it.isNodeRunning
+                publishedSparkExiting = it.isSparkExiting
+                publishedShares = shares
+            }
+            .onFailure {
+                isSyncOwed.set(true)
+                Logger.warn("Failed to sync public endpoints: '${PaykitWalletService.describe(it)}'", context = TAG)
+            }
+    }
 
-    private class EndpointPublication(
-        val signIn: PubkySignIn,
-        val endpoints: List<Endpoint>,
-        val result: PublicEndpointSync,
+    /** Withdraws every public endpoint and drops the invoice, as every profile teardown and the wipe do. */
+    internal suspend fun withdraw(wallet: NativeWallet) {
+        // Marked before the pass ends, so none publishes anything back even when this gives up waiting.
+        isWithdrawn = true
+        isWithdrawalOwed = true
+        pass?.cancel()
+        try {
+            withContext(ioDispatcher) {
+                mutex.withLock {
+                    // An empty offer Paykit held unsigned before goes to it again: this is the last chance to sign it.
+                    pendingOffer = null
+                    withdrawLocked(wallet)
+                }
+            }
+        } finally {
+            // Dropped even when the withdrawal fails or its time runs out, also before it began, so no invoice outlives
+            // the profile.
+            forgetOffer()
+        }
+    }
+
+    private suspend fun withdrawLocked(wallet: NativeWallet) {
+        if (publish(wallet, emptyList())) isWithdrawalOwed = false
+    }
+
+    /** A teardown with no wallet to withdraw through still drops the stored invoice. */
+    internal suspend fun forgetOffer() {
+        // Reset first: a cancelled caller's clear throws as it returns, and the state still goes.
+        pendingOffer = null
+        publishedUsdt = null
+        publishedAddressTypes = null
+        publishedCanReceive = null
+        publishedNodeRunning = null
+        publishedSparkExiting = null
+        publishedShares = null
+        isSyncOwed.set(true)
+        withContext(NonCancellable) { clearPublicBolt11() }
+    }
+
+    /**
+     * A change of the public endpoints saved unsigned before a restart wasn't published (host guide, "Publish a
+     * public endpoint"): each withdrawn endpoint is withdrawn again, the next pass offers what the settings share,
+     * and the notice is acknowledged. One that fails leaves the notice for the next read. Returns false for another
+     * notice.
+     */
+    internal suspend fun handleNotice(wallet: NativeWallet, notice: WalletNotice): Boolean {
+        if (notice.kind != WalletNoticeKind.PUBLIC_ENDPOINT_CHANGE_NOT_PUBLISHED) return false
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                // The change held unsigned is the one not published: the next pass offers it again.
+                pendingOffer = null
+                notice.endpointsWithdrawn.forEach { wallet.removePublicEndpoint(it) }
+            }
+            Logger.info(
+                "Handled an unpublished public endpoint change: withdrawn '${notice.endpointsWithdrawn}', " +
+                    "offered '${notice.endpointsOffered}', changed '${notice.endpointsChanged}'",
+                context = TAG,
+            )
+            requestSync()
+            wallet.acknowledgeNotice(notice.id)
+        }
+        return true
+    }
+
+    // The v0.1 endpoint files are removed once per identity; until they are, a 3.2.0 payer could read them beside the
+    // new ones, so the offer waits. A launch removes them as it restores the session; those of a profile created,
+    // signed up or restored from a backup since, or left by a failed removal, go here, tried again each pass.
+    private suspend fun hasRemovedLegacyEndpoints(wallet: NativeWallet): Boolean {
+        val identity = PubkyPublicKeyFormat.fromBytes(wallet.identity()) ?: return false
+        if (pubkyStore.data.first().hasRemovedLegacyPaykitEndpoints(identity)) return true
+        return runSuspendCatching { pubkyRepo.get().removeLegacyPaymentEndpointsFor(identity) }
+            .onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
+            .getOrDefault(false)
+    }
+
+    private suspend fun readInputs(settings: SettingsData) = OfferInputs(
+        sharesUsdt = isUsdtPaymentOptionEnabled(settings, usdtRepo.state.value),
+        canReceive = lightningRepo.canReceive(),
+        isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning(),
+        isSparkExiting = lightningRepo.isSparkExiting(),
     )
 
-    private class EndpointRefresh(
-        val signIn: PubkySignIn,
-        val publicationAtStart: EndpointPublication?,
-        val reuseMatching: Boolean = true,
-    ) {
-        fun reusableResult(publication: EndpointPublication?, endpoints: List<Endpoint>): PublicEndpointSync? =
-            publication?.takeIf {
-                reuseMatching && it !== publicationAtStart && it.endpoints == endpoints &&
-                    it.signIn.publicKey == signIn.publicKey && it.signIn.generation == signIn.generation
-            }?.result
-    }
-
-    private class LightningRefresh(signIn: PubkySignIn?, val ownsIdentity: () -> Boolean) {
-        val signIn = AtomicReference(signIn)
-        var invalidateInvoice = true
-    }
-
-    private val pendingLightningRefresh = AtomicReference<LightningRefresh?>(null)
-
-    internal fun requestLightningRefresh(signIn: PubkySignIn?, restorationGuard: (() -> Boolean)? = null) {
-        val ownsIdentity = signIn?.let { { pubkyRepo.isCurrent(it) } } ?: restorationGuard ?: return
-        if (ownsIdentity()) pendingLightningRefresh.set(LightningRefresh(signIn, ownsIdentity))
-    }
-
-    internal val hasPendingLightningRefresh: Boolean
-        get() = currentLightningRefresh() != null
-
-    private fun currentLightningRefresh(): LightningRefresh? = pendingLightningRefresh.get()?.takeIf { request ->
-        pubkyRepo.currentSignIn()?.let { request.signIn.compareAndSet(null, it) }
-        val current = request.ownsIdentity() && request.signIn.get()?.let { pubkyRepo.isCurrent(it) } != false
-        if (!current) pendingLightningRefresh.compareAndSet(request, null)
-        current
-    }
-
-    suspend fun beginPayment(publicKey: String): Result<PublicPaykitPaymentResult> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            val endpoints = fetchPublicEndpoints(publicKey).getOrThrow()
-            if (endpoints.isEmpty()) return@runSuspendCatching PublicPaykitPaymentResult.NoEndpoint
-
-            val payable = endpoints.filter { isPayable(it) }
-            if (payable.isEmpty()) return@runSuspendCatching PublicPaykitPaymentResult.NotOpened
-
-            PublicPaykitPaymentResult.Opened(paymentRequest(payable), endpoints = payable)
-        }
-    }
-
-    suspend fun hasPayablePublicEndpoint(publicKey: String): Result<Boolean> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            fetchPublicEndpoints(publicKey).getOrThrow().any { isPayable(it) }
-        }
-    }
-
-    suspend fun payableEndpoints(endpoints: List<Endpoint>): List<Endpoint> = withContext(ioDispatcher) {
-        endpoints.filter { isPayable(it) }
-    }
-
-    suspend fun syncPublishedEndpoints(publish: Boolean): Result<Unit> =
-        syncPublishedEndpoints(publish, Priority.Ordered)
-
-    internal suspend fun syncPublishedEndpoints(
-        publish: Boolean,
-        appSyncPriority: Priority,
-        isStillCurrent: (() -> Boolean)? = null,
-    ): Result<Unit> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            if (!publish) {
-                withdrawPublishedEndpoints(appSyncPriority, isStillCurrent)
-                return@runSuspendCatching
-            }
-
-            val signIn = pubkyRepo.currentSignIn() ?: return@runSuspendCatching
-            val canPublish = { pubkyRepo.isCurrent(signIn) && isStillCurrent?.invoke() != false }
-            if (!isAutomaticPublicationAllowed(canPublish)) return@runSuspendCatching
-            val refresh = EndpointRefresh(signIn, lastAcknowledgedPublication.get())
-            val desired = buildWalletEndpoints(signIn.publicKey, canPublish, refresh = true)
-            if (!isAutomaticPublicationAllowed(canPublish)) return@runSuspendCatching
-            syncPaykitApp(priority = appSyncPriority) { isAutomaticPublicationAllowed(canPublish) }.getOrThrow()
-            applyPublishedEndpoints(
-                desired,
-                beforePublish = { markPublicationPending(canPublish) },
-                acknowledge = { current ->
-                    acknowledgePublishedEndpoints(desired, signIn.publicKey) { current() && canPublish() }
-                },
-                canPublish = { isAutomaticPublicationAllowed(canPublish) },
-                refresh = refresh,
-            )
-            Unit
-        }
-    }
-
-    suspend fun syncCurrentPublishedEndpoints(
-        forceRefreshLightning: Boolean = false,
-        requireEndpoint: Boolean = false,
-        canPublish: () -> Boolean = { true },
-    ): Result<Unit> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            pubkyRepo.isRestoringSession.first { !it }
-            val signIn = pubkyRepo.currentSignIn() ?: return@runSuspendCatching
-            val ownsPublication = { pubkyRepo.isCurrent(signIn) && canPublish() }
-            if (!isAutomaticPublicationAllowed(ownsPublication)) return@runSuspendCatching
-            val requestedRefresh = currentLightningRefresh()
-            val refresh = EndpointRefresh(
-                signIn,
-                lastAcknowledgedPublication.get(),
-                reuseMatching = !forceRefreshLightning && requestedRefresh == null,
-            )
-            val desired = buildWalletEndpoints(
-                publicKey = signIn.publicKey,
-                canPublish = ownsPublication,
-                refresh = false,
-                forceRefreshLightning = forceRefreshLightning && requestedRefresh == null,
-                requireEndpoint = requireEndpoint,
-                lightningRefresh = requestedRefresh,
-            )
-            if (!isAutomaticPublicationAllowed(ownsPublication)) return@runSuspendCatching
-            syncPaykitApp(priority = Priority.Background) {
-                isAutomaticPublicationAllowed(ownsPublication)
-            }.getOrThrow()
-            val published = applyPublishedEndpoints(
-                desired,
-                beforePublish = { markPublicationPending(ownsPublication) },
-                acknowledge = { current ->
-                    acknowledgePublishedEndpoints(desired, signIn.publicKey) { current() && ownsPublication() }
-                },
-                canPublish = { isAutomaticPublicationAllowed(ownsPublication) },
-                refresh = refresh,
-            )
-            if (published) {
-                if (isAutomaticPublicationAllowed(ownsPublication) &&
-                    requestedRefresh != null && currentLightningRefresh() === requestedRefresh
-                ) {
-                    pendingLightningRefresh.compareAndSet(requestedRefresh, null)
-                }
-            }
-        }
-    }
-
-    suspend fun refreshPublishedBolt11ForPayment(
-        paymentHash: String,
-        canPublish: () -> Boolean = { true },
-        isStillCurrent: () -> Boolean = { true },
-        admitPublication: suspend (suspend () -> Unit) -> Unit,
-    ): Result<Unit> {
-        val signIn = pubkyRepo.currentSignIn() ?: return Result.success(Unit)
-        return withContext(ioDispatcher) {
-            runSuspendCatching {
-                val ownsInvoice = { pubkyRepo.isCurrent(signIn) && isStillCurrent() }
-                val ownsPublication = { ownsInvoice() && canPublish() }
-                if (!ownsInvoice()) return@runSuspendCatching
-                val settings = settingsStore.data.first()
-                if (!settings.sharesPublicPaykitEndpoints) return@runSuspendCatching
-                if (settings.publicPaykitBolt11PaymentHash != paymentHash) return@runSuspendCatching
-                val refresh = EndpointRefresh(signIn, lastAcknowledgedPublication.get(), reuseMatching = false)
-
-                // Keep the paid invoice invalidated even when preparation must wait for teardown or sharing.
-                clearPublicBolt11Metadata(
-                    publicationPending = true,
-                    canClear = { ownsInvoice() && it.publicPaykitBolt11PaymentHash == paymentHash },
-                )
-                admitPublication {
-                    if (isAutomaticPublicationAllowed(ownsPublication)) {
-                        val desired = buildWalletEndpoints(signIn.publicKey, ownsPublication, refresh = true)
-                        applyPublishedEndpoints(
-                            desired,
-                            beforePublish = { markPublicationPending(ownsPublication) },
-                            acknowledge = { current ->
-                                acknowledgePublishedEndpoints(desired, signIn.publicKey) {
-                                    current() && ownsPublication()
-                                }
-                            },
-                            canPublish = { isAutomaticPublicationAllowed(ownsPublication) },
-                            refresh = refresh,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private suspend fun fetchPublicEndpoints(publicKey: String): Result<List<Endpoint>> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            val normalizedKey = PubkyPublicKeyFormat.normalized(publicKey) ?: publicKey
-            paykitSdkService.resolvePublicContactPayment(
-                counterparty = normalizedKey,
-            ).payableEndpoints
-                .mapNotNull { parseContactEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
-                .sortedBy { endpoint -> payablePreferenceOrder.indexOf(endpoint.methodId) }
-        }
-    }
-
-    suspend fun syncPaykitApp(
-        privateSharingEnabled: Boolean? = null,
-        canSync: (suspend () -> Boolean)? = null,
-    ): Result<Unit> = syncPaykitApp(privateSharingEnabled, Priority.Ordered, canSync)
-
-    internal suspend fun syncPaykitApp(
-        privateSharingEnabled: Boolean? = null,
-        priority: Priority,
-        canSync: (suspend () -> Boolean)? = null,
-    ): Result<Unit> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            if (canSync?.invoke() == false) return@runSuspendCatching
-            if (canSync == null) {
-                paykitSdkService.syncPaykitApp(privatePaymentsEnabled = privateSharingEnabled, priority = priority)
-            } else {
-                paykitSdkService.syncPaykitApp(privateSharingEnabled, priority, canSync)
-            }
-            Unit
-        }
-    }
-
-    private suspend fun withdrawPublishedEndpoints(priority: Priority, isStillCurrent: (() -> Boolean)?) {
-        val ownsSettings: (SettingsData) -> Boolean = {
-            isStillCurrent == null || (!it.sharesPublicPaykitEndpoints && isStillCurrent())
-        }
-        val canWithdraw: suspend () -> Boolean = { ownsSettings(settingsStore.data.first()) }
-        var removed = false
-        val endpointError = runSuspendCatching {
-            removed = applyPublishedEndpoints(emptyList(), canPublish = canWithdraw)
-            if (removed) clearPublicBolt11Metadata(canClear = ownsSettings)
-        }.exceptionOrNull()
-        if (endpointError?.isWalletWipeInProgress() == true) throw endpointError
-        val appResult = runSuspendCatching {
-            if (!canWithdraw()) return@runSuspendCatching false
-            if (isStillCurrent == null) {
-                syncPaykitApp(priority = priority).getOrThrow()
-                true
-            } else {
-                paykitSdkService.syncPaykitApp(
-                    privatePaymentsEnabled = null,
-                    priority = priority,
-                    canSync = canWithdraw,
-                )
-            }
-        }
-        if (endpointError != null) {
-            appResult.exceptionOrNull()?.let(endpointError::addSuppressed)
-            throw endpointError
-        }
-        if (!appResult.getOrThrow() || !removed) return
-        settingsStore.update { if (ownsSettings(it)) it.copy(publicPaykitCleanupPending = false) else it }
-    }
-
-    private suspend fun isAutomaticPublicationAllowed(canPublish: () -> Boolean): Boolean =
-        settingsStore.data.first().sharesPublicPaykitEndpoints && canPublish()
-
-    private suspend fun applyPublishedEndpoints(
-        desiredEndpoints: List<Endpoint>,
-        beforePublish: suspend () -> Unit = {},
-        acknowledge: suspend (() -> Boolean) -> Unit = {},
-        canPublish: suspend () -> Boolean = { true },
-        refresh: EndpointRefresh? = null,
-    ): Boolean =
-        publishMutex.withLock {
-            if (!canPublish()) return@withLock false
-            requireCurrentPublicKey()
-            beforePublish()
-            if (!canPublish()) return@withLock false
-            val previous = lastAcknowledgedPublication.get()
-            val reusable = refresh?.reusableResult(previous, desiredEndpoints)
-            val result = paykitSdkService.syncPublicEndpointsWithEpoch(desiredEndpoints, canPublish, reusable)
-                ?: return@withLock false
-            val report = result.report
-            report.failed.forEach { failure ->
-                Logger.warn(
-                    "Failed to sync public Paykit endpoint '${failure.identifier}': ${failure.error}",
-                    context = "PublicPaykitRepo",
-                )
-            }
-            if (report.failed.isNotEmpty()) throw PublicPaykitError.PublicationFailed
-            val stillCurrent = { paykitSdkService.publicEndpointSyncEpoch() == result.epoch }
-            acknowledge(stillCurrent)
-            // Only an acknowledged SDK write can satisfy overlapping refreshes. A later reconciliation
-            // still checks remote state, and the SDK rejects results invalidated by a direct withdrawal.
-            if (refresh != null && result !== reusable && canPublish() && stillCurrent()) {
-                lastAcknowledgedPublication.set(EndpointPublication(refresh.signIn, desiredEndpoints, result))
-            }
-            stillCurrent()
-        }
-
-    private suspend fun requireCurrentPublicKey(): String {
-        val currentPublicKey = pubkyRepo.publicKey.value
-            ?: pubkyRepo.currentPublicKey().getOrThrow()
-        if (currentPublicKey == null) throw PublicPaykitError.SessionNotActive
-
-        return currentPublicKey
-    }
-
-    private suspend fun markPublicationPending(canPublish: () -> Boolean) {
-        settingsStore.update {
-            if (it.sharesPublicPaykitEndpoints && canPublish()) {
-                it.copy(publicPaykitCleanupPending = true)
-            } else {
-                it
-            }
-        }
-    }
-
-    private suspend fun acknowledgePublishedEndpoints(
-        endpoints: List<Endpoint>,
-        publicKey: String,
-        canPublish: () -> Boolean,
-    ) {
-        if (!canPublish()) return
-        val publishedInvoice = endpoints.firstOrNull { it.methodId == MethodId.Bolt11 }?.value.orEmpty()
-        val publishedOnchain = endpoints.firstOrNull { it.methodId.isOnchain }
-        val acknowledge: suspend (Boolean) -> Unit = { addressMatches ->
-            settingsStore.update {
-                if (it.sharesPublicPaykitEndpoints && canPublish()) {
-                    val usdtPending = isUsdtPaymentOptionEnabled(it, usdtRepo.state.value) &&
-                        endpoints.none { endpoint -> endpoint.methodId == MethodId.UsdtArbitrum }
-                    val onchainPending =
-                        if (isOnchainPaymentOptionEnabled(it)) !addressMatches else publishedOnchain != null
-                    it.copy(
-                        publicPaykitCleanupPending = it.publicPaykitBolt11 != publishedInvoice ||
-                            (publishedInvoice.isNotEmpty() && isSparkReplacementPending) ||
-                            usdtPending || onchainPending,
-                    )
-                } else {
-                    it
-                }
-            }
-        }
-        if (publishedOnchain == null) {
-            acknowledge(false)
+    // The inputs the published offer was made from, or null when nothing was published.
+    private suspend fun sync(
+        wallet: NativeWallet,
+        settings: SettingsData,
+        inputs: OfferInputs,
+        shares: Boolean,
+    ): OfferInputs? {
+        var used = inputs
+        val desired = if (shares && isPaykitUiEnabled()) {
+            used = readInputs(settings)
+            stillShared(offer(wallet, settings, used) ?: return null)
         } else {
-            addressReservationRepo.withPublicAddressMatch(publicKey, publishedOnchain.value, acknowledge)
+            emptyList()
         }
+        // A withdrawal that gave up waiting for this pass still wins over it, as a wipe or restore begun since does.
+        if (isHalted()) return null
+        return used.takeIf { publish(wallet, desired) }
     }
 
-    private suspend fun buildWalletEndpoints(
-        publicKey: String,
-        canPublish: () -> Boolean,
-        refresh: Boolean,
-        forceRefreshLightning: Boolean = false,
-        requireEndpoint: Boolean = true,
-        lightningRefresh: LightningRefresh? = null,
-    ): List<Endpoint> {
+    // An option switched off or an invoice paid while the offer was made isn't published once more, nor is anything
+    // for a profile found missing meanwhile.
+    private suspend fun stillShared(offer: List<PublicEndpoint>): List<PublicEndpoint> {
         val settings = settingsStore.data.first()
-        val includeLightning = isLightningPaymentOptionEnabled(settings)
-        val includeOnchain = isOnchainPaymentOptionEnabled(settings)
-
-        // Spark makes the Lightning invoice without the node, so the node is waited for only for the on-chain address,
-        // whose balance check needs it, or a Lightning invoice Spark can't make.
-        if (refresh && (includeOnchain || includeLightning && !lightningRepo.canReceiveWithSpark())) {
-            lightningRepo.executeWhenNodeRunning(
-                operationName = "sync public Paykit endpoints",
-            ) {
-                Result.success(Unit)
-            }.getOrThrow()
+        if (!settings.sharesPublicPaykitEndpoints || settingsStore.isPubkyProfileMissing.first()) return emptyList()
+        if (!isPaykitUiEnabled()) return emptyList()
+        return offer.filter {
+            when (it.identifier) {
+                PaykitBitcoin.LIGHTNING_BOLT11 ->
+                    isLightningPaymentOptionEnabled(settings) && it.payload == settings.publicPaykitBolt11
+                PaykitUsdtProfile.IDENTIFIER -> isUsdtPaymentOptionEnabled(settings, usdtRepo.state.value)
+                else -> isOnchainPaymentOptionEnabled(settings)
+            }
         }
-        val endpoints = mutableListOf<Endpoint>()
-        if (includeLightning) {
-            buildPublicBolt11Endpoint(forceRefreshLightning, lightningRefresh)?.let { endpoints += it }
+    }
+
+    /**
+     * Whether the homeserver holds [desired], which goes out if it doesn't. An unchanged offer goes to Paykit as well:
+     * it signs an edit before the homeserver takes it, and only Paykit knows, also after a restart, whether it did. One
+     * it refuses, as while it hasn't read the feed to its end, stays owed until after a later receive.
+     */
+    private suspend fun publish(wallet: NativeWallet, desired: List<PublicEndpoint>): Boolean {
+        val wanted = desired.toSet()
+        if (wanted == pendingOffer && wallet.ownPublicEndpoints().toSet() != wanted) return false
+        val state = runSuspendCatching {
+            // No deadline: a cutoff would withdraw the on-chain and USDT endpoints with the invoice.
+            wallet.setPublicEndpoints(desired, null)
+        }.getOrElse {
+            if (!isChangePending(it)) throw it
+            pendingOffer = wanted
+            Logger.info("Kept a public endpoint change pending until Paykit signs it", context = TAG)
+            return false
+        }
+        pendingOffer = null
+        Logger.info("Set '${desired.size}' public endpoints: '${publicationName(state)}'", context = TAG)
+        return state == PublicationState.Published
+    }
+
+    // Each payment option fails on its own, so a paid invoice or an option switched off goes down whatever the others
+    // do; the next pass tries a failed one again.
+    private suspend fun offer(
+        wallet: NativeWallet,
+        settings: SettingsData,
+        inputs: OfferInputs,
+    ): List<PublicEndpoint>? {
+        val endpoints = mutableListOf<PublicEndpoint>()
+        if (isLightningPaymentOptionEnabled(settings)) {
+            publicBolt11(inputs)?.let { endpoints += PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, it) }
         } else {
-            clearPublicBolt11Metadata()
+            leaveOutPublicBolt11()
         }
-
-        if (includeOnchain) {
-            if (!isAutomaticPublicationAllowed(canPublish)) return emptyList()
-            val onchainAddress = addressReservationRepo.currentOrRotatedPublicAddress(publicKey)
-                .getOrThrow()
-            // A prior acknowledgement may have cleared repair while this reservation was being delivered.
-            withContext(NonCancellable) {
-                markPublicationPending(canPublish)
-            }
-            currentCoroutineContext().ensureActive()
-            if (!isAutomaticPublicationAllowed(canPublish)) return emptyList()
-            val methodId = onchainMethodId(onchainAddress)
-            endpoints += Endpoint(
-                methodId = methodId,
-                value = onchainAddress,
-                rawPayload = serializePayload(onchainAddress),
-            )
-        }
-
-        if (isUsdtPaymentOptionEnabled(settings, usdtRepo.state.value)) {
-            usdtRepo.paymentEndpoint().onSuccess { endpoints += it }.onFailure {
-                if (it is CancellationException) throw it
-                currentCoroutineContext().ensureActive()
-                Logger.warn("Deferred USDT endpoint preparation", context = "PublicPaykitRepo")
+        // A withdrawal, wipe or restore while the invoice was made reserves no address for an offer it drops.
+        if (isHalted()) return null
+        if (isOnchainPaymentOptionEnabled(settings)) endpoints += publicAddress(wallet, inputs.isNodeRunning)
+        if (inputs.sharesUsdt) {
+            // The published address stays until its own reads again.
+            endpoints += runSuspendCatching {
+                listOf(PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, usdtRail.get().ownAddress()))
+            }.getOrElse {
+                Logger.warn("Deferred USDT endpoint preparation", it, context = TAG)
+                requestSync()
+                wallet.ownPublicEndpoints().filter { held -> held.identifier == PaykitUsdtProfile.IDENTIFIER }
             }
         }
-
-        if (endpoints.isEmpty() && requireEndpoint) throw PublicPaykitError.NoSupportedEndpoint
-
         return endpoints
     }
 
-    private suspend fun buildPublicBolt11Endpoint(
-        forceRefreshLightning: Boolean = false,
-        lightningRefresh: LightningRefresh? = null,
-    ): Endpoint? = invoiceMutex.withLock {
-        if (lightningRefresh?.invalidateInvoice == true && currentLightningRefresh() === lightningRefresh) {
-            clearPublicBolt11Metadata(publicationPending = true)
-            lightningRefresh.invalidateInvoice = false
-        }
-        preparePublicBolt11Endpoint(forceRefreshLightning)
-    }
+    // The node's calls run one after another, and a sync can hold them up. A pass that a withdrawal ends leaves its
+    // call to finish by itself, so the withdrawal has its time.
+    private suspend fun <T> onNode(call: suspend () -> T): T = nodeScope.async { call() }.await()
 
-    private suspend fun preparePublicBolt11Endpoint(forceRefreshLightning: Boolean): Endpoint? {
-        if (!lightningRepo.canReceive()) {
-            clearPublicBolt11Metadata()
-            return null
-        }
-
-        val settings = settingsStore.data.first()
-        val cachedBolt11 = settings.publicPaykitBolt11
-        val shouldReuseCachedBolt11 = !forceRefreshLightning &&
-            cachedBolt11.isNotBlank() &&
-            !settings.shouldRefreshPublicBolt11(clock.now().toEpochMilliseconds())
-        var cachedEndpoint: Endpoint? = null
-        if (shouldReuseCachedBolt11) {
-            if (!hasLightningRouteHints(cachedBolt11)) {
-                clearPublicBolt11Metadata()
-            } else {
-                cachedEndpoint = Endpoint(
-                    methodId = MethodId.Bolt11,
-                    value = cachedBolt11,
-                    rawPayload = serializePayload(cachedBolt11),
-                )
-                if (!lightningRepo.needsSparkInvoice(cachedBolt11, settings.publicPaykitBolt11PaymentHash)) {
-                    isSparkReplacementPending = false
-                    return cachedEndpoint
-                }
-            }
-        }
-
-        // A failed Spark replacement keeps the cached invoice, so the other endpoints still publish
-        return runSuspendCatching { createPublicBolt11Endpoint() }.onSuccess {
-            isSparkReplacementPending = false
+    // The published address stays until the node can check it.
+    private suspend fun publicAddress(wallet: NativeWallet, isNodeRunning: Boolean): List<PublicEndpoint> {
+        val published = wallet.ownPublicEndpoints().filter { PaykitBitcoin.isOnchain(it.identifier) }
+        if (!isNodeRunning) return published
+        return runSuspendCatching {
+            val identity = requireNotNull(PubkyPublicKeyFormat.fromBytes(wallet.identity())) { "Invalid identity" }
+            val address = onNode { addressReservationRepo.currentOrRotatedPublicAddress(identity) }.getOrThrow()
+            listOfNotNull(PaykitBitcoin.onchainIdentifier(address)?.let { PublicEndpoint(it, address) })
         }.getOrElse {
-            if (cachedEndpoint == null) throw it
-            isSparkReplacementPending = true
-            Logger.warn(
-                "Kept the cached public invoice after its Spark replacement failed",
-                it,
-                context = "PublicPaykitRepo",
-            )
-            cachedEndpoint
+            Logger.warn("Kept the public address, which could not be checked", it, context = TAG)
+            requestSync()
+            published
         }
     }
 
-    private suspend fun createPublicBolt11Endpoint(): Endpoint? {
-        val bolt11 = lightningRepo.createInvoice(
-            amountSats = null,
-            description = "",
-            expirySeconds = publicBolt11Expiry.inWholeSeconds.toUInt(),
-            isContactEndpoint = true,
-        ).getOrThrow()
-        val invoice = (coreService.decode(bolt11) as? Scanner.Lightning)?.invoice
-            ?: throw PublicPaykitError.InvalidPayload
-        if (!hasLightningRouteHints(bolt11)) {
-            clearPublicBolt11Metadata()
+    // The published invoice stays while no new one can be made, until it is paid, its channel changes or it expires.
+    private suspend fun publicBolt11(inputs: OfferInputs): String? {
+        val generation = bolt11Generation.get()
+        val settings = settingsStore.data.first()
+        val stored = settings.publicPaykitBolt11.takeIf {
+            it.isNotBlank() && settings.publicPaykitBolt11PaymentHash.isNotBlank() &&
+                clock.nowMs() < settings.publicPaykitBolt11ExpiresAtMillis &&
+                canBePaid(it, settings.publicPaykitBolt11PaymentHash) &&
+                !(inputs.isSparkExiting && lightningRepo.isSparkInvoice(it, settings.publicPaykitBolt11PaymentHash))
+        }
+        if (!inputs.canReceive) {
+            if (!inputs.isNodeRunning) return stored
+            leaveOutPublicBolt11()
             return null
         }
-        val expiresAtMillis = clock.now().plus(publicBolt11Expiry).toEpochMilliseconds()
+        return runSuspendCatching {
+            val isCurrent = stored != null && !isPublicBolt11Due(settings, clock.nowMs()) &&
+                !lightningRepo.needsSparkInvoice(stored, settings.publicPaykitBolt11PaymentHash)
+            if (isCurrent) stored else createPublicBolt11()
+        }.getOrElse {
+            Logger.warn("Failed to make a new public invoice", it, context = TAG)
+            requestSync()
+            stored.takeIf { bolt11Generation.get() == generation }
+        }
+    }
 
+    private suspend fun createPublicBolt11(): String? {
+        // A clear while the invoice was made (paid, or a channel change) makes it again, so Lightning stays offered.
+        repeat(BOLT11_ATTEMPTS) {
+            if (isHalted()) return null
+            val (bolt11, isCurrent) = makePublicBolt11()
+            if (isCurrent) return bolt11
+        }
+        requestSync()
+        return null
+    }
+
+    // The node's private channels can't be found without a route hint. Spark's invoice needs none.
+    private suspend fun canBePaid(bolt11: String, paymentHash: String): Boolean =
+        hasLightningRouteHints(bolt11) || lightningRepo.isSparkInvoice(bolt11, paymentHash)
+
+    private suspend fun makePublicBolt11(): Pair<String?, Boolean> {
+        val generation = bolt11Generation.get()
+        val bolt11 = onNode {
+            lightningRepo.createInvoice(
+                amountSats = null,
+                description = "",
+                expirySeconds = PUBLIC_BOLT11_EXPIRY.inWholeSeconds.toUInt(),
+                isContactEndpoint = true,
+            )
+        }.getOrThrow()
+        val invoice = requireNotNull((coreService.decode(bolt11) as? Scanner.Lightning)?.invoice) {
+            "Invalid public invoice"
+        }
+        val paymentHash = invoice.paymentHash.toHex()
+        if (!canBePaid(bolt11, paymentHash)) {
+            // Right after a channel opens its route hints may not be known yet, so a later pass tries again.
+            clearPublicBolt11()
+            requestSync()
+            return null to true
+        }
+        val expiresAtMillis = clock.nowMs() + PUBLIC_BOLT11_EXPIRY.inWholeMilliseconds
+        var isCurrent = true
         settingsStore.update {
+            // A clear since the invoice was made wins over it, as a withdrawal does.
+            isCurrent = bolt11Generation.get() == generation && !isHalted()
+            if (!isCurrent) return@update it
             it.copy(
-                publicPaykitCleanupPending = true,
                 publicPaykitBolt11 = bolt11,
-                publicPaykitBolt11PaymentHash = invoice.paymentHash.toHex(),
+                publicPaykitBolt11PaymentHash = paymentHash,
                 publicPaykitBolt11ExpiresAtMillis = expiresAtMillis,
             )
         }
-
-        return Endpoint(
-            methodId = MethodId.Bolt11,
-            value = bolt11,
-            rawPayload = serializePayload(bolt11),
-        )
+        return bolt11.takeIf { isCurrent } to isCurrent
     }
 
-    private suspend fun clearPublicBolt11Metadata(
-        publicationPending: Boolean = false,
-        canClear: (SettingsData) -> Boolean = { true },
-    ) {
+    // A store that fails to write holds back no other option: the next pass drops the invoice.
+    private suspend fun leaveOutPublicBolt11() {
+        runSuspendCatching { clearPublicBolt11() }.onFailure {
+            Logger.warn("Failed to drop the public invoice", it, context = TAG)
+            requestSync()
+        }
+    }
+
+    private suspend fun clearPublicBolt11() {
+        bolt11Generation.incrementAndGet()
         settingsStore.update {
-            if (!canClear(it)) return@update it
-            it.copy(
-                publicPaykitBolt11 = "",
-                publicPaykitBolt11PaymentHash = "",
-                publicPaykitBolt11ExpiresAtMillis = 0,
-                publicPaykitCleanupPending = it.publicPaykitCleanupPending || publicationPending,
-            )
+            it.copy(publicPaykitBolt11 = "", publicPaykitBolt11PaymentHash = "", publicPaykitBolt11ExpiresAtMillis = 0)
         }
     }
 
-    private fun SettingsData.shouldRefreshPublicBolt11(nowMillis: Long): Boolean {
-        if (publicPaykitBolt11PaymentHash.isBlank()) return true
-        if (publicPaykitBolt11ExpiresAtMillis <= 0) return true
-
-        val refreshAtMillis = publicPaykitBolt11ExpiresAtMillis - publicBolt11RefreshWindow.inWholeMilliseconds
-        return nowMillis >= refreshAtMillis
-    }
-
-    private suspend fun isPayable(endpoint: Endpoint): Boolean = runSuspendCatching {
-        when (endpoint.methodId) {
-            MethodId.UsdtArbitrum -> Env.isUsdtEnabled && PaykitUsdt.address(endpoint.rawPayload) != null
-            MethodId.Bolt11 -> {
-                val scan = coreService.decode(endpoint.paymentRequest) as? Scanner.Lightning
-                    ?: return@runSuspendCatching false
-                !scan.invoice.isExpired &&
-                    !NetworkValidationHelper.isNetworkMismatch(scan.invoice.networkType.toLdkNetwork(), Env.network)
-            }
-            MethodId.Lnurl -> coreService.decode(endpoint.paymentRequest) is Scanner.LnurlPay
-            MethodId.P2tr,
-            MethodId.P2wpkh,
-            MethodId.P2sh,
-            MethodId.P2pkh,
-            -> {
-                val scan = coreService.decode(endpoint.paymentRequest) as? Scanner.OnChain
-                    ?: return@runSuspendCatching false
-                val address = validateBitcoinAddress(scan.invoice.address)
-                !NetworkValidationHelper.isNetworkMismatch(address.network.toLdkNetwork(), Env.network)
-            }
-        }
-    }.getOrDefault(false)
+    private suspend fun isPaykitUiEnabled(): Boolean =
+        PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitSwitchOn.first())
 }
 
-data class Endpoint(
-    val methodId: MethodId,
-    val value: String,
-    val min: String? = null,
-    val max: String? = null,
-    val rawPayload: String,
-    val appId: String? = null,
-) {
-    val paymentRequest: String
-        get() = if (methodId == MethodId.UsdtArbitrum) PaykitUsdt.paymentUri(value) else value
-}
+private data class OfferInputs(
+    val sharesUsdt: Boolean,
+    val canReceive: Boolean,
+    val isNodeRunning: Boolean,
+    val isSparkExiting: Boolean,
+)
 
-enum class MethodId(
-    private val fixedRawValue: String? = null,
-    private val onchainEndpoint: String? = null,
-    val isOnchain: Boolean = false,
-    val isBitkitManaged: Boolean = false,
-) {
-    UsdtArbitrum(fixedRawValue = "usdt-arbitrum-address", isBitkitManaged = true),
-    Bolt11(fixedRawValue = "btc-lightning-bolt11", isBitkitManaged = true),
-    Lnurl(fixedRawValue = "btc-lightning-lnurl"),
-    P2tr(onchainEndpoint = "p2tr", isOnchain = true, isBitkitManaged = true),
-    P2wpkh(onchainEndpoint = "p2wpkh", isOnchain = true, isBitkitManaged = true),
-    P2sh(onchainEndpoint = "p2sh", isOnchain = true, isBitkitManaged = true),
-    P2pkh(onchainEndpoint = "p2pkh", isOnchain = true, isBitkitManaged = true),
-    ;
-
-    val rawValue: String
-        get() = rawValueForNetwork(Env.network)
-
-    fun rawValueForNetwork(network: Network): String {
-        fixedRawValue?.let { return it }
-        val endpoint = checkNotNull(onchainEndpoint)
-        val rail = when (network) {
-            Network.BITCOIN -> "bitcoin"
-            Network.REGTEST -> "regtest"
-            Network.TESTNET -> "testnet"
-            Network.SIGNET -> "signet"
-        }
-        return "btc-$rail-$endpoint"
-    }
-
-    companion object {
-        fun fromRawValue(
-            value: String,
-            network: Network = Env.network,
-        ): MethodId? = entries.firstOrNull { it.rawValueForNetwork(network) == value }
-    }
+sealed class PublicPaykitError(message: String) : AppError(message) {
+    class PaykitDisabled : PublicPaykitError("Paykit is disabled")
 }

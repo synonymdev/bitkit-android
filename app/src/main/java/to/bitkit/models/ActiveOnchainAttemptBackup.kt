@@ -1,13 +1,16 @@
 package to.bitkit.models
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainTransferContext
-import to.bitkit.repositories.PaykitPaymentProofKind
 import to.bitkit.repositories.PaykitPaymentRequestId
 
 /** Shared v1: one active operation; integer strings avoid cross-platform precision loss. */
@@ -35,6 +38,8 @@ data class ActiveOnchainAttemptBackup(
     val transfer: Transfer? = null,
     // A transfer to Spark's deposit address pays no order, so only this keeps it a transfer through a restore.
     val sparkFunding: Boolean? = null,
+    // The Paykit v0.2 payment a send is, beside `requestId`: 3.2 takes that for a v0.1 request and needs its proof.
+    val paykitAttemptId: String? = null,
 ) {
     @Serializable
     data class Wallet(val kind: String = "software", val network: String, val binding: String, val sourceIndex: String)
@@ -67,8 +72,11 @@ data class ActiveOnchainAttemptBackup(
         require(attemptId.matches(Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")))
         require(address.isNotBlank() && unsigned(amountSats) > 0uL)
         require(requestId == null || orderId == null)
+        val paykitPayment = paykitAttemptId
+            ?: requestId?.takeIf { it.counterparty == IOS_PAYKIT_COUNTERPARTY }?.paymentRequestId
+        val request = requestId.takeIf { paykitPayment == null }
         require(
-            requestId == null ||
+            request == null ||
                 (payerIdentity != null && PubkyPublicKeyFormat.normalized(payerIdentity) == payerIdentity)
         )
         require(unsigned(feeRateSatsPerVByte) <= UInt.MAX_VALUE.toULong())
@@ -128,7 +136,7 @@ data class ActiveOnchainAttemptBackup(
         require(orderId == null || transferContext != null)
         return OnchainSendAttempt(
             walletId = walletId, walletIndex = destinationIndex, attemptId = attemptId,
-            requestId = requestId, orderId = orderId, payerIdentity = payerIdentity,
+            requestId = request, orderId = orderId, payerIdentity = payerIdentity,
             address = address, amountSats = unsigned(amountSats), isMaxAmount = isMaxAmount,
             feeRateSatsPerVByte = unsigned(feeRateSatsPerVByte), isTransfer = orderId != null || sparkFunding == true,
             channelId = followup.channelId, tags = followup.tags, evidence = evidence,
@@ -137,30 +145,95 @@ data class ActiveOnchainAttemptBackup(
             candidateMiningFees = restoredMiningFees,
             transferContext = transferContext,
             backupFollowup = followup, restoredFromBackup = true,
+            paykitAttemptId = paykitPayment,
         )
     }
 
-    fun validateProofs(proofs: List<PaykitPaymentStateBackup.Proof>, defaultWalletId: String) {
-        val originalRequest = requestId ?: return
-        val proof = proofs.single { it.requestId == originalRequest && it.identity == payerIdentity }
-        check(proof.kind == PaykitPaymentProofKind.Onchain.type && proof.paymentStarted)
-        check(proof.onchainWalletId == null || proof.onchainWalletId == defaultWalletId)
-        check(proof.onchainAddress == address && proof.onchainAmountSats?.toString() == amountSats)
-        check(proof.paymentIdentifier == null || proof.paymentIdentifier in candidateTxids)
-        check(
-            proof.proofData == null || (proof.proofData == proof.paymentIdentifier && proof.proofData in candidateTxids)
-        )
-        if (proof.onchainAcceptanceVerified) {
-            check(status == "accepted" && txid != null && proof.paymentIdentifier == txid && proof.proofData == txid)
-        }
+    /**
+     * Whether a 3.2.0 restore accepts this guard beside [proofs]: for a request payment it needs that request's one
+     * started on-chain proof, matching this attempt, as 3.2.0's own check reads it.
+     */
+    fun hasMatchingLegacyProof(proofs: List<JsonElement>, json: Json): Boolean {
+        val request = requestId ?: return true
+        val proof = proofs
+            .mapNotNull { runCatching { json.decodeFromJsonElement<LegacyProof>(it) }.getOrNull() }
+            .singleOrNull { it.requestId == request && it.identity == payerIdentity } ?: return false
+        val sameSend = proof.onchainAddress == address && proof.onchainAmountSats?.toString() == amountSats &&
+            (proof.onchainWalletId == null || proof.onchainWalletId == WalletScope.default)
+        val knownTx = (proof.paymentIdentifier == null || proof.paymentIdentifier in candidateTxids) &&
+            (proof.proofData == null || proof.proofData == proof.paymentIdentifier && proof.proofData in candidateTxids)
+        val acceptedMatches = !proof.onchainAcceptanceVerified ||
+            status == "accepted" && txid != null && proof.paymentIdentifier == txid && proof.proofData == txid
+        return proof.kind == LEGACY_ONCHAIN_PROOF_KIND && proof.paymentStarted && sameSend && knownTx && acceptedMatches
+    }
+
+    @Serializable
+    private data class LegacyProof(
+        val identity: String,
+        val requestId: PaykitPaymentRequestId,
+        val kind: String,
+        val paymentStarted: Boolean,
+        val paymentIdentifier: String? = null,
+        val proofData: String? = null,
+        val onchainAddress: String? = null,
+        val onchainAmountSats: ULong? = null,
+        val onchainWalletId: String? = null,
+        val onchainAcceptanceVerified: Boolean = false,
+        val sparkWithdrawal: Boolean = false,
+    ) {
+        /** 3.2 settles a started proof only through its send, but a hardware wallet's or Spark's by its own record. */
+        val needsItsSend get() = kind in LEGACY_ONCHAIN_PROOF_KINDS && paymentStarted && !onchainAcceptanceVerified &&
+            !sparkWithdrawal && (onchainWalletId == null || onchainWalletId == WalletScope.default)
     }
 
     companion object {
+        private const val LEGACY_ONCHAIN_PROOF_KIND = "bitcoin-onchain-txid"
+
+        // In a backup, and where v0.1 kept it on the phone.
+        private val LEGACY_ONCHAIN_PROOF_KINDS = setOf(LEGACY_ONCHAIN_PROOF_KIND, "Onchain")
+
+        /** How Bitkit iOS names the Paykit v0.2 payment a send is: a request of this counterparty. */
+        private const val IOS_PAYKIT_COUNTERPARTY = "paykit-v0.2"
         private val HEX = Regex("[0-9a-f]{64}")
         private fun unsigned(value: String): ULong {
             require(value.matches(Regex("0|[1-9][0-9]*")))
             return value.toULong()
         }
+
+        /**
+         * [proofs] without the started on-chain ones whose send isn't [active]. Without its send, 3.2 never settles
+         * such a proof: an iPhone restored with one backs up its wallet no more, an Android phone holds the request.
+         */
+        fun legacyProofsWithSend(
+            proofs: List<JsonElement>,
+            active: ActiveOnchainAttemptBackup?,
+            json: Json,
+        ): List<JsonElement> = proofs.filter { element ->
+            val proof = legacyProof(element, json)
+            proof == null || !proof.needsItsSend ||
+                proof.requestId == active?.requestId && proof.identity == active.payerIdentity
+        }
+
+        /**
+         * [proofs] with the one [accepted] paid marked as 3.2 marks a settled one. It then stays in the backup without
+         * its send, and a 3.2 phone restored from it still knows that the request is paid.
+         */
+        fun legacyProofsSettledBy(accepted: OnchainSendAttempt, proofs: List<JsonElement>, json: Json) =
+            proofs.map { element ->
+                if (!isSettledBy(accepted, element, json)) return@map element
+                val txid = JsonPrimitive(requireNotNull(accepted.txid).lowercase())
+                val settled = mapOf("paymentIdentifier" to txid, "proofData" to txid)
+                JsonObject(element.jsonObject + settled + ("onchainAcceptanceVerified" to JsonPrimitive(true)))
+            }
+
+        /** Whether [proof] is a started on-chain one that 3.2 settles only through its send, which is [attempt]. */
+        fun isSettledBy(attempt: OnchainSendAttempt, proof: JsonElement, json: Json): Boolean {
+            val started = legacyProof(proof, json)?.takeIf { it.needsItsSend } ?: return false
+            return started.requestId == attempt.requestId && started.identity == attempt.payerIdentity
+        }
+
+        private fun legacyProof(proof: JsonElement, json: Json): LegacyProof? =
+            runCatching { json.decodeFromJsonElement<LegacyProof>(proof) }.getOrNull()
 
         fun from(attempt: OnchainSendAttempt, network: String, binding: String): ActiveOnchainAttemptBackup {
             require(attempt.walletId == WalletScope.default)
@@ -194,6 +267,7 @@ data class ActiveOnchainAttemptBackup(
                     )
                 },
                 sparkFunding = true.takeIf { attempt.isSparkFunding },
+                paykitAttemptId = attempt.paykitAttemptId,
             )
             wire.restored(network, binding, attempt.walletId, attempt.walletIndex)
             return wire

@@ -89,7 +89,6 @@ class JadeRepo @Inject constructor(
     private val hwWalletStore: HwWalletStore,
     private val preActivityMetadataRepo: PreActivityMetadataRepo,
     private val activityRepo: Provider<ActivityRepo>,
-    private val paykitPaymentProofRepo: Provider<PaykitPaymentProofRepo>,
     private val clock: Clock,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -1015,7 +1014,10 @@ class JadeRepo @Inject constructor(
             // A wipe or an earlier connect meanwhile settled this wallet's mark: nothing is left to drop.
             val marked = runSuspendCatching { hwWalletStore.loadDroppedJadeWalletIds() }.getOrNull()
             if (marked != null && walletId !in marked) return
-            tagsLeft = tagsLeft.filterNot { activityRepo.get().deleteForWallet(it).isSuccess }
+            tagsLeft = tagsLeft.filterNot {
+                activityRepo.get().replaceHardwareContacts(it, emptyMap()).isSuccess &&
+                    activityRepo.get().deleteForWallet(it).isSuccess
+            }
             val namesLeft = runSuspendCatching {
                 val named = hwWalletStore.loadPendingNames().keys - held
                 legacyJadeWalletIds(
@@ -1042,25 +1044,26 @@ class JadeRepo @Inject constructor(
         jadeFundingWalletId(xpubs, HwWalletVendor.BLOCKSTREAM, jadeService::deriveWalletId)
             ?.takeIf { it in runSuspendCatching { hwWalletStore.loadDroppedJadeWalletIds() }.getOrDefault(emptySet()) }
 
-    /** Moves tags kept under the older ids onto [toWalletId], or deletes them when [dropTags]. */
+    /** Moves tags and contacts kept under the older ids onto [toWalletId], or deletes them when [dropTags]. */
     private suspend fun moveLegacyTags(xpubs: Map<String, String>, toWalletId: String, dropTags: Boolean = false) {
         val tagRows = preActivityMetadataRepo.getAllPreActivityMetadata()
-        val tagged = tagRows.getOrDefault(emptyList())
-            .map { it.walletId }
-            .toSet()
-        // An id another pairing still holds keeps its tags, activities and proofs: they belong to that pairing.
+        val contacts = activityRepo.get().getHardwareContacts()
+        val keptIds = tagRows.getOrDefault(emptyList()).map { it.walletId } +
+            contacts.getOrDefault(emptyMap()).keys.map { it.substringBeforeLast(':') }
+        // An id another pairing still holds keeps its tags and activities: they belong to that pairing.
         val held = runSuspendCatching { hwWalletStore.loadKnownDevices().map { it.walletId }.toSet() }
             .getOrElse { return }
         val legacyIds = legacyJadeWalletIds(
             xpubs,
             walletId = toWalletId,
-            keptWalletIds = tagged,
+            keptWalletIds = keptIds.toSet(),
             derive = jadeService::deriveWalletId,
         ).filterNot { it in held }
         if (dropTags) {
-            // Unread tags drop on the next wired connect: an empty read would clear the mark while they are kept.
-            if (tagRows.isSuccess) dropLegacyData(xpubs, toWalletId, legacyIds, held)
+            // Unread data drops on the next wired connect: an empty read would clear the mark while it is kept.
+            if (tagRows.isSuccess && contacts.isSuccess) dropLegacyData(xpubs, toWalletId, legacyIds, held)
         } else {
+            legacyIds.forEach { activityRepo.get().moveHardwareContacts(fromWalletId = it, toWalletId = toWalletId) }
             val tagsApplied = legacyIds.map {
                 preActivityMetadataRepo.moveWalletMetadata(
                     fromWalletId = it,
@@ -1069,35 +1072,31 @@ class JadeRepo @Inject constructor(
             }.any { it }
             if (tagsApplied) activityRepo.get().notifyPaymentActivityChanged()
         }
-        // A payment sent from this Jade under its older id is reconciled only under the id it holds now.
-        val proofs = paykitPaymentProofRepo.get()
-        val paying = runSuspendCatching { proofs.hardwareWalletIds() }.getOrDefault(emptySet())
-        val payingIds = legacyJadeWalletIds(
-            xpubs,
-            walletId = toWalletId,
-            keptWalletIds = paying,
-            derive = jadeService::deriveWalletId,
-        )
-        payingIds.filterNot { it in held }.forEach { legacyId ->
-            runSuspendCatching { proofs.moveHardwareProofs(fromWalletId = legacyId, toWalletId = toWalletId) }
-                .onFailure { Logger.warn("Failed to move pending payments to the Jade's wallet id", it, context = TAG) }
-        }
     }
 
-    /** The all-accounts ids an older version gave the Jade wallet of [xpubs], other than [walletId]. */
-    fun olderWalletIds(xpubs: Map<String, String>, walletId: String): List<String> =
-        legacyJadeWalletIds(xpubs, walletId = walletId, keptWalletIds = null, derive = jadeService::deriveWalletId)
+    /**
+     * The ids the Jade wallet of [xpubs] can have other than [walletId]: the all-accounts ones an older version gave
+     * it, and the native segwit one.
+     */
+    fun olderWalletIds(xpubs: Map<String, String>, walletId: String): List<String> {
+        val derive = jadeService::deriveWalletId
+        val fundingId = jadeFundingWalletId(xpubs, HwWalletVendor.BLOCKSTREAM, derive).takeIf { it != walletId }
+        val legacyIds = legacyJadeWalletIds(xpubs, walletId = walletId, keptWalletIds = null, derive = derive)
+        return (legacyIds + listOfNotNull(fundingId)).distinct()
+    }
 
-    /** Ids still carrying a wallet's name or tags with no entry left: a removed or restored wallet. */
+    /** Ids still carrying a wallet's name, tags or contacts with no entry left: a removed or restored wallet. */
     private suspend fun keptWalletIds(): Set<String> {
         val names = runSuspendCatching { hwWalletStore.loadPendingNames().keys }.getOrDefault(emptySet())
         val tags = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())
             .map { it.walletId }
             .filter { it.isNotBlank() }
-        // A wallet still paired holds its own name and tags: they are kept for nobody else.
+        val contacts = activityRepo.get().getHardwareContacts().getOrDefault(emptyMap()).keys
+            .map { it.substringBeforeLast(':') }
+        // A wallet still paired holds its own name, tags and contacts: they are kept for nobody else.
         val held = runSuspendCatching { hwWalletStore.loadKnownDevices().map { it.walletId }.toSet() }
             .getOrDefault(emptySet())
-        return names + tags - held
+        return names + tags + contacts - held
     }
 
     private suspend fun pendingNameFor(walletId: String): String? = walletId

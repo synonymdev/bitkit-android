@@ -63,6 +63,7 @@ import to.bitkit.security.WipeCoordinator
 import to.bitkit.security.WipeReason
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
+import to.bitkit.services.paykit.PaykitWalletStarter
 import to.bitkit.ui.onboarding.LOADING_MS
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -90,10 +91,11 @@ class WalletViewModel @Inject constructor(
     private val migrationService: MigrationService,
     private val connectivityRepo: ConnectivityRepo,
     private val connectionRecovery: WalletConnectionRecovery,
-    private val wipeCoordinator: WipeCoordinator,
     private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
+    private val wipeCoordinator: WipeCoordinator,
     private val nodeServiceFgState: NodeServiceFgState,
-    sparkRepo: SparkRepo,
+    private val paykitWalletStarter: PaykitWalletStarter,
+    private val sparkRepo: SparkRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "WalletViewModel"
@@ -646,7 +648,7 @@ class WalletViewModel @Inject constructor(
 
     /**
      * Finishes swap routes a restored wallet left in flight: each is rebuilt from its provider's listing and claimed to
-     * Savings, since the contact's address did not survive the restore, so the user learns the payment came back.
+     * Savings, since the payee's address did not survive the restore, so the user learns the payment came back.
      */
     private fun restorePubkySwaps() {
         if (!pubkySwapsRouteRepo.isEnabled) return
@@ -658,7 +660,7 @@ class WalletViewModel @Inject constructor(
                     "Restored '${swaps.restored.size}' Pubky Swaps routes, '${swaps.known.size}' known",
                     context = TAG,
                 )
-                // A known swap keeps the destination it was committed with, such as the contact, so it is driven
+                // A known swap keeps the destination it was committed with, such as the payee, so it is driven
                 // silently.
                 swaps.known.forEach { launch { pubkySwapsRouteRepo.awaitClaim(it) } }
                 swaps.restored.forEach { swapId ->
@@ -790,9 +792,12 @@ class WalletViewModel @Inject constructor(
 
     fun start(walletIndex: Int = 0) {
         isStopRequested = false
+        paykitWalletStarter.onForeground()
         // Cancel before the guards: a start that short-circuits never reaches LightningRepo.start,
         // so a stop deferred by an earlier background would fire while the app is foregrounded.
         lightningRepo.cancelPendingStop()
+        // Also before them: a start that waits for one under way asks Spark for its balance only later.
+        sparkRepo.expectSync()
 
         launchStart(walletIndex)
     }
@@ -1029,6 +1034,18 @@ class WalletViewModel @Inject constructor(
 
     suspend fun refreshChannelsAndPeers() {
         lightningRepo.refreshChannelsAndPeers(onRefreshed = walletRepo::refreshMaxSendLightning)
+    }
+
+    /**
+     * Re-derives the Spending limit each time other channels are usable or one can send another amount, whoever finds
+     * that. While none is usable the limit stays, as its peer may still be on the way back. Runs until it is canceled.
+     */
+    suspend fun followUsableChannels() {
+        lightningRepo.lightningState
+            .map { state -> state.channels.takeIf { state.nodeLifecycleState.isRunning() }.orEmpty() }
+            .map { channels -> channels.filter { it.isUsable }.map { it.channelId to it.nextOutboundHtlcLimitMsat } }
+            .distinctUntilChanged()
+            .collect { if (it.isNotEmpty()) walletRepo.refreshMaxSendLightning() }
     }
 
     /**

@@ -10,62 +10,48 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.R
-import to.bitkit.ext.nowMs
 import to.bitkit.ext.setClipboardText
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
-import to.bitkit.repositories.Endpoint
-import to.bitkit.repositories.PaykitPaymentRequestRepo
-import to.bitkit.repositories.PaykitPaymentRequestTarget
-import to.bitkit.repositories.PrivatePaykitPaymentContext
-import to.bitkit.repositories.PrivatePaykitRepo
+import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
-import to.bitkit.repositories.PublicPaykitPaymentResult
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.sendPaused
+import to.bitkit.ui.utils.sendUnconfirmed
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
-import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 
 @HiltViewModel
 class ContactDetailViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
-    private val privatePaykitRepo: PrivatePaykitRepo,
-    private val paykitPaymentRequestRepo: PaykitPaymentRequestRepo,
-    private val clock: Clock,
+    private val requestTargetsRepo: PaykitRequestTargetsRepo,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
     companion object {
         private const val TAG = "ContactDetailViewModel"
 
-        /** How long a Pay tap waits for the payment request check before falling back to paying. */
-        private val PAYMENT_REQUEST_TARGET_WAIT = 2.seconds
-
-        /** How long a finished payment request check is reused before Pay checks again. */
-        private val PAYMENT_REQUEST_TARGET_REUSE = 30.seconds
+        /** How long a Pay tap waits for the payment request check before it offers both anyway. */
+        private val REQUEST_CHECK_WAIT = 2.seconds
     }
 
     private val publicKey: String = checkNotNull(
@@ -79,35 +65,43 @@ class ContactDetailViewModel @Inject constructor(
     val uiState: StateFlow<ContactDetailUiState> = _uiState.asStateFlow()
 
     private val _effects = MutableSharedFlow<ContactDetailEffect>(extraBufferCapacity = 1)
-    private val pendingPayment = MutableStateFlow<ContactDetailEffect.OpenPayment?>(null)
-
-    /** Replays the resolved payment until [claimPendingPayment] takes it, so a recreated or resumed screen gets it. */
-    val pendingPayments: Flow<ContactDetailEffect.OpenPayment> = pendingPayment.filterNotNull()
     val effects = _effects.asSharedFlow()
 
     private var contactLoad: Job? = null
     private var payJob: Job? = null
-    private var paymentScanJob: Job? = null
-    private var paymentRequestTargetRefresh: Deferred<PaykitPaymentRequestTarget?>? = null
-    private var paymentRequestTargetCheckedAt: Long? = null
+
+    // The sign-in the contact loaded under: a delete or tag change belongs to it, never to one made since.
+    private var loadedSignIn: PubkySignIn? = null
 
     init {
         loadContact()
         observeContactUpdates()
-        observePaymentRequestTarget()
-        refreshPaymentRequestTarget()
+        viewModelScope.launch {
+            pubkyRepo.isRingWalletPending().collect { isPending ->
+                _uiState.update { it.copy(isWalletReady = !isPending) }
+                if (isPending) dismissRequestOrPaySheet()
+            }
+        }
     }
 
     fun loadContact() {
+        contactLoad?.cancel()
+        loadedSignIn = null
         contactLoad = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            val cached = pubkyRepo.contacts.value.find { it.publicKey == publicKey }
+            // A relaunch onto this screen restores the session first; the sign-in is known only after it.
+            pubkyRepo.awaitInitialization()
+            val signIn = pubkyRepo.currentSignIn()
+            // A saved contact is read from the wallet, which a relaunch onto this screen may not have opened yet.
+            if (pubkyRepo.contacts.value.matchingContact() == null) pubkyRepo.loadContacts()
+            // Only a sign-in that lasted through the load owns what it loaded; one made since never deletes or tags.
+            loadedSignIn = signIn?.takeIf { pubkyRepo.currentSignIn() == it }
+            val cached = savedContact(signIn)
             if (cached != null) {
                 _uiState.update {
                     it.copy(
                         profile = cached,
                         tags = cached.tags.toImmutableList(),
-                        showPayButton = true,
                         isLoading = false,
                     )
                 }
@@ -116,11 +110,12 @@ class ContactDetailViewModel @Inject constructor(
             }
             pubkyRepo.fetchContactProfile(publicKey)
                 .onSuccess { profile ->
+                    // The saved contact may have arrived meanwhile; it and its tags win over this lookup.
+                    val saved = savedContact(signIn)
                     _uiState.update {
                         it.copy(
-                            profile = profile,
-                            tags = profile.tags.toImmutableList(),
-                            showPayButton = true,
+                            profile = saved ?: profile,
+                            tags = (saved ?: profile).tags.toImmutableList(),
                             isLoading = false,
                         )
                     }
@@ -136,158 +131,29 @@ class ContactDetailViewModel @Inject constructor(
         }
     }
 
-    fun onClickPay() {
-        if (payJob?.isActive == true || _uiState.value.isPayLoading) return
-        payJob = viewModelScope.launch {
-            _uiState.update { it.copy(isPayLoading = true) }
-            val target = _uiState.value.paymentRequestTarget ?: awaitPaymentRequestTarget()
-            if (target != null) {
-                _uiState.update {
-                    it.copy(isPayLoading = false, paymentRequestTarget = target, showRequestOrPaySheet = true)
-                }
-                return@launch
-            }
-            if (!openPayment()) _uiState.update { it.copy(isPayLoading = false) }
-        }
-    }
-
-    fun dismissRequestOrPaySheet() {
-        if (_uiState.value.isPayLoading) cancelPendingPayment()
-        pendingPayment.update { null }
-        _uiState.update { it.copy(isPayLoading = false, showRequestOrPaySheet = false) }
-    }
-
-    /** Activity recreation keeps the pending payment for the next screen; leaving the screen cancels it. */
-    fun onScreenDisposed(isChangingConfigurations: Boolean) {
-        if (isChangingConfigurations) return
-        dismissRequestOrPaySheet()
-    }
-
-    /** Hands a resolved payment to the screen once; returns false if it was already opened or cancelled. */
-    fun claimPendingPayment(payment: ContactDetailEffect.OpenPayment): Boolean =
-        pendingPayment.compareAndSet(payment, null)
-
-    override fun onCleared() {
-        paymentScanJob?.cancel()
-    }
-
-    private fun cancelPendingPayment() {
-        payJob?.cancel()
-        paymentScanJob?.cancel()
-        paymentScanJob = null
-    }
-
-    fun payContact() {
-        if (payJob?.isActive == true || _uiState.value.isPayLoading) return
-        payJob = viewModelScope.launch {
-            _uiState.update { it.copy(isPayLoading = true) }
-            if (!openPayment()) _uiState.update { it.copy(isPayLoading = false, showRequestOrPaySheet = false) }
-        }
-    }
-
-    fun onPaymentOpening(scanJob: Job?) {
-        paymentScanJob = scanJob
-        viewModelScope.launch {
-            scanJob?.join()
-            if (paymentScanJob !== scanJob) return@launch
-            paymentScanJob = null
-            _uiState.update { it.copy(isPayLoading = false, showRequestOrPaySheet = false) }
-        }
-    }
-
-    private fun observePaymentRequestTarget() {
-        viewModelScope.launch {
-            paykitPaymentRequestRepo.eligibleTargets.collect { targets ->
-                val target = targets.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
-                if (target == null) discardCheckedPaymentRequestTarget()
-                _uiState.update {
-                    it.copy(
-                        paymentRequestTarget = target,
-                        showRequestOrPaySheet = it.showRequestOrPaySheet && (target != null || it.isPayLoading),
-                    )
-                }
-            }
-        }
-    }
-
-    private suspend fun awaitPaymentRequestTarget(): PaykitPaymentRequestTarget? {
-        val refresh = refreshPaymentRequestTarget()
-        val target = withTimeoutOrNull(PAYMENT_REQUEST_TARGET_WAIT) { refresh.await() }
-        if (refresh.isActive) refresh.cancel()
-        return target
-    }
-
-    private fun refreshPaymentRequestTarget(): Deferred<PaykitPaymentRequestTarget?> {
-        paymentRequestTargetRefresh?.takeIf { it.isActive || isPaymentRequestTargetCheckRecent() }?.let { return it }
-        paymentRequestTargetCheckedAt = null
-        return viewModelScope.async {
-            val isSaved = pubkyRepo.contacts.value.any { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
-            if (!isSaved) return@async null
-            val check = paykitPaymentRequestRepo.refreshEligibleTarget(publicKey).getOrNull()
-                ?: return@async null
-            if (check.isComplete) paymentRequestTargetCheckedAt = clock.nowMs()
-            check.target
-        }.also { paymentRequestTargetRefresh = it }
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private fun discardCheckedPaymentRequestTarget() {
-        val refresh = paymentRequestTargetRefresh ?: return
-        if (!refresh.isCompleted || refresh.isCancelled || refresh.getCompleted() == null) return
-        paymentRequestTargetRefresh = null
-        paymentRequestTargetCheckedAt = null
-    }
-
-    private fun isPaymentRequestTargetCheckRecent(): Boolean {
-        val checkedAt = paymentRequestTargetCheckedAt ?: return false
-        return clock.nowMs() - checkedAt < PAYMENT_REQUEST_TARGET_REUSE.inWholeMilliseconds
-    }
-
-    private suspend fun openPayment(): Boolean {
-        var isOpened = false
-        privatePaykitRepo.beginSavedContactPayment(publicKey)
-            .onSuccess {
-                when (it) {
-                    is PublicPaykitPaymentResult.Opened -> {
-                        isOpened = true
-                        pendingPayment.update { _ ->
-                            ContactDetailEffect.OpenPayment(
-                                it.paymentRequest,
-                                publicKey,
-                                it.privatePaymentContext,
-                                it.endpoints,
-                            )
-                        }
-                    }
-                    PublicPaykitPaymentResult.NoEndpoint ->
-                        showPayError(R.string.slashtags__error_pay_empty_msg)
-                    PublicPaykitPaymentResult.NotOpened ->
-                        showPayError(R.string.slashtags__error_pay_not_opened_msg)
-                    PublicPaykitPaymentResult.PrivateLinkPending ->
-                        showPayError(R.string.contacts__pay_private_link_pending)
-                    PublicPaykitPaymentResult.WaitingForUpdatedPaymentList ->
-                        showPayError(R.string.slashtags__error_pay_waiting_msg)
-                }
-            }
-            .onFailure {
-                Logger.warn("Failed to begin Paykit payment for '$redactedPublicKey'", it, context = TAG)
-                showPayError(R.string.slashtags__error_pay_not_opened_msg)
-            }
-        return isOpened
-    }
-
-    private suspend fun showPayError(messageRes: Int) {
-        ToastEventBus.send(
-            type = Toast.ToastType.WARNING,
-            title = context.getString(R.string.slashtags__error_pay_title),
-            description = context.getString(messageRes),
-        )
-    }
+    private fun savedContact(signIn: PubkySignIn?): PubkyProfile? =
+        // Only while the load's sign-in lasts: the contacts of one made since are another identity's.
+        // Signed out, as during a sign-out's teardown, the contacts still listed are the leaving identity's.
+        pubkyRepo.contacts.value.matchingContact().takeIf { signIn != null && pubkyRepo.currentSignIn() == signIn }
 
     private fun observeContactUpdates() {
+        // The contacts may not change on a sign-out or switch, as when none were listed, so the sign-in closes too.
+        viewModelScope.launch {
+            pubkyRepo.signIn.collect { current ->
+                val signIn = loadedSignIn ?: return@collect
+                if (current != signIn) _uiState.update { it.copy(showDeleteDialog = false, showAddTagSheet = false) }
+            }
+        }
         viewModelScope.launch {
             pubkyRepo.contacts.collect { contacts ->
-                val updated = contacts.find { it.publicKey == publicKey } ?: return@collect
+                val signIn = loadedSignIn ?: return@collect
+                // A sign-out or switch clears the contacts: nothing of the next identity shows here, and nothing
+                // waits on a delete or tag change that can no longer save.
+                if (pubkyRepo.currentSignIn() != signIn) {
+                    _uiState.update { it.copy(showDeleteDialog = false, showAddTagSheet = false) }
+                    return@collect
+                }
+                val updated = contacts.matchingContact() ?: return@collect
                 _uiState.update {
                     it.copy(
                         profile = updated,
@@ -308,6 +174,23 @@ class ContactDetailViewModel @Inject constructor(
         }
     }
 
+    /** Asks whether to request or pay, or pays right away when the contact can't get a request. */
+    fun onClickPay() {
+        if (payJob?.isActive == true || !_uiState.value.isWalletReady) return
+        payJob = viewModelScope.launch {
+            _uiState.update { it.copy(isPayLoading = true) }
+            // Sending is what decides, so one that can't be checked in time is offered a request too.
+            val canRequest = withTimeoutOrNull(REQUEST_CHECK_WAIT) { requestTargetsRepo.canRequest(publicKey) } ?: true
+            _uiState.update { it.copy(isPayLoading = false, showRequestOrPaySheet = canRequest) }
+            if (!canRequest) _effects.emit(ContactDetailEffect.OpenPayment(publicKey))
+        }
+    }
+
+    fun dismissRequestOrPaySheet() {
+        payJob?.cancel()
+        _uiState.update { it.copy(isPayLoading = false, showRequestOrPaySheet = false) }
+    }
+
     fun showAddTagSheet() {
         _uiState.update { it.copy(showAddTagSheet = true) }
     }
@@ -325,9 +208,11 @@ class ContactDetailViewModel @Inject constructor(
     }
 
     fun deleteContact() {
+        if (_uiState.value.isLoading) return
+        val signIn = loadedSignIn ?: return dismissDeleteConfirmation()
+        _uiState.update { it.copy(showDeleteDialog = false, isLoading = true) }
         viewModelScope.launch {
-            _uiState.update { it.copy(showDeleteDialog = false, isLoading = true) }
-            pubkyRepo.removeContact(publicKey)
+            pubkyRepo.removeContact(publicKey, signIn)
                 .onSuccess {
                     ToastEventBus.send(
                         type = Toast.ToastType.SUCCESS,
@@ -337,12 +222,21 @@ class ContactDetailViewModel @Inject constructor(
                     _effects.emit(ContactDetailEffect.ContactDeleted)
                 }
                 .onFailure {
-                    val error = if (it == PubkyContactError.ActiveSubscription) {
+                    if (it == PubkyContactError.SignInChanged) {
+                        Logger.info("Stopped deleting a contact after a sign-out", context = TAG)
+                        _uiState.update { state -> state.copy(isLoading = false) }
+                        return@onFailure
+                    }
+                    val error = if (it is PubkyContactError.ActiveSubscription) {
                         R.string.contacts__delete_active_subscription
                     } else {
                         R.string.contacts__delete_error
                     }
-                    ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(error))
+                    when {
+                        ToastEventBus.sendPaused(it, context) -> Unit
+                        it is PubkyContactError.Unconfirmed -> ToastEventBus.sendUnconfirmed(context)
+                        else -> ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(error))
+                    }
                     Logger.error("Failed to delete contact '$redactedPublicKey'", it, context = TAG)
                     _uiState.update { state -> state.copy(isLoading = false) }
                 }
@@ -364,19 +258,21 @@ class ContactDetailViewModel @Inject constructor(
         transform: (ImmutableList<String>) -> ImmutableList<String>,
         onSuccess: () -> Unit = {},
     ) {
-        val signIn = pubkyRepo.currentSignIn() ?: return
+        val signIn = loadedSignIn ?: return dismissAddTagSheet()
         viewModelScope.launch {
             tagPersistenceMutex.withLock {
                 contactLoad?.join()
                 if (!isTagChangeCurrent(signIn)) return@withLock
                 pubkyRepo.resolvePendingContactProfile(publicKey)
                 if (!isTagChangeCurrent(signIn)) return@withLock
-                val state = _uiState.value
-                val profile = pubkyRepo.contacts.value.find { it.publicKey == publicKey }
-                    ?: state.profile
-                    ?: return@withLock
-                val tags = transform(state.tags)
-                if (tags == state.tags) {
+                // Only a saved contact keeps tags: one deleted meanwhile, or never saved, gets no override written.
+                val profile = pubkyRepo.contacts.value.matchingContact() ?: run {
+                    onContactNotSaved()
+                    return@withLock
+                }
+                // From the saved tags, not the screen's, which may not show a change saved since.
+                val tags = transform(profile.tags.toImmutableList())
+                if (tags == profile.tags) {
                     onSuccess()
                     return@withLock
                 }
@@ -397,16 +293,32 @@ class ContactDetailViewModel @Inject constructor(
                     }
                     onSuccess()
                 }.onFailure {
-                    if (!isTagChangeCurrent(signIn)) return@onFailure
+                    // A sign-out, or a profile deletion under way, ends the change quietly, as a delete.
+                    if (it == PubkyContactError.SignInChanged || !isTagChangeCurrent(signIn)) return@onFailure
+                    if (it == PubkyContactError.NotSaved) return@onFailure onContactNotSaved()
+                    if (it is PubkyContactError.Unconfirmed) {
+                        dismissAddTagSheet()
+                        return@onFailure ToastEventBus.sendUnconfirmed(context)
+                    }
                     Logger.error("Failed to update tags for contact '$redactedPublicKey'", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.contacts__edit_save_error),
-                        description = it.message,
+                        description = it.toastDescription(context),
                     )
                 }
             }
         }
+    }
+
+    private suspend fun onContactNotSaved() {
+        Logger.info("Dropped a tag change for '$redactedPublicKey', no longer a saved contact", context = TAG)
+        _uiState.update { it.copy(showAddTagSheet = false) }
+        ToastEventBus.send(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.contacts__edit_save_error),
+            description = context.getString(R.string.contacts__not_saved),
+        )
     }
 
     private fun isTagChangeCurrent(signIn: PubkySignIn): Boolean {
@@ -416,6 +328,10 @@ class ContactDetailViewModel @Inject constructor(
         }
         return isCurrent
     }
+
+    // Saved contacts carry the canonical key; a link or screen may pass another form of it.
+    private fun List<PubkyProfile>.matchingContact(): PubkyProfile? =
+        firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
 }
 
 @Stable
@@ -423,21 +339,15 @@ data class ContactDetailUiState(
     val profile: PubkyProfile? = null,
     val tags: ImmutableList<String> = persistentListOf(),
     val isLoading: Boolean = false,
-    val showPayButton: Boolean = false,
-    val isPayLoading: Boolean = false,
-    val paymentRequestTarget: PaykitPaymentRequestTarget? = null,
-    val showRequestOrPaySheet: Boolean = false,
     val showAddTagSheet: Boolean = false,
     val showDeleteDialog: Boolean = false,
+    val isPayLoading: Boolean = false,
+    val showRequestOrPaySheet: Boolean = false,
+    /** A Ring identity can neither pay nor request until its wallet first opened. */
+    val isWalletReady: Boolean = true,
 )
 
 sealed interface ContactDetailEffect {
-    data class OpenPayment(
-        val paymentRequest: String,
-        val publicKey: String,
-        val privatePaymentContext: PrivatePaykitPaymentContext?,
-        val endpoints: List<Endpoint> = emptyList(),
-    ) : ContactDetailEffect
-
     data object ContactDeleted : ContactDetailEffect
+    data class OpenPayment(val publicKey: String) : ContactDetailEffect
 }

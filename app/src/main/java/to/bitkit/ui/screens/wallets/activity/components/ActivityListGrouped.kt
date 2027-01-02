@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import to.bitkit.R
 import to.bitkit.ext.scopedId
+import to.bitkit.models.PubkyProfile
 import to.bitkit.ui.activityListViewModel
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BodyM
@@ -39,6 +41,7 @@ import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.screens.wallets.activity.utils.previewActivityItems
 import to.bitkit.ui.screens.wallets.usdt.UsdtActivityRow
 import to.bitkit.ui.settingsViewModel
+import to.bitkit.ui.shared.effects.KeepListAtTop
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import java.time.Instant
@@ -67,6 +70,7 @@ fun ActivityListGrouped(
     val app = appViewModel
     val settings = settingsViewModel
     val hideBalance by settings?.hideBalance?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
+    val contacts by rememberActivityContacts()
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -74,6 +78,7 @@ fun ActivityListGrouped(
     ) {
         if (!items.isNullOrEmpty() || usdtItems.isNotEmpty()) {
             val groupedItems = remember(items, usdtItems) { groupActivityItems(items.orEmpty(), usdtItems) }
+            KeepListAtTop(listState, rows = groupedItems)
 
             LazyColumn(
                 state = listState,
@@ -123,7 +128,8 @@ fun ActivityListGrouped(
                                     "$activityTestTagPrefix-$index",
                                     titleProvider(item),
                                     hardwareIds,
-                                    showContactAvatar
+                                    showContactAvatar,
+                                    contacts,
                                 )
                                 if (index < groupedItems.lastIndex) {
                                     VerticalSpacer(16.dp)
@@ -164,6 +170,12 @@ fun ActivityListGrouped(
     }
 }
 
+/** The contacts activity rows name, collected once per list rather than per row. */
+@Composable
+fun rememberActivityContacts(): State<ImmutableList<PubkyProfile>> =
+    activityListViewModel?.contacts?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(persistentListOf()) }
+
+@Suppress("LongParameterList")
 @Composable
 private fun ActivityContactRow(
     item: Activity,
@@ -172,10 +184,8 @@ private fun ActivityContactRow(
     title: String?,
     hardwareIds: ImmutableSet<String>,
     showContactAvatar: Boolean,
+    contacts: ImmutableList<PubkyProfile>,
 ) {
-    val contacts by activityListViewModel?.contacts?.collectAsStateWithLifecycle() ?: remember {
-        mutableStateOf(persistentListOf())
-    }
     ActivityRow(
         item = item,
         onClick = onClick,
@@ -201,6 +211,7 @@ fun LazyListScope.activityListGroupedItems(
     showFooter: Boolean = false,
     onAllActivityButtonClick: () -> Unit = {},
     hardwareIds: ImmutableSet<String> = persistentSetOf(),
+    contacts: ImmutableList<PubkyProfile> = persistentListOf(),
     footerContent: (@Composable () -> Unit)? = null,
 ) {
     if (!items.isNullOrEmpty()) {
@@ -236,11 +247,14 @@ fun LazyListScope.activityListGroupedItems(
                                 placementSpec = tween(durationMillis = 300),
                             )
                     ) {
-                        ActivityRow(
+                        ActivityContactRow(
                             item = item,
                             onClick = onActivityItemClick,
                             testTag = "Activity-$index",
-                            isHardware = item.scopedId() in hardwareIds,
+                            title = null,
+                            hardwareIds = hardwareIds,
+                            showContactAvatar = true,
+                            contacts = contacts,
                         )
                         if (index < groupedItems.lastIndex) {
                             VerticalSpacer(16.dp)

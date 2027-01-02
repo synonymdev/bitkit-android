@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
@@ -44,6 +45,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BodySSB
@@ -66,12 +68,20 @@ class ActivityAssignContactViewModel @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val activityRepo: ActivityRepo,
     private val pubkyRepo: PubkyRepo,
+    private val paykitWalletService: PaykitWalletService,
 ) : ViewModel() {
+    private companion object {
+        const val TAG = "ActivityAssignContactViewModel"
+    }
+
     private val _uiState = MutableStateFlow(ActivityAssignContactUiState())
     val uiState = _uiState.asStateFlow()
 
     private val _effects = MutableSharedFlow<ActivityAssignContactEffect>(extraBufferCapacity = 1)
     val effects = _effects.asSharedFlow()
+
+    // Refreshes under way, which load contacts from before the identity check until the load ends.
+    private val refreshes = MutableStateFlow(0)
 
     init {
         viewModelScope.launch {
@@ -79,28 +89,57 @@ class ActivityAssignContactViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         contacts = contacts.sortedBy { contact -> contact.name.lowercase() }.toImmutableList(),
-                        isLoading = pubkyRepo.isLoadingContacts.value,
+                        isLoading = pubkyRepo.isLoadingContacts.value ||
+                            paykitWalletService.startsInProgress.value > 0 ||
+                            refreshes.value > 0,
                     )
                 }
             }
         }
         viewModelScope.launch {
-            pubkyRepo.isLoadingContacts.collect { isLoading ->
+            // A wallet still opening has no contacts to read yet, as on the contacts list.
+            combine(
+                pubkyRepo.isLoadingContacts,
+                paykitWalletService.startsInProgress,
+                refreshes,
+            ) { isLoading, starts, refreshing ->
+                isLoading || starts > 0 || refreshing > 0
+            }.collect { isLoading ->
                 _uiState.update { it.copy(isLoading = isLoading) }
             }
         }
         refresh()
     }
 
+    /**
+     * Reloads the contacts, which opens the wallet again if a start was cancelled or failed. As on the contacts list,
+     * a Pubky Ring identity may show the contacts Bitkit keeps for it.
+     */
     fun refresh() {
-        viewModelScope.launch { pubkyRepo.loadContacts() }
+        viewModelScope.launch {
+            // Loading already when the identity check ends, so no empty state shows before the contacts load.
+            refreshes.update { it + 1 }
+            try {
+                // The identity is known only once the repository has initialized; before, none reads as Ring's.
+                pubkyRepo.awaitInitialization()
+                _uiState.update { it.copy(isIdentityChecked = true) }
+                pubkyRepo.loadContacts()
+            } finally {
+                refreshes.update { it - 1 }
+            }
+        }
     }
 
     fun assignContact(activityId: String, publicKey: String) {
-        if (_uiState.value.selectedContactKey != null) return
+        // Claimed before launching, so a second tap on another contact finds it taken.
+        var claimed = false
+        _uiState.update {
+            claimed = it.selectedContactKey == null
+            if (claimed) it.copy(selectedContactKey = publicKey) else it
+        }
+        if (!claimed) return
 
         viewModelScope.launch(bgDispatcher) {
-            _uiState.update { it.copy(selectedContactKey = publicKey) }
             activityRepo.setContact(
                 contactPublicKey = publicKey,
                 forPaymentId = activityId,
@@ -118,10 +157,6 @@ class ActivityAssignContactViewModel @Inject constructor(
             }
         }
     }
-
-    private companion object {
-        const val TAG = "ActivityAssignContactViewModel"
-    }
 }
 
 @Stable
@@ -129,6 +164,8 @@ data class ActivityAssignContactUiState(
     val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
     val isLoading: Boolean = false,
     val selectedContactKey: String? = null,
+    /** Whether the identity is known yet: the check runs after the screen opens. */
+    val isIdentityChecked: Boolean = false,
 )
 
 sealed interface ActivityAssignContactEffect {
@@ -172,7 +209,7 @@ private fun ActivityAssignContactContent(
         )
 
         when {
-            uiState.isLoading && uiState.contacts.isEmpty() -> {
+            !uiState.isIdentityChecked || uiState.isLoading && uiState.contacts.isEmpty() -> {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.fillMaxSize()
@@ -278,6 +315,7 @@ private fun Preview() {
         ActivityAssignContactContent(
             uiState = ActivityAssignContactUiState(
                 contacts = persistentListOf(PubkyProfile.placeholder("pubky1")),
+                isIdentityChecked = true,
             ),
         )
     }

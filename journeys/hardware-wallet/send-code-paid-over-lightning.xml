@@ -1,0 +1,26 @@
+<journey name="hardware send code paid over lightning">
+  <description>
+    A code with a Bitcoin address and a Lightning invoice that this wallet already paid over Lightning is not paid
+    again from a hardware wallet's own Send: a dialog tells so instead, and another code can be entered after it.
+    The same dialog with the title "Payment Pending" needs a payment that stays pending and is covered by
+    AppViewModelSendFlowTest. Nothing is sent from the hardware wallet.
+    Precondition: onboarded dev wallet with at least 5 000 sats in Spending, QuickPay off, and a paired hardware wallet
+    (see README.md) with at least 10 000 sats. Two codes written as
+    "bitcoin:&lt;address&gt;?amount=0.00003&amp;lightning=&lt;invoice&gt;" with the same regtest address of another
+    wallet and two different Lightning invoices for 3 000 sats from another node. Start on the wallet home screen.
+  </description>
+  <actions>
+    <action>Record the hardware wallet's balance from its home tile</action>
+    <action>Open the first code as a deep link, verify the review shows 3 000 sats from Spending, and swipe to pay</action>
+    <action>Verify the Success sheet opens within 30 seconds, and tap Close</action>
+    <action>Tap the hardware wallet's home tile and tap Send on its detail screen. If a camera permission dialog appears, choose "Don't allow"</action>
+    <action>Tap "Enter Manually", enter the first code and tap Continue</action>
+    <action>Verify a dialog opens within 5 seconds with the title "Already Paid", the text "This invoice has already been paid via Lightning." and OK as its only button (screenshot)</action>
+    <action>Tap OK and verify the address screen shows an empty field</action>
+    <action>Enter the first code again, tap Continue, verify the same dialog opens, and tap OK</action>
+    <action>Enter the second code and tap Continue</action>
+    <action>Verify the review opens with 3 000 sats and the hardware wallet as the funding source, and no dialog</action>
+    <action>Close the Send sheet without swiping, and verify the hardware wallet's balance is the one recorded</action>
+    <action>Verify the activity list shows one Sent row of 3 000 sats, the Lightning payment</action>
+  </actions>
+</journey>

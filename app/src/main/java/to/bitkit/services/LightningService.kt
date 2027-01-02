@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -52,8 +54,10 @@ import org.lightningdevkit.ldknode.OnchainSendResult
 import org.lightningdevkit.ldknode.OnchainWalletAccount
 import org.lightningdevkit.ldknode.OnchainWalletAccountConfig
 import org.lightningdevkit.ldknode.PaymentDetails
+import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.PaymentKind
+import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.PeerDetails
 import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.lightningdevkit.ldknode.PublicKey
@@ -104,6 +108,7 @@ import to.bitkit.utils.LoggerLdk
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.jsonLogOf
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -312,11 +317,19 @@ class LightningService internal constructor(
 
     private var listenerJob: Job? = null
 
-    // Wallet syncs and address balance lookups run off the LDK queue, so fee and coin-selection calls need not
-    // wait behind their Electrum round trips. ldk-node's stop does not wait for them, so a stop takes this lock too.
+    // Wallet syncs run off the LDK queue, so fee and coin-selection calls need not wait behind their Electrum round
+    // trips. ldk-node's stop does not wait for them, so a stop takes this lock too.
     private val offLdkQueueLock = Mutex()
 
-    // The node a stop waits on offLdkQueueLock to stop: calls queued on the lock skip it instead of delaying the stop.
+    // Held by the look-up of a payment, which waits for no wallet sync and so not on offLdkQueueLock. The release of a
+    // stopped node takes it too, as destroying a node returns while a call still uses it.
+    private val paymentLookUpLock = Mutex()
+
+    // The address balance lookups under way. They don't touch the wallet state, so they run beside each other, and only
+    // a stop waits for them.
+    private val balanceLookups = ConcurrentHashMap.newKeySet<Job>()
+
+    // The node a stop is about to stop: calls queued on offLdkQueueLock and new lookups skip it instead of delaying it.
     @Volatile
     private var stoppingNode: Node? = null
 
@@ -692,6 +705,7 @@ class LightningService internal constructor(
         isStartTried = false
         stoppingNode = node
         try {
+            for (lookup in balanceLookups) lookup.join()
             offLdkQueueLock.withLock {
                 ServiceQueue.LDK.background(ldkQueue) {
                     runSuspendCatching { node.stop() }
@@ -740,8 +754,10 @@ class LightningService internal constructor(
      */
     private suspend fun releaseHandle(node: Node) {
         val release = launch(ioDispatcher) {
-            runSuspendCatching { node.destroy() }
-                .onFailure { Logger.warn("Node handle release error", it, context = TAG) }
+            paymentLookUpLock.withLock {
+                runSuspendCatching { node.destroy() }
+                    .onFailure { Logger.warn("Node handle release error", it, context = TAG) }
+            }
         }
         releaseJob = release
         // Clear once done so a later gate check no-ops instead of joining a stale completed job.
@@ -1295,7 +1311,7 @@ class LightningService internal constructor(
      * Spends the original's coins back to the wallet at a fee above every candidate's, so the release replaces any
      * copy of the original a node still holds, and no candidate can confirm once it does.
      */
-    suspend fun prepareRelease(attempt: OnchainSendAttempt): PreparedOnchainSend {
+    suspend fun prepareRelease(attempt: OnchainSendAttempt, address: String): PreparedOnchainSend {
         val original = attempt.originalInputs.orEmpty().toSet()
         // Only confirmed coins join the original's: nodes holding a candidate refuse a replacement that adds an
         // unconfirmed input (BIP125 rule 2), and an unconfirmed parent can still be replaced or evicted.
@@ -1308,7 +1324,6 @@ class LightningService internal constructor(
         val inputSets = releaseInputSets(spendable, original)
         if (inputSets.isEmpty() || attempt.walletIndex != currentWalletIndex) throw ServiceError.NodeNotSetup()
         val originalCoins = inputSets.first().map { OnchainSendInput(it.outpoint.txid, it.outpoint.vout) }.toSet()
-        val address = newAddress()
         var lastError: Throwable = ServiceError.NodeNotSetup()
         for (utxos in inputSets) {
             var feeRate = maxOf(attempt.feeRateSatsPerVByte, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL) + 2uL
@@ -1328,8 +1343,10 @@ class LightningService internal constructor(
                     null
                 } ?: break
                 // Every spendable original coin must go, so no candidate can still confirm.
-                check(prepared.receipt.inputs.containsAll(originalCoins))
-                if (releaseOutbids(prepared.receipt, attempt)) return prepared
+                val spendsOriginal = prepared.receipt.inputs.containsAll(originalCoins)
+                if (spendsOriginal && releaseOutbids(prepared.receipt, attempt)) return prepared
+                prepared.release()
+                check(spendsOriginal)
                 feeRate *= 2uL
             }
         }
@@ -1363,7 +1380,7 @@ class LightningService internal constructor(
         sats: ULong?,
         paymentDeadlineAt: Instant?,
         maxTotalRoutingFeeMsat: ULong?,
-        isAuthorizedAtSubmission: () -> Boolean,
+        isAuthorizedAtSubmission: suspend () -> Boolean,
     ): PaymentId {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
@@ -1567,22 +1584,19 @@ class LightningService internal constructor(
         }
     }
 
-    suspend fun accelerateByCpfp(
-        txid: Txid,
-        satsPerVByte: ULong,
-        toAddress: Address,
-    ): Txid {
+    /** Boosts a payment this wallet received by spending it to the wallet's own change address, given to nobody. */
+    suspend fun accelerateByCpfp(txid: Txid, satsPerVByte: ULong): Txid {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
-        Logger.info("CPFP for txid='$txid' using satsPerVByte='$satsPerVByte', to address='$toAddress'", context = TAG)
+        Logger.info("CPFP for txid='$txid' using satsPerVByte='$satsPerVByte'", context = TAG)
 
         return onLdkQueueAfterWalletSync(node) {
             keychain.requireWalletRestoreComplete()
             return@onLdkQueueAfterWalletSync try {
                 node.onchainPayment().accelerateByCpfp(
                     txid = txid,
-                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-                    destinationAddress = toAddress,
+                    feeRate = onchainFeeRateFactory(satsPerVByte),
+                    destinationAddress = null,
                 )
             } catch (e: NodeException) {
                 throw LdkError(e)
@@ -1716,16 +1730,25 @@ class LightningService internal constructor(
     }
     // endregion
 
-    /** Runs off the LDK queue: each lookup is an Electrum round trip, and Paykit checks many addresses in a row. */
-    suspend fun getAddressBalance(address: String): ULong {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-        return offLdkQueue(node) {
-            runCatching {
-                node.getAddressBalance(addressStr = address)
-            }.onFailure {
-                Logger.error("Error getting address balance for address: '$address'", it, context = TAG)
-            }.getOrThrow()
-        } ?: throw ServiceError.NodeNotSetup()
+    /** Runs off the LDK queue: each lookup is an Electrum round trip, and Paykit checks many addresses at once. */
+    suspend fun getAddressBalance(address: String): ULong = coroutineScope {
+        val node = this@LightningService.node ?: throw ServiceError.NodeNotSetup()
+        val lookup = coroutineContext.job
+        // Before the check, so that a stop either is seen by it or waits for this lookup.
+        balanceLookups += lookup
+        try {
+            withContext(ioDispatcher) {
+                // In this order, as a stop clears the node first.
+                if (stoppingNode === node || this@LightningService.node !== node) throw ServiceError.NodeNotSetup()
+                runCatching {
+                    node.getAddressBalance(addressStr = address)
+                }.onFailure {
+                    Logger.error("Error getting address balance for address: '$address'", it, context = TAG)
+                }.getOrElse { throw AppError(it) }
+            }
+        } finally {
+            balanceLookups -= lookup
+        }
     }
 
     // A sync in flight would apply its result to the wallet these change, or move the balance they read
@@ -1782,6 +1805,30 @@ class LightningService internal constructor(
     val config: Config? get() = node?.config()
     val peers: List<PeerDetails>? get() = node?.listPeers()
     val channels: List<ChannelDetails>? get() = node?.listChannels()
+
+    /** The node's record of [paymentId] now, without waiting for its other work, for a check on the LDK queue. */
+    fun payment(paymentId: PaymentId): PaymentDetails? = node?.payment(paymentId)
+
+    /** The node's own Lightning payment of [paymentHash] if it went through, see [sentPayment]. */
+    suspend fun paidSend(paymentHash: String): PaymentDetails? =
+        sentPayment(paymentHash)?.takeIf { it.status == PaymentStatus.SUCCEEDED }
+
+    /**
+     * The node's own Lightning payment of [paymentHash] as it stands. The node records how it ended before it tells of
+     * it, and a retry replaces the record. Unlike [listPayments] it waits for no wallet sync. Null says nothing of the
+     * payment: only the list does then.
+     */
+    suspend fun sentPayment(paymentHash: String): PaymentDetails? {
+        val node = this.node ?: return null
+        val payment = paymentLookUpLock.withLock {
+            if (this.node !== node || stoppingNode === node) return null
+            withContext(ioDispatcher) { runSuspendCatching { node.payment(paymentHash) }.getOrNull() }
+        }
+        return payment?.takeIf {
+            it.direction == PaymentDirection.OUTBOUND &&
+                (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
+        }
+    }
 
     /** Lists the payments once any wallet sync in progress has ended, as a sync updates the payments last. */
     suspend fun listPayments(): List<PaymentDetails>? {

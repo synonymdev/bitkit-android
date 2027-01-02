@@ -6,8 +6,8 @@ import com.synonym.bitkitcore.PaykitRouteRequest
 import com.synonym.bitkitcore.PubkySwapException
 import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteState
+import com.synonym.bitkitcore.PubkySwapRouteStatus
 import com.synonym.bitkitcore.PubkySwapSentPayment
-import com.synonym.bitkitcore.ServiceRouteLeg
 import com.synonym.bitkitcore.pubkySwapsAdvance
 import com.synonym.bitkitcore.pubkySwapsCommitRoute
 import com.synonym.bitkitcore.pubkySwapsRestore
@@ -40,12 +40,14 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
+import to.bitkit.ext.awaitWipeDrain
 import to.bitkit.ext.paykitBalances
 import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.models.PubkyProfile
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.utils.AppError
@@ -61,9 +63,9 @@ import kotlin.time.Duration.Companion.seconds
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 /**
- * Routes a Paykit payment through a Pubky Swaps provider when no balance the wallet holds reaches an endpoint the
- * contact published. bitkit-core picks the provider and checks its quote, contract and hold invoice; the wallet pays
- * the hold invoice from spending and bitkit-core claims the provider's lockup straight to the contact's address.
+ * Routes a Paykit payment through a Pubky Swaps provider when no balance the wallet holds reaches the payee's on-chain
+ * endpoint. bitkit-core picks the provider and checks its quote, contract and hold invoice; the wallet pays the hold
+ * invoice from spending and bitkit-core claims the provider's lockup straight to the payee's address.
  */
 @Singleton
 class PubkySwapsRouteRepo @Inject constructor(
@@ -72,6 +74,7 @@ class PubkySwapsRouteRepo @Inject constructor(
     private val pubkyRepo: PubkyRepo,
     private val lightningRepo: LightningRepo,
     private val cacheStore: CacheStore,
+    private val addressReservationRepo: PrivatePaykitAddressReservationRepo,
 ) {
     companion object {
         private const val TAG = "PubkySwapsRouteRepo"
@@ -90,6 +93,9 @@ class PubkySwapsRouteRepo @Inject constructor(
 
         /** How long a restore waits before asking again the providers it read only in part. */
         private val RESTORE_RETRY_INTERVAL = 1.minutes
+
+        /** How many intervals a restore waits for Spark to list its sends before it gives up on this contact list. */
+        private const val SPARK_WAITS = 60
     }
 
     private val scope = appScope(ioDispatcher, TAG)
@@ -113,22 +119,22 @@ class PubkySwapsRouteRepo @Inject constructor(
     /** Swaps whose hold payment failed this session, which nothing advances again. */
     private val dropped = ConcurrentHashMap.newKeySet<String>()
 
+    /** The calls in which bitkit-core can write a swap's record. They go on when their caller is cancelled. */
+    private val recordCalls = ConcurrentHashMap.newKeySet<Job>()
+
     private val isWatchingHolds = AtomicBoolean(false)
 
-    val isEnabled: Boolean get() = Env.isPubkySwapsRouteEnabled
+    val isEnabled: Boolean get() = PaykitFeatureFlags.arePaymentsAvailable && Env.isPubkySwapsRouteEnabled
 
-    /** The contact behind a provider's pubky, so the review shows who routes the payment. */
-    fun providerContact(pubky: String): PubkyProfile? =
-        pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, pubky) }
-
+    /** Asks every known provider for a quote, or only [provider] when the user already reviewed its swap. */
     suspend fun route(
         amountSats: ULong,
         endpoints: List<PaykitEndpoint>,
         lightningSpendableSats: ULong,
         onchainSpendableSats: ULong,
-        serviceLegs: List<ServiceRouteLeg> = emptyList(),
-    ): Result<PaykitRoute> = withSecrets { mnemonic, passphrase ->
-        val candidates = candidates()
+        provider: String? = null,
+    ): Result<PaykitRoute> = withSecrets { mnemonic, passphrase, _ ->
+        val candidates = provider?.let(::listOf) ?: candidates()
         Logger.debug("Routing Paykit payment via '${candidates.map(PubkyPublicKeyFormat::redacted)}'", context = TAG)
         pubkySwapsRoutePaykitPayment(
             request = PaykitRouteRequest(
@@ -137,7 +143,7 @@ class PubkySwapsRouteRepo @Inject constructor(
                 balances = paykitBalances(lightningSpendableSats, onchainSpendableSats, Env.network),
                 providers = candidates,
                 feeRateSatVb = CLAIM_FEE_RATE_SAT_VB,
-                serviceLegs = serviceLegs,
+                serviceLegs = emptyList(),
             ),
             network = Env.network.toCoreNetwork(),
             mnemonic = mnemonic,
@@ -158,14 +164,26 @@ class PubkySwapsRouteRepo @Inject constructor(
             // A running restore finishes before the next contact list starts one, so none is cut short.
             val contactKeys = pubkyRepo.contacts.map { contacts -> contacts.map { it.publicKey }.toSet() }
             contactKeys.distinctUntilChanged().conflate().collect {
-                repeat(RESTORE_ATTEMPTS) { attempt ->
-                    if (attempt > 0) delay(RESTORE_RETRY_INTERVAL)
+                var attempts = 0
+                var sparkWaits = 0
+                while (attempts < RESTORE_ATTEMPTS && sparkWaits < SPARK_WAITS) {
                     val swaps = restoreSwaps(run).getOrElse {
-                        Logger.warn("Failed to restore Pubky Swaps routes", it, context = TAG)
-                        return@repeat
+                        // Spark not listing its sends yet uses no attempt: the restore waits for it.
+                        if (it is SparkSendsUnlistedError) {
+                            Logger.info("Waiting for Spark before restoring Pubky Swaps routes", context = TAG)
+                            sparkWaits++
+                        } else {
+                            Logger.warn("Failed to restore Pubky Swaps routes", it, context = TAG)
+                            attempts++
+                        }
+                        null
                     }
-                    if (swaps.restored.isNotEmpty() || swaps.known.isNotEmpty()) send(swaps)
-                    if (swaps.incompleteProviders.isEmpty()) return@collect
+                    if (swaps != null) {
+                        if (swaps.restored.isNotEmpty() || swaps.known.isNotEmpty()) send(swaps)
+                        if (swaps.incompleteProviders.isEmpty()) return@collect
+                        attempts++
+                    }
+                    if (attempts < RESTORE_ATTEMPTS && sparkWaits < SPARK_WAITS) delay(RESTORE_RETRY_INTERVAL)
                 }
             }
         }
@@ -189,17 +207,27 @@ class PubkySwapsRouteRepo @Inject constructor(
     }
 
     /**
+     * Waits after [resetForWipe] until bitkit-core ended the calls under way, as one can still write its swap's record.
+     * None is cut short, as it can be broadcasting a claim. Throws when one takes too long.
+     */
+    suspend fun awaitStoppedWork() = awaitWipeDrain {
+        // Never copied with toList(), which throws when the last call ends between its size check and its read.
+        while (recordCalls.isNotEmpty()) for (call in recordCalls) call.join()
+    }
+
+    /**
      * The listing does not carry the contact's address, so a restored swap claims to a fresh Savings address.
-     * bitkit-core checks each listed lockup against the Lightning payment this node sent for its hash. Swaps already on
-     * record keep the destination they were committed with.
+     * bitkit-core checks each listed lockup against the Lightning payment this wallet sent for its hash. Swaps already
+     * on record keep the destination they were committed with.
      */
     private suspend fun restoreSwaps(
         run: RestoreRun
-    ): Result<RestoredPubkySwaps> = withSecrets { mnemonic, passphrase ->
+    ): Result<RestoredPubkySwaps> = withSecrets { mnemonic, passphrase, wallet ->
         val providers = candidates().filterNot { bare(it) in run.restoredProviders }
         if (providers.isEmpty()) return@withSecrets RestoredPubkySwaps(emptyList(), emptyList())
         // One address for the whole run, so restores asked again reveal no unused addresses.
-        val payoutAddress = run.payoutAddress ?: lightningRepo.newAddress().getOrThrow().also { run.payoutAddress = it }
+        val payoutAddress = run.payoutAddress
+            ?: addressReservationRepo.nextSavingsAddress().getOrThrow().also { run.payoutAddress = it }
         val sentPayments = sentPayments()
         val restored = mutableListOf<String>()
         val known = mutableListOf<String>()
@@ -207,16 +235,26 @@ class PubkySwapsRouteRepo @Inject constructor(
         val readInFull = mutableListOf<String>()
         // bitkit-core asks at most MAX_RESTORE_PROVIDERS providers at once, so a contact past them gets its own call.
         providers.chunked(MAX_RESTORE_PROVIDERS).forEach { chunk ->
-            val report = pubkySwapsRestore(
-                providers = chunk,
-                sentPayments = sentPayments,
-                electrumUrl = Env.electrumServerUrl,
-                payoutAddress = payoutAddress,
-                feeRateSatVb = CLAIM_FEE_RATE_SAT_VB,
-                network = Env.network.toCoreNetwork(),
-                mnemonic = mnemonic,
-                bip39Passphrase = passphrase,
-            )
+            val report = runSuspendCatching {
+                recording(wallet) {
+                    pubkySwapsRestore(
+                        providers = chunk,
+                        sentPayments = sentPayments,
+                        electrumUrl = Env.electrumServerUrl,
+                        payoutAddress = payoutAddress,
+                        feeRateSatVb = CLAIM_FEE_RATE_SAT_VB,
+                        network = Env.network.toCoreNetwork(),
+                        mnemonic = mnemonic,
+                        bip39Passphrase = passphrase,
+                    )
+                }
+            }.getOrElse {
+                // Its providers are asked again, while the swaps earlier calls restored are tracked and reported now:
+                // bitkit-core keeps them, so a later restore would only call them known.
+                Logger.warn("Failed to restore Pubky Swaps routes from '${chunk.size}' providers", it, context = TAG)
+                incomplete += chunk
+                return@forEach
+            }
             restored += report.restored
             known += report.known
             incomplete += report.incompleteProviders
@@ -225,7 +263,10 @@ class PubkySwapsRouteRepo @Inject constructor(
         }
         // Only a restore that returned its swaps marks their providers read, so a failed one asks them again.
         run.restoredProviders += readInFull
-        if (incomplete.isNotEmpty()) Logger.warn("Swap lists incomplete from '$incomplete'", context = TAG)
+        if (incomplete.isNotEmpty()) {
+            val providers = incomplete.map(PubkyPublicKeyFormat::redacted)
+            Logger.warn("Swap lists incomplete from '$providers'", context = TAG)
+        }
         // A swap committed or dropped this session is the send flow's, so a later restore pass never takes it up again.
         known.removeAll { it in committed || it in dropped }
         track(restored + known)
@@ -241,8 +282,18 @@ class PubkySwapsRouteRepo @Inject constructor(
         return key.removePrefix("pubky").takeIf { it.length == PUBKY_KEY_LENGTH } ?: key
     }
 
-    /** The Lightning payments this node sent, pending or settled, by hash and the amount paid to the payee. */
-    private suspend fun sentPayments(): List<PubkySwapSentPayment> =
+    /**
+     * The Lightning payments this wallet sent, pending or settled, by hash and the amount paid to the payee: the
+     * node's and Spark's, as a swap's hold invoice may have gone out through either.
+     */
+    private suspend fun sentPayments(): List<PubkySwapSentPayment> {
+        val spark = lightningRepo.sparkLightningSends() ?: throw SparkSendsUnlistedError()
+        return nodeSentPayments() + spark.map {
+            PubkySwapSentPayment(paymentHashHex = it.paymentHash, amountSat = it.sats, settled = it.settled)
+        }
+    }
+
+    private suspend fun nodeSentPayments(): List<PubkySwapSentPayment> =
         lightningRepo.getPayments().getOrThrow().mapNotNull { payment ->
             val kind = payment.kind as? PaymentKind.Bolt11 ?: return@mapNotNull null
             val amountMsat = payment.amountMsat ?: return@mapNotNull null
@@ -261,8 +312,8 @@ class PubkySwapsRouteRepo @Inject constructor(
         (Env.pubkySwapsProviders + pubkyRepo.contacts.value.map { it.publicKey }).distinct()
 
     /** Commits the quote and keeps its swap until its claim confirms or it fails, so a later start resumes it. */
-    suspend fun commit(quoteId: String): Result<PubkySwapRoutePayment> = withSecrets { mnemonic, passphrase ->
-        pubkySwapsCommitRoute(quoteId, Env.electrumServerUrl, mnemonic, passphrase).also {
+    suspend fun commit(quoteId: String): Result<PubkySwapRoutePayment> = withSecrets { mnemonic, passphrase, wallet ->
+        recording(wallet) { pubkySwapsCommitRoute(quoteId, Env.electrumServerUrl, mnemonic, passphrase) }.also {
             committed.add(it.swapId)
             track(listOf(it.swapId))
         }
@@ -281,10 +332,12 @@ class PubkySwapsRouteRepo @Inject constructor(
      */
     fun resumeUnfinishedSwaps() {
         watchHoldFailures()
-        scope.launch {
+        // Under the wallet's job, so a wipe meanwhile stops it and any swap of the wiped wallet it would advance.
+        val job = walletJob
+        scope.launch(job) {
             cacheStore.data.first().unfinishedPubkySwaps
                 .filterNot { it in claiming }
-                .forEach { advanceInBackground(it) }
+                .forEach { advanceInBackground(it, job) }
         }
     }
 
@@ -293,7 +346,9 @@ class PubkySwapsRouteRepo @Inject constructor(
         scope.launch {
             lightningRepo.nodeEvents.collect { event ->
                 val hash = (event as? Event.PaymentFailed)?.paymentHash ?: return@collect
-                cacheStore.data.first().pubkySwapHoldHashes.filterValues { it == hash }.keys.forEach {
+                val holds = cacheStore.data.first().pubkySwapHoldHashes
+                // An earlier attempt failing says nothing of a retry still pending or paid, so the swap keeps going.
+                holds.filterValues { it.equals(hash, ignoreCase = true) }.keys.filter { isHoldFailed(it) }.forEach {
                     Logger.info("Stopping Pubky Swaps route '$it' after its hold payment failed", context = TAG)
                     dropFailedSwap(it)
                 }
@@ -301,16 +356,27 @@ class PubkySwapsRouteRepo @Inject constructor(
         }
     }
 
-    // The hold goes out over the node or Spark, which shares its hash and decides a send the node failed.
     private suspend fun isHoldFailed(swapId: String): Boolean {
         val hash = cacheStore.data.first().pubkySwapHoldHashes[swapId] ?: return false
-        val node = lightningRepo.getPayments().getOrNull()
-            ?.firstOrNull { (it.kind as? PaymentKind.Bolt11)?.hash.equals(hash, ignoreCase = true) }
-            ?.status
-        if (node != null && node != PaymentStatus.FAILED) return false
+        return isHoldPaymentFailed(hash)
+    }
+
+    /**
+     * Whether the hold payment with [hash] failed on every rail: it goes out over the node or Spark, which shares its
+     * hash and decides a send the node failed. Unknown reads as not failed.
+     */
+    suspend fun isHoldPaymentFailed(hash: String): Boolean {
+        // A node that can't list its payments can't tell, so the hold is not called failed on Spark's word alone.
+        val payments = lightningRepo.getPayments().getOrNull() ?: return false
+        // The node lists payments in no order, so any pending or paid outbound attempt, such as a retry, keeps it.
+        val attempts = payments.filter {
+            it.direction == PaymentDirection.OUTBOUND &&
+                (it.kind as? PaymentKind.Bolt11)?.hash.equals(hash, ignoreCase = true)
+        }
+        if (attempts.any { it.status == PaymentStatus.PENDING || it.status == PaymentStatus.SUCCEEDED }) return false
         return when (val spark = runSuspendCatching { lightningRepo.sparkLightningSend(hash) }.getOrNull()) {
             is SparkLightningSend.Found -> spark.status == SparkPaymentStatus.FAILED
-            SparkLightningSend.NotFound -> node == PaymentStatus.FAILED
+            SparkLightningSend.NotFound -> attempts.isNotEmpty()
             SparkLightningSend.Unavailable, null -> false
         }
     }
@@ -327,17 +393,27 @@ class PubkySwapsRouteRepo @Inject constructor(
         swapId: String,
         timeout: Duration = CLAIM_TIMEOUT,
         holdFailure: Job? = null,
-    ): Result<String> = scope.async(walletJob) {
-        if (swapId in dropped) return@async Result.failure(PubkySwapHoldFailedException(swapId))
-        claiming.add(swapId)
-        try {
-            awaitClaimOnce(swapId, timeout, holdFailure)
-        } finally {
-            claiming.remove(swapId)
-        }
-    }.await()
+    ): Result<String> = awaitClaim(swapId, timeout, holdFailure, walletJob)
 
-    private suspend fun awaitClaimOnce(swapId: String, timeout: Duration, holdFailure: Job?): Result<String> =
+    // [job] is the wallet's job when the claim was asked for: a wipe meanwhile replaces it, and this swap's loop stays
+    // with the wiped wallet.
+    private suspend fun awaitClaim(swapId: String, timeout: Duration, holdFailure: Job?, job: Job): Result<String> =
+        scope.async(job) {
+            if (swapId in dropped) return@async Result.failure(PubkySwapHoldFailedException(swapId))
+            claiming.add(swapId)
+            try {
+                awaitClaimOnce(swapId, timeout, holdFailure, job)
+            } finally {
+                claiming.remove(swapId)
+            }
+        }.await()
+
+    private suspend fun awaitClaimOnce(
+        swapId: String,
+        timeout: Duration,
+        holdFailure: Job?,
+        job: Job,
+    ): Result<String> =
         coroutineScope {
             var lastFailure: Throwable? = null
             val poll = async {
@@ -362,26 +438,47 @@ class PubkySwapsRouteRepo @Inject constructor(
             when (val claim = poll.await()) {
                 null -> {
                     // The provider may still settle the hold payment, so the swap keeps advancing towards its claim.
-                    advanceInBackground(swapId)
+                    advanceInBackground(swapId, job)
                     Result.failure(PubkySwapClaimTimeoutException(swapId, lastFailure))
                 }
-                else -> claim.onSuccess { advanceInBackground(swapId) }.onFailure {
+                else -> claim.onSuccess { advanceInBackground(swapId, job) }.onFailure {
                     if (it is PubkySwapHoldFailedException) dropped.add(swapId)
                     untrack(swapId)
                 }
             }
         }
 
-    private fun advanceInBackground(swapId: String) {
-        if (advancing.containsKey(swapId) || swapId in dropped) return
-        val loop = scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                awaitConfirmation(swapId)
-            } finally {
-                advancing.remove(swapId, coroutineContext.job)
+    /** Drives the swap to its claim on the app scope, so it advances while nobody awaits it, then runs [onClaim]. */
+    fun claimInBackground(swapId: String, onClaim: suspend (String) -> Unit) {
+        val job = walletJob
+        scope.launch(job) { awaitClaim(swapId, CLAIM_TIMEOUT, holdFailure = null, job).onSuccess { onClaim(it) } }
+    }
+
+    /**
+     * The claim txid once bitkit-core broadcast it, after advancing the swap once; null while it isn't claimed yet.
+     * Fails with [PubkySwapFailedException] for a swap bitkit-core failed.
+     */
+    suspend fun claimTxid(swapId: String): Result<String?> =
+        advance(swapId).mapCatching {
+            when (val state = it.state) {
+                is PubkySwapRouteState.Claimed -> state.txid
+                is PubkySwapRouteState.ClaimBroadcast -> state.txid
+                is PubkySwapRouteState.Failed -> throw PubkySwapFailedException(swapId, state.reason)
+                else -> null
             }
         }
-        if (advancing.putIfAbsent(swapId, loop) == null) loop.start() else loop.cancel()
+
+    private fun advanceInBackground(swapId: String, job: Job) {
+        if (!job.isActive || advancing.containsKey(swapId) || swapId in dropped) return
+        val loop = scope.launch(job, start = CoroutineStart.LAZY) { awaitConfirmation(swapId) }
+        if (advancing.putIfAbsent(swapId, loop) != null) {
+            loop.cancel()
+            return
+        }
+        // Also clears a loop a wipe cancelled before it started, which never runs its body, so a restored wallet
+        // advances that swap again.
+        loop.invokeOnCompletion { advancing.remove(swapId, loop) }
+        loop.start()
     }
 
     /**
@@ -460,7 +557,7 @@ class PubkySwapsRouteRepo @Inject constructor(
             val wallet = wipes.value
             // A failed advance, such as a transient Electrum error, is retried: the swap is already funded. A swap
             // bitkit-core has no record of, as one carried over by a metadata backup, never advances, so it ends here.
-            val advance = withSecrets { mnemonic, passphrase -> pubkySwapsAdvance(swapId, mnemonic, passphrase) }
+            val advance = advance(swapId)
             advance.exceptionOrNull()?.let { if (it is PubkySwapException.NotFound) return Result.failure(it) }
             // A restored swap has no hold payment on record, so the hash bitkit-core reports lets its failure stop it.
             val isNewHold = advance.getOrNull()?.let { recordHold(swapId, it.paymentHashHex, wallet) } == true
@@ -489,12 +586,35 @@ class PubkySwapsRouteRepo @Inject constructor(
         }
     }
 
-    private suspend fun <T> withSecrets(block: suspend (String, String?) -> T): Result<T> = withContext(ioDispatcher) {
+    private suspend fun advance(swapId: String): Result<PubkySwapRouteStatus> =
+        withSecrets { mnemonic, passphrase, wallet ->
+            recording(wallet) { pubkySwapsAdvance(swapId, mnemonic, passphrase) }
+        }
+
+    // [wallet] is the value of [wipes] from before the secrets were read.
+    // It runs at once on the caller's thread, so a wipe never finds a call listed here that has yet to start.
+    private suspend fun <T> recording(wallet: Long, call: suspend () -> T): T =
+        scope.async(start = CoroutineStart.UNDISPATCHED) {
+            val running = coroutineContext.job
+            recordCalls.add(running)
+            running.invokeOnCompletion { recordCalls.remove(running) }
+            // Only once it is listed: a wipe beginning now waits for the call, and one that began before is seen here.
+            if (keychain.isWipePendingOrUnreadable() || wipes.value != wallet) throw PubkySwapWalletWipedException()
+            call()
+        }.await()
+
+    private suspend fun <T> withSecrets(
+        block: suspend (mnemonic: String, passphrase: String?, wallet: Long) -> T,
+    ): Result<T> = withContext(ioDispatcher) {
         runSuspendCatching {
+            val wallet = wipes.value
+            // A wipe raises the count before it erases the secrets, and is pending until they are gone. So none read
+            // here belong to a wallet the count already left behind.
+            if (keychain.isWipePendingOrUnreadable()) throw PubkySwapWalletWipedException()
             val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)
                 ?: throw ServiceError.MnemonicNotFound()
             val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
-            block(mnemonic, passphrase)
+            block(mnemonic, passphrase, wallet)
         }
     }
 }
@@ -512,8 +632,14 @@ data class RestoredPubkySwaps(
     val incompleteProviders: List<String> = emptyList(),
 )
 
+/** The wallet was wiped, or is being wiped, before the swap call started, so the call never starts. */
+class PubkySwapWalletWipedException : AppError("Wallet wiped before the swap call started")
+
 /** The swap's hold payment failed, so the provider never funds its lockup and the swap is not advanced further. */
 class PubkySwapHoldFailedException(swapId: String) : AppError("Hold payment of swap '$swapId' failed")
+
+/** bitkit-core failed the swap: it never pays its destination. */
+class PubkySwapFailedException(swapId: String, reason: String) : AppError("Swap '$swapId' failed: '$reason'")
 
 /** A claim wait that ran out with the swap still open: its hold payment may yet settle. */
 class PubkySwapClaimTimeoutException(swapId: String, cause: Throwable?) :
@@ -524,3 +650,5 @@ private class RestoreRun {
     val reportedSwaps = mutableSetOf<String>()
     var payoutAddress: String? = null
 }
+
+private class SparkSendsUnlistedError : AppError("Spark can't list its sends yet")

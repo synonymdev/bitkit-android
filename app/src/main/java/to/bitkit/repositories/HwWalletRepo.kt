@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
@@ -48,6 +49,7 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.isHwSessionFailure
 import to.bitkit.ext.isJadeDeviceLocked
+import to.bitkit.ext.ofWallet
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.scopedId
 import to.bitkit.ext.timestamp
@@ -1120,7 +1122,7 @@ class HwWalletRepo @Inject constructor(
      * would leave the tile reappearing through the other transport. Other identities on the same
      * device — the standard wallet, or another passphrase wallet — are left paired.
      *
-     * @param keepBackupData whether to carry the wallet's name and tags in the backup, so re-pairing
+     * @param keepBackupData whether to carry the wallet's name, tags and contacts in the backup, so re-pairing
      * the device restores them. Off by default: only a user removing a wallet is asked, and internal
      * cleanup of a wallet the user never meant to watch must not leave its data behind.
      */
@@ -1146,6 +1148,7 @@ class HwWalletRepo @Inject constructor(
                     runCatching { jadeFundingWalletId(it.xpubs, it.vendor) }.getOrNull()
                 } ?: walletId
                 var keptTagMetadata: List<PreActivityMetadata>
+                var keptContacts: Map<String, String>
                 do {
                     // A tag move a wired connect queued for this wallet lands first, so its tags follow the
                     // keep-or-drop choice: read into the kept rows, or taken by the delete. Run after the delete
@@ -1159,6 +1162,12 @@ class HwWalletRepo @Inject constructor(
                             .map { it.copy(walletId = keptWalletId) }
                         else -> emptyList()
                     }
+                    keptContacts = when {
+                        keepBackupData -> activityRepo.getHardwareContacts()
+                            .getOrElse { throw HwBackupDataUnreadableError(it) }
+                            .ofWallet(walletId, newWalletId = keptWalletId)
+                        else -> emptyMap()
+                    }
                 } while (jadeRepo.queuedTagMoves(walletId) != queuedMoves)
                 activeWatchers.toList()
                     .filter { it.toWalletId() == walletId }
@@ -1169,14 +1178,20 @@ class HwWalletRepo @Inject constructor(
                     }
                 // A Jade added by QR code leaves a name and tags an older version kept under its all-accounts id
                 // there: that id is reached only by a wired connect. Keeping nothing drops them too, or they would
-                // stay in backups and come back on the next wired pairing. Deleted before the wallet's own data, so
-                // a failure stops the removal with the wallet and its pairing untouched, ready to retry.
+                // stay in backups and come back on the next wired pairing. The same goes for its native segwit id when
+                // it was paired under another. Deleted before the wallet's own data, so a failure stops the removal
+                // with the wallet and its pairing untouched, ready to retry.
                 val olderJadeIds = if (keepBackupData) {
                     emptyList()
                 } else {
                     olderJadeWalletIds(targets, walletId, knownDevices)
                 }
-                olderJadeIds.forEach { activityRepo.deleteForWallet(it).getOrThrow() }
+                olderJadeIds.forEach {
+                    activityRepo.replaceHardwareContacts(it, emptyMap()).getOrThrow()
+                    activityRepo.deleteForWallet(it).getOrThrow()
+                }
+                // Written before the payments go, so an app that ends in between loses none.
+                activityRepo.replaceHardwareContacts(walletId, keptContacts).getOrThrow()
                 activityRepo.deleteForWallet(walletId).getOrThrow()
                 // The wallet's activities are gone: a restarted watcher's same snapshot is stored again.
                 lastPersistedHwSnapshots -= walletId
@@ -1241,8 +1256,8 @@ class HwWalletRepo @Inject constructor(
     }
 
     /**
-     * The all-accounts ids of the Jade wallet [walletId] that no paired wallet holds: where an older version kept
-     * its data.
+     * The other ids of the Jade wallet [walletId] that no paired wallet holds: the all-accounts ones, where an older
+     * version kept its data, and the native segwit one, for a wallet paired before that was its id.
      */
     private fun olderJadeWalletIds(
         targets: List<KnownDevice>,
@@ -1332,6 +1347,7 @@ class HwWalletRepo @Inject constructor(
 
     init {
         observeWatcherEvents()
+        observePaymentContacts()
         syncWatchers()
     }
 
@@ -1410,6 +1426,26 @@ class HwWalletRepo @Inject constructor(
                 } ?: return@collect
                 markObservedRetainedSend(outcome.walletId, outcome.observedTxIds)
                 outcome.receivedTxs.forEach { _receivedTxs.emit(it) }
+            }
+        }
+    }
+
+    /** Shows a contact set, removed or taken over on a payment at once: its watcher tells nothing of it. */
+    private fun observePaymentContacts() {
+        scope.launch {
+            activityRepo.activityTagsChanged.drop(1).collect {
+                watcherMutex.withLock {
+                    if (_watcherData.value.isEmpty()) return@withLock
+                    val contacts = activityRepo.getHardwareContacts().getOrElse { return@withLock }
+                    _watcherData.update { data ->
+                        data.mapValues { (_, watcher) ->
+                            watcher.copy(activities = watcher.activities.withContacts(contacts))
+                        }
+                    }
+                    lastPersistedHwSnapshots.replaceAll { _, snapshot ->
+                        snapshot.copy(activities = snapshot.activities.withContacts(contacts))
+                    }
+                }
             }
         }
     }
@@ -1759,6 +1795,10 @@ private data class PersistedHwSnapshot(
     val source: HwSnapshot,
     val activities: ImmutableList<Activity>,
 )
+
+private fun List<Activity>.withContacts(contacts: Map<String, String>): ImmutableList<Activity> = map {
+    if (it is Activity.Onchain) Activity.Onchain(it.v1.copy(contact = contacts[it.scopedId()])) else it
+}.toImmutableList()
 
 private fun PersistedHwSnapshot.hasRetainedPendingSend(): Boolean {
     val sourceIds = source.activities.map { it.scopedId() }.toSet()

@@ -16,7 +16,6 @@ import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 
 @OptIn(kotlin.time.ExperimentalTime::class)
@@ -134,52 +133,6 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         assertTrue(restarted.current()?.blocksNextSend == true)
         assertTrue(restarted.current()?.hasPositiveEvidence == false)
         assertEquals(listOf(firstTxid, nextTxid), restarted.current()?.candidateTxids)
-    }
-
-    @Test
-    fun `retry retains deadline through authorization and rejects expired queued broadcast`() = test {
-        for (expired in listOf(false, true)) {
-            val f = Fixture()
-            val original = f.unresolved()
-            val deadline = Instant.fromEpochSeconds(1_800_000_000)
-            var dispatchTime = deadline
-            var broadcasts = 0
-            val sender = object : OnchainPreparedSender {
-                override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend = error("unused")
-                override suspend fun prepareRecovery(
-                    attempt: OnchainSendAttempt,
-                    feeRateSatsPerVByte: ULong,
-                    paymentDeadlineAt: Instant?,
-                ) = PreparedOnchainSend(f.receipt(nextTxid)) {
-                    if (paymentDeadlineAt != null && dispatchTime > paymentDeadlineAt) {
-                        throw PaykitPaymentRequestError.RequestExpired
-                    }
-                    it()
-                    broadcasts++
-                    OnchainSendOutcome.Unknown(nextTxid)
-                }
-            }
-            val result = OnchainSendCoordinator(f.store, sender, testDispatcher).retryOriginal(
-                original.attemptId,
-                original.walletId,
-                2uL,
-                deadline,
-            ) { dispatchTime = if (expired) deadline + 1.milliseconds else deadline }
-            assertEquals(if (expired) 0 else 1, broadcasts, "Expired retry must not broadcast")
-            assertEquals(expired, result.isFailure)
-            val retained = requireNotNull(f.store.current())
-            assertEquals(original.attemptId, retained.attemptId)
-            assertEquals(original.amountSats, retained.amountSats)
-            assertEquals(original.originalInputs, retained.originalInputs)
-            assertTrue(retained.blocksNextSend)
-            assertEquals(!expired, nextTxid in retained.candidateTxids)
-            if (expired) {
-                assertEquals(original.candidateTxids, retained.candidateTxids)
-                assertEquals(original.candidateMiningFees, retained.candidateMiningFees)
-                assertEquals(original.txid, retained.txid)
-                assertEquals(original.evidence, retained.evidence)
-            }
-        }
     }
 
     @Test
@@ -370,14 +323,21 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 }
             }
         }
+        val told = mutableListOf<Pair<String, String>>()
         assertTrue(
             OnchainSendCoordinator(
                 f.store,
                 sender,
                 testDispatcher
-            ).retryOriginal(attempt.attemptId, attempt.walletId, 2uL) {}.getOrThrow() ==
+            ).retryOriginal(
+                attempt.attemptId,
+                attempt.walletId,
+                2uL,
+                onAccepted = { txid, send -> told += txid to send.attemptId },
+            ) {}.getOrThrow() ==
                 OnchainSendOutcome.Accepted(firstTxid)
         )
+        assertEquals(listOf(firstTxid to attempt.attemptId), told)
         assertEquals(0, sends)
         assertEquals(firstTxid, f.store.current()?.txid)
     }
@@ -433,6 +393,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         )
         var prepares = 0
         var broadcasts = 0
+        var releases = 0
         val sender = object : OnchainPreparedSender {
             override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend = error(
                 "not requested",
@@ -443,7 +404,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 paymentDeadlineAt: Instant?,
             ): PreparedOnchainSend {
                 prepares++
-                return PreparedOnchainSend(f.receipt(nextTxid)) {
+                return PreparedOnchainSend(f.receipt(nextTxid), discard = { releases++ }) {
                     it()
                     broadcasts++
                     OnchainSendOutcome.Accepted(nextTxid)
@@ -461,10 +422,51 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         assertTrue(result.isFailure)
         assertEquals(1, prepares)
         assertEquals(0, broadcasts)
+        assertEquals(1, releases)
         assertEquals(listOf(firstTxid), f.store.current()?.candidateTxids)
         assertEquals(firstTxid, f.store.current()?.txid)
         assertEquals(OnchainSendEvidence.Rejected, f.store.current()?.evidence)
         assertEquals("mempool min fee not met", f.store.current()?.refusalReason)
+    }
+
+    @Test
+    fun `a retry refused right before its broadcast drops only its unsent transaction`() = test {
+        val f = Fixture()
+        val attempt = f.store.recordOutcome(
+            f.unresolved().attemptId,
+            OnchainSendOutcome.Rejected(firstTxid, "mempool min fee not met"),
+            0,
+        )
+        var releases = 0
+        val sender = object : OnchainPreparedSender {
+            override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend = error(
+                "not requested",
+            )
+            override suspend fun prepareRecovery(
+                attempt: OnchainSendAttempt,
+                feeRateSatsPerVByte: ULong,
+                paymentDeadlineAt: Instant?,
+            ) = PreparedOnchainSend(f.receipt(nextTxid), discard = { releases++ }) {
+                it()
+                error("a refused transaction must not go out")
+            }
+        }
+        val steps = mutableListOf<String>()
+
+        val result = OnchainSendCoordinator(f.store, sender, testDispatcher).retryOriginal(
+            attempt.attemptId,
+            attempt.walletId,
+            2uL,
+            recheckBeforeSubmission = {
+                steps += "recheck"
+                throw OnchainSendBlockedError(attempt)
+            },
+        ) { steps += "authorize" }
+
+        assertTrue(result.exceptionOrNull()?.cause is OnchainSendBlockedError)
+        assertEquals(listOf("authorize", "recheck"), steps)
+        assertEquals(1, releases)
+        assertEquals(attempt, f.store.current())
     }
 
     @Test

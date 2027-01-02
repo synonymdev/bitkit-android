@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,18 +32,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import to.bitkit.R
+import to.bitkit.ext.DatePattern
+import to.bitkit.ext.formatted
 import to.bitkit.models.PROFILE_LINKS_MAX_COUNT
 import to.bitkit.models.isValidProfileName
 import to.bitkit.ui.components.AddLinkSheet
 import to.bitkit.ui.components.AddTagSheet
-import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.ProfileEditForm
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.components.PubkyImage
-import to.bitkit.ui.components.SecondaryButton
-import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.pubkyAppLinkErrorText
 import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
@@ -49,25 +54,43 @@ import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
+import java.time.Instant
 
+/** [onDeletionOpenChange] tells whether the screen has a deletion open, which it has no more once it is left. */
 @Composable
 fun EditProfileScreen(
     viewModel: EditProfileViewModel,
     onBackClick: () -> Unit,
     onExitProfile: () -> Unit,
+    onManageSubscriptions: () -> Unit,
+    onDeletionOpenChange: (Boolean) -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    val currentOnDeletionOpenChange by rememberUpdatedState(onDeletionOpenChange)
+    LaunchedEffect(viewModel) {
+        // Told within the tap itself, so nothing opens between it and the next frame.
+        withContext(Dispatchers.Main.immediate) {
+            viewModel.uiState.map { it.isDeletionOpen }.distinctUntilChanged()
+                .collect { currentOnDeletionOpenChange(it) }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnDeletionOpenChange(false) }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.effects.collect {
             when (it) {
                 EditProfileEffect.SaveSuccess -> onBackClick()
-                is EditProfileEffect.RemovalCompleted -> if (viewModel.isRemovalCurrent(it)) onExitProfile()
+                EditProfileEffect.DeleteSuccess,
+                EditProfileEffect.DisconnectSuccess,
+                -> onExitProfile()
             }
         }
     }
 
-    EditProfileContent(
+    Content(
         uiState = uiState,
         onBackClick = onBackClick,
         onNameChange = viewModel::onNameChange,
@@ -85,7 +108,11 @@ fun EditProfileScreen(
         onRetryDelete = viewModel::retryDeleteProfile,
         onDismissDeleteFailureDialog = viewModel::dismissDeleteFailureDialog,
         onDisconnectProfile = viewModel::disconnectProfile,
-        onLocalDisconnect = viewModel::showLocalDisconnectConfirmation,
+        onManageSubscriptions = {
+            viewModel.dismissSubscriptionsDialog()
+            onManageSubscriptions()
+        },
+        onDismissSubscriptionsDialog = viewModel::dismissSubscriptionsDialog,
         onDismissAddLinkSheet = viewModel::dismissAddLinkSheet,
         onSaveLink = viewModel::addLink,
         onDismissAddTagSheet = viewModel::dismissAddTagSheet,
@@ -94,7 +121,7 @@ fun EditProfileScreen(
 }
 
 @Composable
-internal fun EditProfileContent(
+private fun Content(
     uiState: EditProfileUiState,
     onBackClick: () -> Unit,
     onNameChange: (String) -> Unit,
@@ -112,7 +139,8 @@ internal fun EditProfileContent(
     onRetryDelete: () -> Unit,
     onDismissDeleteFailureDialog: () -> Unit,
     onDisconnectProfile: () -> Unit,
-    onLocalDisconnect: () -> Unit,
+    onManageSubscriptions: () -> Unit,
+    onDismissSubscriptionsDialog: () -> Unit,
     onDismissAddLinkSheet: () -> Unit,
     onSaveLink: (String, String) -> Unit,
     onDismissAddTagSheet: () -> Unit,
@@ -182,87 +210,81 @@ internal fun EditProfileContent(
                 onAddTag = onAddTag,
                 onSave = onSave,
                 onCancel = onBackClick,
-                isSaveEnabled = isValidProfileName(uiState.name) && uiState.linkErrors.isEmpty() && !uiState.isBusy,
+                isSaveEnabled = isValidProfileName(uiState.name) && uiState.linkErrors.isEmpty() &&
+                    !uiState.isBusy && !uiState.isRestoring,
                 topBar = topBar,
                 isSaving = uiState.isSaving,
-                isDeleting = uiState.isDeleting || uiState.isPreparingRemoval,
+                isDeleting = uiState.isDeleting,
+                isEditable = !uiState.isRestoring,
                 maxLinks = PROFILE_LINKS_MAX_COUNT,
                 avatarContent = {
                     AvatarSection(
                         imageUrl = uiState.imageUrl,
                         newAvatarUri = uiState.newAvatarUri,
                         onClick = launchPhotoPicker,
-                        enabled = !uiState.isBusy,
+                        enabled = !uiState.isBusy && !uiState.isRestoring,
                     )
                 },
                 onDelete = onDelete,
                 deleteLabel = stringResource(removal.label),
                 deleteSectionLabel = stringResource(removal.sectionLabel),
                 deleteIcon = removal.icon,
-                additionalActions = {
-                    if (uiState.canDisconnectLocally) {
-                        VerticalSpacer(16.dp)
-                        BodyS(
-                            text = stringResource(R.string.profile__disconnect_local_description),
-                            color = Colors.White64,
-                        )
-                        VerticalSpacer(12.dp)
-                        SecondaryButton(
-                            text = stringResource(R.string.profile__sign_out),
-                            enabled = !uiState.isBusy,
-                            onClick = onLocalDisconnect,
-                            modifier = Modifier.testTag("ProfileLocalDisconnect")
-                        )
-                    }
-                },
             )
         }
     }
 
     if (uiState.showDeleteDialog) {
         AppAlertDialog(
-            title = stringResource(
-                if (uiState.isLocalDisconnect) R.string.profile__sign_out_title else removal.confirmTitle
-            ),
+            title = stringResource(removal.confirmTitle),
             text = stringResource(
-                if (uiState.isLocalDisconnect) {
-                    R.string.profile__disconnect_local_description
+                if (uiState.endsSubscriptions) {
+                    R.string.profile__delete_subscriptions_description
                 } else {
                     removal.confirmDescription
                 }
             ),
             confirmText = stringResource(
-                if (uiState.isLocalDisconnect) R.string.profile__sign_out else removal.confirmText
+                if (uiState.endsSubscriptions) R.string.wallet__send_review else removal.confirmText
+            ),
+            dismissText = stringResource(
+                if (uiState.endsSubscriptions) R.string.common__cancel else R.string.common__dialog_cancel
             ),
             onConfirm = onConfirmDelete,
             onDismiss = onDismissDeleteDialog,
-            confirmTestTag = if (uiState.isLocalDisconnect) "ProfileLocalDisconnectConfirm" else "DialogConfirm",
         )
     }
 
     if (uiState.showDeleteFailureDialog) {
         AppAlertDialog(
             title = stringResource(removal.errorTitle),
-            text = stringResource(
-                if (uiState.canReviewRemoval) {
-                    R.string.profile__delete_review_description
-                } else {
-                    R.string.profile__cleanup_pending
-                }
-            ),
-            confirmText = stringResource(
-                if (uiState.canReviewRemoval) R.string.profile__review_removal else R.string.profile__sign_out
-            ),
-            dismissText = stringResource(
-                if (uiState.canReviewRemoval) R.string.profile__sign_out else R.string.common__close
-            ),
-            onConfirm = if (uiState.canReviewRemoval) onRetryDelete else onDisconnectProfile,
-            onDismiss = if (uiState.canReviewRemoval) onDisconnectProfile else onDismissDeleteFailureDialog,
+            text = stringResource(removal.errorDescription),
+            confirmText = stringResource(R.string.common__retry),
+            dismissText = stringResource(R.string.profile__sign_out),
+            onConfirm = onRetryDelete,
+            onDismiss = onDisconnectProfile,
             onDismissRequest = onDismissDeleteFailureDialog,
             properties = DialogProperties(
                 dismissOnClickOutside = true,
                 dismissOnBackPress = true,
             ),
+        )
+    }
+
+    if (uiState.showSubscriptionsDialog) {
+        val expires = uiState.subscriptionsEndAt?.let {
+            stringResource(
+                R.string.subscriptions__expires_date,
+                Instant.ofEpochMilli(it.toEpochMilliseconds()).formatted(DatePattern.DATE_FORMAT),
+            )
+        }
+        AppAlertDialog(
+            title = stringResource(removal.errorTitle),
+            text = listOfNotNull(stringResource(R.string.profile__delete_active_subscription), expires)
+                .joinToString("\n"),
+            confirmText = stringResource(R.string.profile__manage_subscriptions),
+            dismissText = stringResource(R.string.common__cancel),
+            onConfirm = onManageSubscriptions,
+            onDismiss = onDismissSubscriptionsDialog,
         )
     }
 
@@ -320,7 +342,7 @@ private fun AvatarSection(
 @Composable
 private fun Preview() {
     AppThemeSurface {
-        EditProfileContent(
+        Content(
             uiState = EditProfileUiState(
                 name = "Satoshi",
                 bio = "Authored the Bitcoin white paper",
@@ -343,7 +365,8 @@ private fun Preview() {
             onRetryDelete = {},
             onDismissDeleteFailureDialog = {},
             onDisconnectProfile = {},
-            onLocalDisconnect = {},
+            onManageSubscriptions = {},
+            onDismissSubscriptionsDialog = {},
             onDismissAddLinkSheet = {},
             onSaveLink = { _, _ -> },
             onDismissAddTagSheet = {},

@@ -7,6 +7,7 @@ import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.ClosedChannelDetails
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.SortDirection
@@ -27,15 +28,19 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.data.CacheStore
+import to.bitkit.data.HwWalletStore
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.contact
+import to.bitkit.ext.isFromHardwareWallet
 import to.bitkit.ext.isReplacedSentTransaction
 import to.bitkit.ext.matchesPaymentId
 import to.bitkit.ext.nowMillis
@@ -71,7 +76,9 @@ class ActivityRepo @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val blocktankRepo: BlocktankRepo,
     private val cacheStore: CacheStore,
+    private val hwWalletStore: HwWalletStore,
     private val transferRepo: TransferRepo,
+    private val connectionRecovery: WalletConnectionRecovery,
     private val clock: Clock,
 ) {
     val isSyncingLdkNodePayments = MutableStateFlow(false)
@@ -306,12 +313,17 @@ class ActivityRepo @Inject constructor(
             // Only a deletion can drop tags, via the cascade. A plain upsert leaves the tag set untouched,
             // so it must not trigger a rewrite of the backups that carry tags.
             notifyActivitiesChanged(tagsChanged = snapshot.removedActivities)
-            snapshot.activities
+            // A contact that can't be set stays kept for the wallet's next change: it must not hold its payments back.
+            val isLinked = linkKeptContacts(snapshot.activities).getOrDefault(true)
+            if (!isLinked) return@runSuspendCatching snapshot.activities
+            // Read again, as the caller goes on showing these rows until the wallet's next change.
+            getActivities(walletId, ActivityFilter.ONCHAIN).getOrDefault(snapshot.activities)
         }.onFailure {
             Logger.error("Failed to persist hardware activities for '$walletId'", it, context = TAG)
         }
     }
 
+    /** Deletes the wallet's activities. The contacts kept for its payments stay, see [replaceHardwareContacts]. */
     suspend fun deleteForWallet(walletId: String): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
             val deleted = coreService.activity.deleteByWalletId(walletId)
@@ -561,7 +573,7 @@ class ActivityRepo @Inject constructor(
 
     suspend fun contactActivities(publicKey: String): Result<List<Activity>> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val normalizedKey = PubkyPublicKeyFormat.normalized(publicKey) ?: publicKey
+            val normalizedKey = PubkyPublicKeyFormat.normalizedStored(publicKey) ?: publicKey
             val matches = getActivities(
                 walletId = null,
                 filter = ActivityFilter.ALL,
@@ -584,13 +596,34 @@ class ActivityRepo @Inject constructor(
         forPaymentId: String,
         syncLdkPayments: Boolean = true,
         walletId: String = WalletScope.default,
+    ): Result<Unit> = writeContact(contactPublicKey, forPaymentId, syncLdkPayments, walletId, isOnlyIfNone = false)
+
+    /** Like [setContact] for a payment of this wallet that is recorded, unless it has a contact by then. */
+    suspend fun setContactIfNone(contactPublicKey: String, forPaymentId: String): Result<Unit> = writeContact(
+        contactPublicKey,
+        forPaymentId,
+        syncLdkPayments = false,
+        walletId = WalletScope.default,
+        isOnlyIfNone = true,
+    )
+
+    /**
+     * Sets the contact as [setContact] says. With [isOnlyIfNone] it goes onto the row as that is then, as Spark or the
+     * node can settle the payment since it was read, and only where it has none, as onto each of its replacements.
+     */
+    private suspend fun writeContact(
+        contactPublicKey: String,
+        forPaymentId: String,
+        syncLdkPayments: Boolean,
+        walletId: String,
+        isOnlyIfNone: Boolean,
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
             if (syncLdkPayments) {
                 syncLdkNodePayments().getOrThrow()
             }
 
-            val normalizedKey = PubkyPublicKeyFormat.normalized(contactPublicKey) ?: contactPublicKey
+            val normalizedKey = PubkyPublicKeyFormat.normalizedStored(contactPublicKey) ?: contactPublicKey
             val activity = findActivityForPaymentId(forPaymentId, syncLdkPayments, walletId)
             if (activity == null) {
                 Logger.warn(
@@ -600,15 +633,23 @@ class ActivityRepo @Inject constructor(
                 return@runCatching
             }
             val updatedAt = nowTimestamp().epochSecond.toULong()
-            val updatedActivity = if (PubkyPublicKeyFormat.matches(activity.contact(), normalizedKey)) {
-                activity
-            } else {
-                activity.withContact(normalizedKey, updatedAt).also {
+            val updatedActivity = when {
+                PubkyPublicKeyFormat.matches(activity.contact(), normalizedKey) -> activity
+                isOnlyIfNone -> {
+                    val id = activity.rawId()
+                    if (!coreService.activity.setStoredContactIfNone(id, walletId, normalizedKey)) return@runCatching
+                    notifyActivitiesChanged()
+                    activity.withContact(normalizedKey, updatedAt)
+                }
+
+                else -> activity.withContact(normalizedKey, updatedAt).also {
                     updateActivity(it.rawId(), it).getOrThrow()
                 }
             }
-            cacheStore.setActivityContactDetached(activity.rawId(), walletId, detached = false)
-            updateReplacementContactIfNeeded(updatedActivity, normalizedKey, updatedAt, walletId)
+            // The user can have removed the contact since it was set.
+            cacheStore.setActivityContact(activity.rawId(), walletId, normalizedKey, keepsRemoval = isOnlyIfNone)
+            updateReplacementContactIfNeeded(updatedActivity, normalizedKey, updatedAt, walletId, isOnlyIfNone)
+            notifyHardwareContactChanged(walletId)
         }.onFailure {
             Logger.error("Failed to set contact for payment '$forPaymentId'", it, context = TAG)
         }
@@ -634,14 +675,20 @@ class ActivityRepo @Inject constructor(
             }
             if (activity.contact() == null) return@runCatching
 
-            cacheStore.setActivityContactDetached(activity.rawId(), walletId, detached = true)
+            cacheStore.setActivityContact(activity.rawId(), walletId, contact = null)
             val updatedAt = nowTimestamp().epochSecond.toULong()
             val updatedActivity = activity.withContact(null, updatedAt)
             updateActivity(updatedActivity.rawId(), updatedActivity).getOrThrow()
             updateReplacementContactIfNeeded(updatedActivity, null, updatedAt, walletId)
+            notifyHardwareContactChanged(walletId)
         }.onFailure {
             Logger.error("Failed to clear contact for payment '$forPaymentId'", it, context = TAG)
         }
+    }
+
+    // The metadata backup carries a hardware payment's contact with its tags, as its activity is in no backup.
+    private fun notifyHardwareContactChanged(walletId: String) {
+        if (walletId != WalletScope.default) notifyActivitiesChanged(tagsChanged = true)
     }
 
     private suspend fun updateReplacementContactIfNeeded(
@@ -649,6 +696,7 @@ class ActivityRepo @Inject constructor(
         normalizedKey: String?,
         updatedAt: ULong,
         walletId: String = WalletScope.default,
+        isOnlyIfNone: Boolean = false,
     ) {
         if (activity !is Activity.Onchain || activity.v1.doesExist || activity.v1.txType != PaymentType.SENT) return
 
@@ -657,6 +705,12 @@ class ActivityRepo @Inject constructor(
             .filter { activity.v1.txId in it.v1.boostTxIds }
             .filterNot { PubkyPublicKeyFormat.matches(it.v1.contact, normalizedKey) }
             .forEach {
+                if (isOnlyIfNone && normalizedKey != null) {
+                    if (coreService.activity.setStoredContactIfNone(it.rawId(), walletId, normalizedKey)) {
+                        notifyActivitiesChanged()
+                    }
+                    return@forEach
+                }
                 val updatedReplacement = Activity.Onchain(it.v1.copy(contact = normalizedKey, updatedAt = updatedAt))
                 updateActivity(updatedReplacement.rawId(), updatedReplacement).getOrThrow()
             }
@@ -675,7 +729,8 @@ class ActivityRepo @Inject constructor(
         return getActivityByPaymentId(forPaymentId, walletId)
     }
 
-    private suspend fun getActivityByPaymentId(
+    /** The activity for [forPaymentId], a payment hash, activity ID or on-chain txid. */
+    suspend fun getActivityByPaymentId(
         forPaymentId: String,
         walletId: String = WalletScope.default,
     ): Activity? = coreService.activity.getActivity(forPaymentId, walletId)
@@ -696,6 +751,98 @@ class ActivityRepo @Inject constructor(
             Logger.error("Failed to save pending message for payment '$paymentHash'", it, context = TAG)
         }
     }
+
+    /** Keeps [note] for the payment of [invoice], whose description had no room for it, so its activity shows it. */
+    suspend fun keepRequestNote(invoice: String, note: String): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            cacheStore.addPaykitRequestNote(Bolt11Invoice.fromStr(invoice).paymentHash(), note)
+        }.onFailure {
+            Logger.warn("Failed to keep the note of a payment request", it, context = TAG)
+        }
+    }
+
+    /** Shows [note], a paid request's, on the payment [paymentHash], whose invoice may have had no room for it. */
+    suspend fun setRequestNote(paymentHash: String, note: String): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            cacheStore.addPaykitRequestNote(paymentHash, note)
+            if (coreService.activity.setStoredNoteIfEmpty(paymentHash, WalletScope.default, note)) {
+                notifyActivitiesChanged()
+            }
+        }.onFailure {
+            Logger.warn("Failed to show the note of a paid request", it, context = TAG)
+        }
+    }
+
+    /**
+     * Shows [publicKey] on the activity of [paymentId], a payment made through Paykit. Spark can record its row only
+     * after Paykit reports the payment, or write it from what it read before, so the contact is always kept for it
+     * too. A contact the user set or removed stays as it is. A node that isn't running is never waited for, as what
+     * Paykit tells next waits for this: its payments take the kept contact once it runs.
+     */
+    suspend fun setPaymentContact(publicKey: String, paymentId: String): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            // Kept before the row is read, so one written from then on has its contact either way.
+            cacheStore.addPaykitPaymentContact(paymentId, PubkyPublicKeyFormat.normalizedStored(publicKey) ?: publicKey)
+            val activity = getActivityByPaymentId(paymentId) ?: getHardwareActivityByPaymentId(paymentId)
+            if (activity != null && (activity.contact() != null || isContactDetached(activity))) {
+                return@runSuspendCatching
+            }
+            val walletId = activity?.walletId() ?: WalletScope.default
+            val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+            writeContact(
+                publicKey,
+                forPaymentId = paymentId,
+                syncLdkPayments = walletId == WalletScope.default && isNodeRunning,
+                walletId = walletId,
+                isOnlyIfNone = true,
+            ).getOrThrow()
+        }
+    }
+
+    /**
+     * Drops the contacts kept for Paykit payments whose activity has one or had it removed by the user. Only for before
+     * Spark connects, as it writes an activity from what it read before, which may have had no contact yet. Those of a
+     * hardware wallet's payments stay, as its activities can go and come back.
+     */
+    suspend fun dropSettledPaymentContacts(): Unit = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val cache = cacheStore.data.first()
+            if (cache.paykitPaymentContacts.isEmpty()) return@runSuspendCatching
+            val settled = cache.paykitPaymentContacts.keys.filterTo(mutableSetOf()) { paymentId ->
+                val activity = getActivityByPaymentId(paymentId) ?: return@filterTo false
+                activity.contact() != null || cache.isContactDetached(activity.rawId(), activity.walletId())
+            }
+            if (settled.isNotEmpty()) cacheStore.removePaykitPaymentContacts(settled)
+        }.onFailure {
+            Logger.warn("Failed to drop kept payment contacts", it, context = TAG)
+        }
+    }
+
+    private suspend fun getHardwareActivityByPaymentId(paymentId: String): Activity? =
+        (coreService.activity.getWalletIds() - WalletScope.default)
+            .firstNotNullOfOrNull { getActivityByPaymentId(paymentId, walletId = it) }
+
+    /**
+     * Sets the contacts kept for payments a hardware wallet shows only now: those a backup or another device brought,
+     * and those Paykit reported paid. Returns whether it set any, or a failure if one couldn't be.
+     */
+    private suspend fun linkKeptContacts(activities: List<Activity>): Result<Boolean> {
+        val cache = cacheStore.data.first()
+        if (cache.hwActivityContacts.isEmpty() && cache.paykitPaymentContacts.isEmpty()) return Result.success(false)
+        val results = mutableListOf<Result<Unit>>()
+        for (payment in activities.filterIsInstance<Activity.Onchain>().filter { it.v1.contact == null }) {
+            val publicKey = cache.hwActivityContacts[payment.scopedId()]
+                ?: cache.paykitPaymentContacts[payment.v1.txId.lowercase()]
+                    .takeIf { payment.v1.txType == PaymentType.SENT }
+            if (publicKey == null || isContactDetached(payment)) continue
+            results += setContact(publicKey, payment.v1.id, syncLdkPayments = false, walletId = payment.v1.walletId)
+        }
+        val failure = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+        return if (failure == null) Result.success(results.isNotEmpty()) else Result.failure(failure)
+    }
+
+    private suspend fun isContactDetached(activity: Activity): Boolean =
+        cacheStore.data.first().isContactDetached(activity.rawId(), activity.walletId())
 
     suspend fun clearPendingLightningMessage(paymentHash: String): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
@@ -862,17 +1009,54 @@ class ActivityRepo @Inject constructor(
         }
     }
 
-    suspend fun upsertActivity(activity: Activity): Result<Unit> = withContext(bgDispatcher) {
-        runCatching {
-            val id = activity.rawId()
-            if (cacheStore.data.first().isActivityDeleted(id, activity.walletId())) {
-                Logger.debug("Activity $id was deleted, skipping", context = TAG)
-                return@withContext Result.failure(ActivityDeletedError(id))
+    /** Saves [activity], unless the wallet it is saved for is wiped before its row is written. */
+    suspend fun upsertActivity(activity: Activity): Result<Unit> {
+        // None while a migration sets the wallet up, whose rows are saved as they come.
+        val walletGeneration = connectionRecovery.currentGeneration()
+        return withContext(bgDispatcher) {
+            runCatching {
+                val id = activity.rawId()
+                if (cacheStore.data.first().isActivityDeleted(id, activity.walletId())) {
+                    Logger.debug("Activity $id was deleted, skipping", context = TAG)
+                    return@withContext Result.failure(ActivityDeletedError(id))
+                }
+                coreService.activity.upsert(activity) {
+                    walletGeneration == null || connectionRecovery.isCurrentGeneration(walletGeneration)
+                }
+                notifyActivitiesChanged()
+            }.onFailure {
+                Logger.error("upsertActivity error", it, context = TAG)
             }
-            coreService.activity.upsert(activity)
-            notifyActivitiesChanged()
+        }
+    }
+
+    /** Marks the stored Lightning send [id] failed while it is still pending; its status after it, null without one. */
+    suspend fun failPendingLightningSend(id: String): Result<PaymentState?> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            coreService.activity.failPendingLightningSend(id).also { notifyActivitiesChanged() }
         }.onFailure {
-            Logger.error("upsertActivity error", it, context = TAG)
+            Logger.error("failPendingLightningSend error for ID: $id", it, context = TAG)
+        }
+    }
+
+    /**
+     * Saves [activity] of the open wallet, unless there is one with its ID or the user deleted that. Saves none while
+     * the wallet is wiped, nor once it was.
+     */
+    suspend fun insertMissing(activity: Activity): Result<Unit> {
+        val walletGeneration = connectionRecovery.currentGeneration() ?: return Result.success(Unit)
+        return withContext(bgDispatcher) {
+            runSuspendCatching {
+                if (cacheStore.data.first().isActivityDeleted(activity.rawId(), activity.walletId())) {
+                    return@runSuspendCatching
+                }
+                val isInserted = coreService.activity.insertMissing(listOf(activity)) {
+                    connectionRecovery.isCurrentGeneration(walletGeneration)
+                }
+                if (isInserted) notifyActivitiesChanged()
+            }.onFailure {
+                Logger.error("Failed to insert a missing activity", it, context = TAG)
+            }
         }
     }
 
@@ -1014,19 +1198,7 @@ class ActivityRepo @Inject constructor(
                     .filter { it.walletId != WalletScope.default }
                 if (hardwareTags.isEmpty()) return@runSuspendCatching emptyList()
 
-                val onchainByScopedId = coreService.activity.get(
-                    walletId = null,
-                    filter = ActivityFilter.ONCHAIN,
-                    txType = null,
-                    tags = null,
-                    search = null,
-                    minDate = null,
-                    maxDate = null,
-                    limit = null,
-                    sortDirection = null,
-                )
-                    .filterIsInstance<Activity.Onchain>()
-                    .associateBy { it.v1.walletId to it.v1.id }
+                val onchainByScopedId = getOnchainOfAllWallets().associateBy { it.v1.walletId to it.v1.id }
 
                 hardwareTags.mapNotNull { tag ->
                     val activity = onchainByScopedId[tag.walletId to tag.activityId] ?: return@mapNotNull null
@@ -1036,6 +1208,87 @@ class ActivityRepo @Inject constructor(
                 Logger.error("getHardwareTagsAsPreActivityMetadata error", it, context = TAG)
             }
         }
+
+    private suspend fun getOnchainOfAllWallets(): List<Activity.Onchain> = coreService.activity.get(
+        walletId = null,
+        filter = ActivityFilter.ONCHAIN,
+        txType = null,
+        tags = null,
+        search = null,
+        minDate = null,
+        maxDate = null,
+        limit = null,
+        sortDirection = null,
+    ).filterIsInstance<Activity.Onchain>()
+
+    /**
+     * The contacts of hardware wallets' payments by scoped activity ID, for the metadata backup: those the payments
+     * have, and those kept for payments a wallet has yet to show.
+     */
+    suspend fun getHardwareContacts(): Result<Map<String, String>> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val kept = cacheStore.data.first().hwActivityContacts
+            // Without a hardware wallet no payment is one's, which spares reading them all at every metadata backup.
+            if (hwWalletStore.loadKnownDevices().isEmpty()) return@runSuspendCatching kept
+            kept + getOnchainOfAllWallets().filter { it.isFromHardwareWallet() }.contacts()
+        }.onFailure {
+            Logger.error("Failed to read the contacts of hardware payments", it, context = TAG)
+        }
+    }
+
+    /**
+     * Sets [contacts], as [getHardwareContacts] gives them, on the hardware payments without one, and keeps those of
+     * payments still to be shown. A contact the user set or removed here stays that way, also once its payment is
+     * stored anew. One the user [removed] on another device is kept no longer unless its payment shows it here.
+     */
+    suspend fun keepHardwareContacts(
+        contacts: Map<String, String>,
+        removed: Set<String>,
+    ): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val gone = removed intersect cacheStore.data.first().hwActivityContacts.keys
+            if (contacts.isEmpty() && gone.isEmpty()) return@runSuspendCatching
+            val shown = getOnchainOfAllWallets().filter { it.scopedId() in contacts || it.scopedId() in gone }
+            val own = shown.contacts()
+            cacheStore.keepHwActivityContacts(contacts + own, removed = gone - own.keys)
+            linkKeptContacts(shown).getOrThrow()
+            Unit
+        }.onFailure {
+            Logger.error("Failed to keep the contacts of hardware payments", it, context = TAG)
+        }
+    }
+
+    /** Moves the contacts kept under a wallet's older ID with its tags. */
+    suspend fun moveHardwareContacts(fromWalletId: String, toWalletId: String): Result<Unit> =
+        withContext(bgDispatcher) {
+            runSuspendCatching {
+                val shown = getOnchainOfAllWallets().filter { it.walletId() == toWalletId }
+                val isMoved = cacheStore.moveHwActivityContacts(fromWalletId, toWalletId, shown.contacts())
+                if (!isMoved) return@runSuspendCatching
+                notifyActivitiesChanged(tagsChanged = true)
+                linkKeptContacts(shown).getOrThrow()
+                Unit
+            }.onFailure {
+                Logger.error("Failed to move the payment contacts of '$fromWalletId'", it, context = TAG)
+            }
+        }
+
+    /**
+     * Replaces the contacts kept for the payments of a wallet that is removed with [contacts]: those it showed if its
+     * data is kept, by the ID it is found under again.
+     */
+    suspend fun replaceHardwareContacts(walletId: String, contacts: Map<String, String>): Result<Unit> =
+        withContext(bgDispatcher) {
+            runSuspendCatching {
+                cacheStore.replaceHwActivityContacts(walletId, contacts)
+                notifyActivitiesChanged(tagsChanged = true)
+            }.onFailure {
+                Logger.error("Failed to replace the payment contacts of '$walletId'", it, context = TAG)
+            }
+        }
+
+    private fun List<Activity.Onchain>.contacts(): Map<String, String> =
+        mapNotNull { payment -> payment.v1.contact?.let { payment.scopedId() to it } }.toMap()
 
     /**
      * The slice of the metadata backup's tag data that belongs to [walletId], built the same way the
@@ -1142,7 +1395,8 @@ class ActivityRepo @Inject constructor(
     /**
      * Merges [stored], an activity backup another device on the same wallet stored, without replacing anything here:
      * activities missing here are added unless deleted here, a Lightning activity without a note takes the stored
-     * note, and the stored tags and closed channels are added to the ones here. Returns whether anything changed.
+     * note, a payment without a contact the stored one unless the user removed it here, and the stored tags and closed
+     * channels are added to the ones here. Returns whether anything changed.
      */
     suspend fun mergeStoredBackup(stored: ActivityBackupV1): Result<Boolean> = withContext(bgDispatcher) {
         runSuspendCatching {
@@ -1199,9 +1453,17 @@ class ActivityRepo @Inject constructor(
                         own == null && remote in missing && remote.v1.crossChain != null
                 }
                 .filter { coreService.activity.setStoredSettledUsdtDelivery(it.v1) }
-            if (noted.isNotEmpty() || settled.isNotEmpty()) notifyActivitiesChanged()
-            missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty() || noted.isNotEmpty() ||
-                settled.isNotEmpty()
+            // Only the device that made a payment knows whom it paid. A payment sync can store a missing one first too.
+            val linked = stored.activities.filter { remote ->
+                val contact = remote.contact() ?: return@filter false
+                val id = localIdByStoredId[remote.scopedId()] ?: remote.rawId()
+                val own = local[scopedActivityId(remote.walletId(), id)]
+                (own != null || remote in missing) && own?.contact() == null &&
+                    !cache.isContactDetached(id, remote.walletId()) &&
+                    coreService.activity.setStoredContactIfNone(id, remote.walletId(), contact)
+            }
+            if (noted.isNotEmpty() || settled.isNotEmpty() || linked.isNotEmpty()) notifyActivitiesChanged()
+            listOf(missing, tags, channels, noted, settled, linked).any { it.isNotEmpty() }
         }
     }
 

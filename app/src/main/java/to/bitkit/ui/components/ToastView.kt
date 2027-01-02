@@ -1,6 +1,7 @@
 package to.bitkit.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -26,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -77,6 +79,7 @@ fun ToastView(
     modifier: Modifier = Modifier,
     hazeState: HazeState = rememberHazeState(blurEnabled = true),
     hazeStyle: HazeStyle = CupertinoMaterials.thin(containerColor = toast.tintColor()),
+    paymentLabel: String? = null,
     onDragStart: () -> Unit = {},
     onDragEnd: () -> Unit = {},
 ) {
@@ -197,6 +200,13 @@ fun ToastView(
                         color = tintColor,
                     )
                 }
+                paymentLabel?.let { label ->
+                    Caption(
+                        text = label,
+                        color = Colors.White,
+                        maxLines = 1,
+                    )
+                }
                 toast.description?.let { description ->
                     Caption(
                         text = description,
@@ -235,6 +245,9 @@ fun ToastView(
 @Composable
 private fun ToastHost(
     toast: Toast?,
+    canShow: (Toast) -> Boolean,
+    onShown: (Toast) -> Unit,
+    paymentLabel: (Toast.EarlierPayment) -> String?,
     hazeState: HazeState,
     onDismiss: () -> Unit,
     onDragStart: () -> Unit = {},
@@ -250,10 +263,19 @@ private fun ToastHost(
         contentAlignment = Alignment.TopCenter,
         label = "toastAnimation",
     ) {
-        if (it != null) {
+        // Recheck privacy inside the animation, including the message that is fading out.
+        if (it != null && canShow(it)) {
+            // Not before it slid in. One that leaves before that reports the state it was on its way to.
+            val isIn = with(transition) { currentState == EnterExitState.Visible && targetState == currentState }
+            LaunchedEffect(it, isIn) { if (isIn) onShown(it) }
             ToastView(
                 toast = it,
-                onDismiss = onDismiss,
+                paymentLabel = it.earlierPayment?.let(paymentLabel),
+                onDismiss = {
+                    // Whoever swipes it away saw it, also while it slides in.
+                    onShown(it)
+                    onDismiss()
+                },
                 hazeState = hazeState,
                 onDragStart = onDragStart,
                 onDragEnd = onDragEnd
@@ -267,6 +289,9 @@ fun ToastOverlay(
     toast: Toast?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    canShow: (Toast) -> Boolean = { true },
+    onShown: (Toast) -> Unit = {},
+    paymentLabel: (Toast.EarlierPayment) -> String? = { null },
     hazeState: HazeState = rememberHazeState(blurEnabled = true),
     onDragStart: () -> Unit = {},
     onDragEnd: () -> Unit = {},
@@ -277,6 +302,9 @@ fun ToastOverlay(
     ) {
         ToastHost(
             toast = toast,
+            canShow = canShow,
+            onShown = onShown,
+            paymentLabel = paymentLabel,
             hazeState = hazeState,
             onDismiss = onDismiss,
             onDragStart = onDragStart,

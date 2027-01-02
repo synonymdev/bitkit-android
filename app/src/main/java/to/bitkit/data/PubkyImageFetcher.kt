@@ -9,7 +9,7 @@ import coil3.fetch.FetchResult
 import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.request.Options
-import com.synonym.paykit.PaykitException
+import com.synonym.bitkitcore.PubkyException
 import okio.Buffer
 import org.json.JSONObject
 import to.bitkit.ext.nowMs
@@ -163,7 +163,7 @@ class PubkyImageFailureCache(
     }
 
     private fun Throwable.isPermanentImageFailure(): Boolean = generateSequence(this) { it.cause }.any {
-        it is PubkyFileNotFoundError || it is PaykitException.NotFound || it is PaykitException.Protocol
+        it is PubkyFileNotFoundError || it is PubkyException.InvalidInput
     }
 
     private class Failure(val error: Throwable, val expiresAtMillis: Long?)

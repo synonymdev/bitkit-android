@@ -10,7 +10,9 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -19,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -69,6 +73,7 @@ import to.bitkit.utils.Bip21Utils
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.measured
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -115,6 +120,20 @@ class WalletRepo @Inject constructor(
     private val balanceMutex = Mutex()
     private var hasLiveBalance = false
 
+    /** How often [dropSparkSplit] ran, so that balances read before it aren't shown after it. */
+    @Volatile
+    private var sparkSplitForgets = 0
+
+    /**
+     * How many syncs of the node had begun as the last move of money between Savings and Spark ended, [NO_SPARK_MOVE]
+     * before the first one. Until a later sync succeeds, Savings can be from before it and Spark's balance from after.
+     */
+    private val syncsBeforeSparkMoveEnd = MutableStateFlow(NO_SPARK_MOVE)
+
+    /** How many moves of money between Savings and Spark are under way, changed under [balanceMutex]. */
+    @Volatile
+    private var sparkMovesUnderWay = 0
+
     private var eventSyncJob: Job? = null
     private val receiveStateMutex = Mutex()
     private val receiveUpdateStatusLock = Any()
@@ -123,6 +142,12 @@ class WalletRepo @Inject constructor(
     private var receiveCacheValidationFailed = false
     private var pendingReceiveValidation: String? = null
     private var committedReceiveBip21 = ""
+
+    // Held while an address is prepared, so a request sent meanwhile gets that one and joins its backup.
+    private val requestAddressMutex = Mutex()
+
+    /** The backup started for each address of a request that wasn't sent yet, by the address. */
+    private val requestAddressUploads = ConcurrentHashMap<String, Deferred<Boolean>>()
 
     init {
         repoScope.launch {
@@ -157,6 +182,26 @@ class WalletRepo @Inject constructor(
             }
         }
         repoScope.launch {
+            // A channel payment changes Spending, which is otherwise read again only after the node's next sync.
+            // Payments that come during a read share the next one.
+            lightningRepo.nodeEventUpdates
+                .filter { it.event is Event.PaymentSuccessful || it.event is Event.PaymentReceived }
+                .conflate()
+                // A child per read: one that a wallet change cancels leaves the collection running.
+                .collect { coroutineScope { launch { syncBalances(isAfterPayment = true) } } }
+        }
+        repoScope.launch {
+            // Moves that end during one pass share the next one.
+            syncsBeforeSparkMoveEnd.filter { it != NO_SPARK_MOVE }.collect { syncs ->
+                // One in progress isn't made longer, as a payment can wait for it.
+                lightningRepo.lightningState.first { !it.isSyncingWallet }
+                // The node tries again after one that fails, and one that anything else asked for counts too.
+                if (!hasSyncedSinceSparkMove()) lightningRepo.syncAsync()
+                lightningRepo.syncRuns.first { it.lastSucceeded > syncs }
+                coroutineScope { launch { syncBalances() } }
+            }
+        }
+        repoScope.launch {
             hwWalletRepo.wallets.collect { wallets ->
                 _balanceState.update { state -> state.copy(hardwareWallets = wallets.map { it.toBalance() }) }
             }
@@ -176,10 +221,12 @@ class WalletRepo @Inject constructor(
         }
         repoScope.launch {
             // The read balance too, as sends use it: it can come back to the shown one while that stays the same. An
-            // exit's start or end changes what Spending counts with no balance change.
+            // exit's start or end changes what Spending counts with no balance change. A read since Spark's first
+            // sync can bring the balance it read before, which isn't shown until then.
             val spark = sparkRepo.state
                 .map {
-                    (it.isReady to it.isExiting) to listOf(it.balanceSats, it.shownBalanceSats, it.pendingDepositSats)
+                    Triple(it.isReady, it.hasReadSinceSync, it.isExiting) to
+                        listOf(it.balanceSats, it.shownBalanceSats, it.pendingDepositSats)
                 }
                 .distinctUntilChanged()
             // Funding reaching the exit changes what it brings to savings with no Spark balance change.
@@ -189,7 +236,14 @@ class WalletRepo @Inject constructor(
             // Retry refreshes walletState after a keychain failure. Observe it so recovery also
             // refreshes Spending when the Spark and exit balances have not changed again.
             val hasWallet = walletState.map { it.walletExists }.distinctUntilChanged()
-            combine(spark, exit, hasWallet) { _, _, exists -> exists }.collect { exists ->
+            val changes = combine(spark, exit, hasWallet) { _, _, exists -> exists }
+            // Beside the syncs, as each one waits for the node while that starts.
+            launch {
+                changes.collect { exists ->
+                    if (exists) coroutineScope { launch { showSparkBalanceBeforeNode() } }
+                }
+            }
+            changes.collect { exists ->
                 if (exists) coroutineScope { launch { syncBalances() } }
             }
         }
@@ -527,7 +581,7 @@ class WalletRepo @Inject constructor(
         val result = measured(label = "Sync $sourceLabel", context = TAG, slowThreshold = SLOW_SYNC_THRESHOLD) {
             syncBalances()
             lightningRepo.sync().onSuccess {
-                syncBalances()
+                if (it == LightningRepo.SyncRun.Synced) syncBalances()
             }.onFailure {
                 if (it is TimeoutCancellationException) {
                     syncBalances()
@@ -538,25 +592,57 @@ class WalletRepo @Inject constructor(
         val endHeight = lightningRepo.lightningState.value.block()?.height
         Logger.debug("Sync $sourceLabel completed at block height=$endHeight", context = TAG)
 
-        result
+        result.map { }
     }
 
-    /** Re-derives the Spending limit from the published channels, without the balances call of [syncBalances]. */
-    fun refreshMaxSendLightning() {
-        _balanceState.update {
-            val state = lightningRepo.lightningState.value
-            if (!state.nodeLifecycleState.isRunning()) return@update it
-            val maxSendSats = maxOf(state.channels.totalNextOutboundHtlcLimitSats(), sparkRepo.state.value.sendableSats)
-            it.copy(maxSendLightningSats = maxSendSats)
+    /**
+     * Re-derives the Spending limit from the published channels and Spark, without the balances call of
+     * [syncBalances]. While the node isn't running only Spark tells what it is, once it is ready. Returns the balances
+     * with that limit, as a full read that began earlier can publish an older one right after.
+     */
+    fun refreshMaxSendLightning(): BalanceState = _balanceState.updateAndGet {
+        val state = lightningRepo.lightningState.value
+        val spark = sparkRepo.state.value
+        val maxSendSats = when {
+            state.nodeLifecycleState.isRunning() ->
+                maxOf(state.channels.totalNextOutboundHtlcLimitSats(), spark.sendableSats)
+
+            spark.isReady -> spark.sendableSats
+            else -> return@updateAndGet it
         }
+        it.copy(maxSendLightningSats = maxSendSats)
     }
 
-    suspend fun syncBalances() {
+    /**
+     * [isAfterPayment] keeps the shown savings limits, see [DeriveBalanceStateUseCase.invoke], and reads nothing
+     * before there is a live balance: the start reads it, and a full read here could hold up the payment's handling.
+     */
+    suspend fun syncBalances(isAfterPayment: Boolean = false) {
         vssClients.withWallet {
             balanceSyncMutex.withLock {
-                val result = deriveBalanceStateUseCase()
+                // Both under the lock: a payment during the first read is read after it, from what that read showed.
+                if (isAfterPayment && !hasLiveBalance) return@withLock
+                val forgets = sparkSplitForgets
+                // After it, so money that moves from here on is noticed below.
+                val isSynced = hasSyncedSinceSparkMove()
+                val result = deriveBalanceStateUseCase(_balanceState.value.takeIf { isAfterPayment })
                 val channels = lightningRepo.lightningState.value.channels
                 balanceMutex.withLock publish@{
+                    // Money that moves can be in them twice or not at all until the node synced after that, so the next
+                    // read then shows it. They aren't kept either, as the app can be closed before.
+                    val isMoving = sparkMovesUnderWay > 0 || forgets != sparkSplitForgets || !isSynced
+                    if (isMoving) {
+                        result.onSuccess {
+                            // What can be sent is no part of the total, so it doesn't wait.
+                            val shown = _balanceState.value.copy(
+                                maxSendLightningSats = it.maxSendLightningSats,
+                                maxSendOnchainSats = it.maxSendOnchainSats,
+                                channelFundableBalance = it.channelFundableBalance,
+                            )
+                            publishBalance(shown, channels)
+                            return@publish
+                        }
+                    }
                     val balance = result.getOrElse {
                         if (it is CancellationException) throw it
                         if (it is NodeNotRunningError || it is NodeRunTimeoutError) {
@@ -575,17 +661,67 @@ class WalletRepo @Inject constructor(
         }
     }
 
+    /**
+     * Shows Spark's balance at once while the node isn't running, which [syncBalances] can wait for. Only where the
+     * shown balance is known to include Spark's part and no exit moves that to savings, and once Spark's balance was
+     * read since it synced, as that can read 0 before. The hardware balances stay as shown, as they can be unread this
+     * early.
+     */
+    private suspend fun showSparkBalanceBeforeNode() = vssClients.withWallet {
+        balanceMutex.withLock {
+            if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return@withLock
+            // Its money is on its way to savings, also when it ends before the app opens again.
+            if (isSparkExiting()) return@withLock dropSparkSplit()
+            if (!sparkRepo.state.value.hasReadSinceSync) return@withLock
+            val shown = _balanceState.value
+            val updated = updateSparkBalance(shown)?.takeIf { it.sparkBalanceSats != null } ?: return@withLock
+            if (updated == shown) return@withLock
+            cacheBalance(updated)
+            publishBalance(updated, previousChannels = null, keepsShownHardware = true)
+        }
+    }
+
+    /**
+     * Call right before money goes out between Savings and Spark, not before its quote, which can stay unanswered, and
+     * [endSparkMove] once that call ended, however it did: the shown balance then waits for the node's next sync, which
+     * is asked for, as adding Spark's new balance to Savings from before would count that money twice or not at all. Of
+     * balances read in between only what can be sent is shown, and none are kept.
+     */
+    suspend fun beginSparkMove() = forgetSparkSplit(sparkMoves = 1)
+
+    suspend fun endSparkMove() = forgetSparkSplit(sparkMoves = -1)
+
+    private suspend fun forgetSparkSplit(sparkMoves: Int) = withContext(NonCancellable) {
+        balanceMutex.withLock {
+            // One that a wipe overtook counts no more as it ends.
+            sparkMovesUnderWay = (sparkMovesUnderWay + sparkMoves).coerceAtLeast(0)
+            // Before the split goes, as a read that begins after that has to see it.
+            if (sparkMoves < 0) syncsBeforeSparkMoveEnd.value = lightningRepo.syncRuns.value.began
+            dropSparkSplit()
+        }
+    }
+
+    private fun hasSyncedSinceSparkMove() =
+        lightningRepo.syncRuns.value.lastSucceeded > syncsBeforeSparkMoveEnd.value
+
+    /** The caller holds [balanceMutex]. */
+    private suspend fun dropSparkSplit() {
+        sparkSplitForgets++
+        _balanceState.update { it.withoutSparkSplit() }
+        runSuspendCatching {
+            cacheStore.update { it.copy(balance = it.balance?.withoutSparkSplit()) }
+        }.onFailure { Logger.warn("Failed to save the balance without its Spark part", it, context = TAG) }
+    }
+
+    private fun isSparkExiting() = sparkRepo.state.value.isExiting || sparkExitRepo.state.value.isExiting
+
     private fun updateSparkBalance(balance: BalanceState): BalanceState? {
         val spark = sparkRepo.state.value
         if (!spark.isReady) return null
         val included = balance.sparkBalanceSats
         val pending = balance.sparkPendingDepositSats
-        if (included == null || pending == null || spark.isExiting || sparkExitRepo.state.value.isExiting) {
-            return balance.copy(
-                maxSendLightningSats = spark.sendableSats,
-                sparkBalanceSats = null,
-                sparkPendingDepositSats = null,
-            )
+        if (included == null || pending == null || isSparkExiting()) {
+            return balance.withoutSparkSplit().copy(maxSendLightningSats = spark.sendableSats)
         }
         return balance.copy(
             totalLightningSats = (balance.totalLightningSats.safe() - included.safe()).safe() +
@@ -627,9 +763,10 @@ class WalletRepo @Inject constructor(
         balance: BalanceState,
         previousChannels: List<ChannelDetails>?,
         refreshHardware: Boolean = true,
+        keepsShownHardware: Boolean = false,
     ) {
         currentCoroutineContext().ensureActive()
-        _balanceState.update {
+        _balanceState.update { shown ->
             val node = lightningRepo.lightningState.value
             val spark = sparkRepo.state.value
             val maxSend = when {
@@ -640,10 +777,10 @@ class WalletRepo @Inject constructor(
             }
             balance.copy(
                 maxSendLightningSats = maxSend,
-                hardwareWallets = if (refreshHardware) {
-                    hwWalletRepo.wallets.value.map { it.toBalance() }
-                } else {
-                    balance.hardwareWallets
+                hardwareWallets = when {
+                    keepsShownHardware -> shown.hardwareWallets
+                    refreshHardware -> hwWalletRepo.wallets.value.map { it.toBalance() }
+                    else -> balance.hardwareWallets
                 },
             )
         }
@@ -912,13 +1049,21 @@ class WalletRepo @Inject constructor(
     fun refreshWalletResetRecovery() = profileRemovalStore.refreshWalletResetRecovery()
 
     suspend fun wipeWallet(walletIndex: Int = 0, expectedPendingAttemptId: String? = null): Result<Unit> =
+        // One that is pending began before.
+        wipeWallet(walletIndex, expectedPendingAttemptId, isFirstTry = expectedPendingAttemptId == null)
+
+    /** Tries a wipe again that began before, maybe before the app restarted. */
+    suspend fun resumeWipe(): Result<Unit> = wipeWallet(walletIndex = 0, null, isFirstTry = false)
+
+    private suspend fun wipeWallet(walletIndex: Int, pendingAttemptId: String?, isFirstTry: Boolean): Result<Unit> =
         withContext(bgDispatcher) {
             try {
                 wipeWalletUseCase(
                     walletIndex = walletIndex,
                     resetWalletState = ::resetState,
                     onSuccess = {},
-                    expectedPendingAttemptId = expectedPendingAttemptId,
+                    expectedPendingAttemptId = pendingAttemptId,
+                    isFirstTry = isFirstTry,
                 )
             } finally {
                 runCatching { setWalletExistsState() }
@@ -928,11 +1073,14 @@ class WalletRepo @Inject constructor(
 
     fun resetState() {
         resetRequestTags()
+        requestAddressUploads.clear()
         _walletState.update {
             WalletState(walletExists = it.walletExists, walletResetRecovery = it.walletResetRecovery)
         }
         _balanceState.update { BalanceState() }
         hasLiveBalance = false
+        syncsBeforeSparkMoveEnd.value = NO_SPARK_MOVE
+        sparkMovesUnderWay = 0
     }
 
     fun getOnchainAddress(): String = _walletState.value.onchainAddress
@@ -952,6 +1100,45 @@ class WalletRepo @Inject constructor(
         privatePaykitAddressReservationRepo.nextReusableReceiveAddress()
             .onSuccess { address -> setOnchainAddress(address) }
             .onFailure { error -> Logger.error("Failed to generate new address", error, context = TAG) }
+    }
+
+    /**
+     * Makes the address for the next request to [contact] and starts its backup, so sending the request waits for
+     * neither. The next one gets it even if the user leaves without sending this one.
+     */
+    suspend fun prepareRequestAddress(contact: String): Result<String> = runSuspendCatching {
+        requestAddressMutex.withLock {
+            // An import of another phone's reservations comes first, so both never give out the same address.
+            backupRepo.awaitReservationImport()
+            val address = privatePaykitAddressReservationRepo.prepareRequestAddress(contact).getOrThrow()
+            val upload = requestAddressUploads[address]
+            if (upload == null || (upload.isCompleted && !upload.await())) {
+                requestAddressUploads[address] = backupRepo.startWalletBackup()
+            }
+            address
+        }
+    }
+
+    /** An address for one payment request to [contact], which Receive never shows, to be sent once this returns. */
+    suspend fun newRequestAddress(contact: String): Result<String> = runSuspendCatching { takeRequestAddress(contact) }
+
+    private suspend fun takeRequestAddress(contact: String): String {
+        while (true) {
+            val address = prepareRequestAddress(contact).getOrThrow()
+            backupRepo.backUpWalletBeforeSending(requestAddressUploads[address])
+            // Only now, as the backup can show that another phone reserved it too.
+            val isTaken = privatePaykitAddressReservationRepo.takeRequestAddress(address)
+            requestAddressUploads.remove(address)
+            if (isTaken) return address
+        }
+    }
+
+    /** Stops watching the address types a restore found empty, keeping those someone holds an address of. */
+    suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = runSuspendCatching {
+        lightningRepo.pruneEmptyAddressTypesAfterRestore { privatePaykitAddressReservationRepo.stopWatching(it) }
+            .getOrThrow()
+    }.onFailure {
+        Logger.warn("Failed to prune empty address types", it, context = TAG)
     }
 
     suspend fun refreshReusableReceiveAddressIfReserved(): Result<Unit> = updateReceiveState(trackPending = false) {
@@ -1371,6 +1558,7 @@ class WalletRepo @Inject constructor(
     private companion object {
         const val TAG = "WalletRepo"
         const val EVENT_SYNC_DEBOUNCE_MS = 500L
+        const val NO_SPARK_MOVE = -1L
         val SLOW_SYNC_THRESHOLD = 5.seconds
         val KEPT_SPARK_INVOICE_MIN_VALIDITY = 1.hours
     }

@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.UsdtPaymentRequest
 import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtTransferStatus
+import com.synonym.bitkitcore.UsdtWallet
 import com.synonym.bitkitcore.usdtParseAmount
 import com.synonym.bitkitcore.usdtParsePaymentRequest
 import com.synonym.bitkitcore.usdtValidateRecipient
@@ -18,21 +19,23 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.CachedUsdtBalance
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.Endpoint
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.services.UsdtService
 import to.bitkit.utils.AppError
@@ -41,6 +44,7 @@ import java.security.MessageDigest
 import java.text.DecimalFormatSymbols
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -63,7 +67,11 @@ class UsdtRepo @Inject constructor(
 
     private val displayCacheNetwork = MessageDigest.getInstance("SHA-256")
         .digest("${Env.network}:${Env.usdtRpcUrl}:${Env.usdtBundlerUrl}".encodeToByteArray()).contentToString()
+    private val repoScope = appScope(ioDispatcher, TAG)
     private val mutex = Mutex()
+
+    /** Core gives a quote once, so those given since the app started are kept for a payment made later on one. */
+    private val quotes = ConcurrentHashMap<String, UsdtQuote>()
 
     /** The USDT sends on screen, two while one takes the other's place. */
     private val sendPresenters = ConcurrentHashMap.newKeySet<Any>()
@@ -73,8 +81,25 @@ class UsdtRepo @Inject constructor(
         if (isPresented) sendPresenters.add(presenter) else sendPresenters.remove(presenter)
     }
 
+    /** The confirmed payments the balance was read for, so it is read once for each. */
+    private val balanceReadFor = ConcurrentHashMap.newKeySet<String>()
+
+    /** Counts the balance reads begun, and which of them is shown: one that began before that shows nothing. */
+    private var balanceReads = 0L
+    private var shownBalanceRead = 0L
+
+    /** How often the servers were asked for each payment, so its wait leaves out a check another one just made. */
+    private val checks = mutableMapOf<String, Int>()
     private var nextRefresh = 0L
-    private var rateLimitedUntil = 0L
+
+    /**
+     * Also set without the lock, so work already waiting for it asks nothing either. Each wallet has its own, so a
+     * balance read that ends after a wipe holds back nothing of the next one.
+     */
+    private var rateLimitedUntil = AtomicLong()
+
+    /** When the last payment was sent here, in seconds by this phone's clock. A block can be dated by another one. */
+    private var lastSentAt = 0L
 
     /**
      * Before the first complete history sync, a confirmed receipt counts as new only if its block
@@ -98,7 +123,7 @@ class UsdtRepo @Inject constructor(
 
     suspend fun refresh(history: Boolean, force: Boolean = false) = withContext(ioDispatcher) {
         mutex.withLock {
-            val refreshAfter = if (force) rateLimitedUntil else maxOf(nextRefresh, rateLimitedUntil)
+            val refreshAfter = if (force) rateLimitedUntil.get() else maxOf(nextRefresh, rateLimitedUntil.get())
             if (clock.now().toEpochMilliseconds() < refreshAfter) {
                 return@withLock if (force) Result.failure(UsdtException.RateLimited()) else Result.success(Unit)
             }
@@ -126,37 +151,108 @@ class UsdtRepo @Inject constructor(
                         seedAnnouncedReceipts = false
                     }
                     _state.update { it.copy(receiveUri = wallet.receiveUri(), transfers = saved) }
+                    // A sync that was cut short can have stored some, and the next one may have to wait.
+                    announceNewReceipts(previous, saved)
                     val settlement = runSuspendCatching {
-                        val balance = wallet.balance()
-                        _state.update { it.copy(balance = balance, balanceIsStale = false) }
-                        runSuspendCatching {
-                            cacheStore.update {
-                                it.copy(usdtDisplayBalance = CachedUsdtBalance(address, displayCacheNetwork, balance))
-                            }
-                        }.onFailure { Logger.warn("Failed to cache display balance", it, context = TAG) }
-                        val transfers = wallet.refreshTransfers().toImmutableList()
-                        _state.update { it.copy(transfers = transfers) }
+                        val read = ++balanceReads
+                        showBalance(address, wallet.balance(), read)
+                        refreshTransfers(wallet, saved)
                     }
                     if (settlement.exceptionOrNull() is UsdtException.RateLimited) settlement.getOrThrow()
-                    if (history && !isSendPresented) {
+                    // With those from before the refresh, as the block that just confirmed one can be dated after now.
+                    if (history && !isSendPresented && !hasJustSent(saved + _state.value.transfers)) {
+                        val before = _state.value.transfers
                         val complete = wallet.syncHistory()
                         val current = wallet.history().toImmutableList()
                         _state.update { it.copy(historyComplete = it.historyComplete || complete, transfers = current) }
-                        announceNewReceipts(previous, current)
+                        readBalanceAfterSends(before, current)
+                        // The balance above can be from before these arrived, and one read covers them all. The last
+                        // read always counts, so it is this one, which notes them as read for.
+                        readBalanceAfterReceipts(announceNewReceipts(previous, current))
                     }
                     settlement.getOrThrow()
                 }.also {
                     if (it.exceptionOrNull() is UsdtException.RateLimited) {
-                        rateLimitedUntil = clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds
+                        noteRateLimit(rateLimitedUntil)
                     }
                     nextRefresh = maxOf(
-                        rateLimitedUntil,
+                        rateLimitedUntil.get(),
                         clock.now().toEpochMilliseconds() + 10.seconds.inWholeMilliseconds
                     )
                 }
             } finally {
                 _state.update { it.copy(refreshing = false) }
             }
+        }
+    }
+
+    /** Checks the pending payments. The balance shown can be from before those now confirmed. */
+    private suspend fun refreshTransfers(wallet: UsdtWallet, saved: List<UsdtTransfer>) {
+        val transfers = wallet.refreshTransfers().toImmutableList()
+        _state.update { it.copy(transfers = transfers) }
+        readBalanceAfterSends(saved, transfers)
+    }
+
+    /** Reads the balance for each send that was pending [before] and is confirmed [now]. */
+    private fun readBalanceAfterSends(before: List<UsdtTransfer>, now: List<UsdtTransfer>) {
+        val pending = before.pendingSends()
+        // One whose block was replaced is pending again, and can be confirmed anew.
+        balanceReadFor.removeAll(pending + now.pendingSends())
+        now.filter { it.isConfirmed && it.id in pending }.forEach { readBalanceAfterPayment(it.id) }
+    }
+
+    /**
+     * Shows the [balance] that [read] brought, which has its number from [balanceReads]. A later read can know of a
+     * payment this one doesn't, so the balance stays out of date while that is under way or once it failed.
+     */
+    private suspend fun showBalance(address: String, balance: ULong, read: Long) {
+        shownBalanceRead = read
+        _state.update { it.copy(balance = balance, balanceIsStale = read != balanceReads) }
+        runSuspendCatching {
+            cacheStore.update {
+                it.copy(usdtDisplayBalance = CachedUsdtBalance(address, displayCacheNetwork, balance))
+            }
+        }.onFailure { Logger.warn("Failed to cache display balance", it, context = TAG) }
+    }
+
+    /**
+     * Reads the balance after payment [id], sent or received, was confirmed, once and without anything waiting for it.
+     * The read itself is made without the wallet's lock, so the payment's proof never waits for it either. Core reads
+     * the balance from the chain alone, so other wallet work, also a wipe, can go on meanwhile. Called with the lock
+     * held, so what is noted here never mixes with a refresh or the next wallet.
+     */
+    internal fun readBalanceAfterPayment(id: String) {
+        if (balanceReadFor.add(id)) readBalance("payment '$id'")
+    }
+
+    /**
+     * Reads the balance once for all of [ids], which the history just showed as received. One counts as read for only
+     * once this succeeded, so its proof doesn't rely on a read that is still under way or failed.
+     */
+    private fun readBalanceAfterReceipts(ids: List<String>) {
+        if (!balanceReadFor.containsAll(ids)) readBalance("receipts '$ids'") { balanceReadFor += ids }
+    }
+
+    /** What shows is out of date from now on, until this read or a later one succeeded. */
+    private fun readBalance(reason: String, onRead: () -> Unit = {}) {
+        val read = ++balanceReads
+        _state.update { it.copy(balanceIsStale = true) }
+        repoScope.launch {
+            runSuspendCatching {
+                val (wallet, limitedUntil) = operation {
+                    // A later read is shown already, or the wallet was wiped.
+                    if (read <= shownBalanceRead) return@operation null
+                    if (isRateLimited()) throw UsdtException.RateLimited()
+                    wallet() to rateLimitedUntil
+                }.getOrThrow() ?: return@runSuspendCatching
+                val balance = notingRateLimit(limitedUntil) { wallet.balance() }
+                operation {
+                    if (read > shownBalanceRead) {
+                        showBalance(wallet.receiveAddress(), balance, read)
+                        onRead()
+                    }
+                }.getOrThrow()
+            }.onFailure { Logger.warn("Failed to read balance after $reason", it, context = TAG) }
         }
     }
 
@@ -169,48 +265,70 @@ class UsdtRepo @Inject constructor(
         seedAnnouncedReceipts = true
     }
 
+    /**
+     * Whether a payment was made in the last minute, also one in [transfers] from before the app started. The history
+     * sync can take longer than 20 seconds, and until it ends the payment can't be looked up and gets no proof, also
+     * once it is confirmed.
+     */
+    private fun hasJustSent(transfers: List<UsdtTransfer>): Boolean {
+        val sentAt = transfers.filterNot { it.isIncoming }.map { it.timestamp.toLong() } + lastSentAt
+        return sentAt.any { clock.now().epochSeconds - it in 0L until 60L }
+    }
+
     private fun List<UsdtTransfer>.receiptIds() =
         filter { it.isIncoming && it.status == UsdtTransferStatus.CONFIRMED }.map { it.id }.toSet()
 
-    private fun announceNewReceipts(previous: List<UsdtTransfer>?, current: List<UsdtTransfer>) {
+    private fun announceNewReceipts(previous: List<UsdtTransfer>?, current: List<UsdtTransfer>): List<String> {
         val knownIds = previous.orEmpty().receiptIds()
         val received = current.filter {
             it.isIncoming && it.status == UsdtTransferStatus.CONFIRMED && it.amount > 0u &&
                 it.id !in knownIds && it.id !in announcedReceiptIds &&
                 (previous != null || it.timestamp >= receiptsSince)
         }
-        if (received.isEmpty()) return
-        announcedReceiptIds += received.map { it.id }
+        val receivedIds = received.map { it.id }
+        if (receivedIds.isEmpty()) return receivedIds
+        announcedReceiptIds += receivedIds
         _state.update {
             it.copy(
                 pendingReceipts = (it.pendingReceipts + received).distinctBy { receipt -> receipt.id }.toImmutableList()
             )
         }
+        return receivedIds
     }
 
     suspend fun waitForTransfer(id: String): Result<Unit> = withContext(ioDispatcher) {
         withTimeoutOrNull(5.seconds) {
-            mutex.withLock {
-                if (clock.now().toEpochMilliseconds() < rateLimitedUntil) return@withLock Result.success(Unit)
-                runSuspendCatching {
-                    val wallet = service.wallet()
-                    while (true) {
-                        val transfer = wallet.checkRecentExecution(id) ?: return@runSuspendCatching
-                        _state.update {
-                            val transfers = it.transfers.filter { saved -> saved.id != transfer.id }
-                            it.copy(transfers = (listOf(transfer) + transfers).toImmutableList())
-                        }
-                        if (transfer.status != UsdtTransferStatus.PENDING) return@runSuspendCatching
-                        delay(1.seconds)
-                    }
-                }.onFailure {
-                    if (it is UsdtException.RateLimited) {
-                        rateLimitedUntil = clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds
-                        nextRefresh = maxOf(nextRefresh, rateLimitedUntil)
-                    }
+            var seen: Int? = null
+            var isPending = operation { checkPending(id).also { seen = checks[id] } }
+            while (isPending.getOrDefault(false)) {
+                // Without the lock, so the payment's proof and other wallet work can go on in between.
+                val settled = withTimeoutOrNull(1.seconds) { state.first { !it.transfers.isSendPending(id) } }
+                if (settled != null) break
+                // Other work may have settled it, or wiped the wallet, while this waited for the lock.
+                isPending = operation {
+                    val isChecked = checks[id] != seen && !isRateLimited()
+                    val isStillPending = state.value.transfers.isSendPending(id) && (isChecked || checkPending(id))
+                    isStillPending.also { seen = checks[id] }
                 }
             }
+            isPending.map {}
         } ?: Result.success(Unit)
+    }
+
+    private suspend fun UsdtService.checkPending(id: String): Boolean {
+        if (isRateLimited()) return false
+        val transfer = checkRecentExecution(id) ?: return false
+        _state.update {
+            val transfers = it.transfers.filter { saved -> saved.id != transfer.id }
+            it.copy(transfers = (listOf(transfer) + transfers).toImmutableList())
+        }
+        if (transfer.isConfirmed) readBalanceAfterPayment(id)
+        return transfer.status == UsdtTransferStatus.PENDING
+    }
+
+    private suspend fun UsdtService.checkRecentExecution(id: String): UsdtTransfer? {
+        checks[id] = (checks[id] ?: 0) + 1
+        return notingRateLimit { wallet().checkRecentExecution(id) }
     }
 
     suspend fun paymentEndpoint(): Result<Endpoint> = operation { PaykitUsdt.endpoint(paymentAddress) }
@@ -222,7 +340,7 @@ class UsdtRepo @Inject constructor(
     fun hasStoredWallet(): Boolean = runCatching { service.hasStoredWallet }.getOrDefault(false)
 
     fun shouldRefresh(enabled: Boolean): Boolean = enabled || state.value.hasFundsOrPendingTransfers ||
-        (state.value.balance == null && hasStoredWallet())
+        (state.value.balanceIsStale && hasStoredWallet())
 
     fun backupSnapshot(): String? = service.backupSnapshot()
 
@@ -239,11 +357,9 @@ class UsdtRepo @Inject constructor(
 
     suspend fun retryTransfer(id: String): Result<Unit> = paymentOperation {
         val wallet = wallet()
-        val transfer = wallet.history().firstOrNull { it.id == id } ?: throw UsdtException.InvalidBackup()
-        if (transfer.status == UsdtTransferStatus.PENDING) {
-            val transfers = wallet.refreshTransfers().toImmutableList()
-            _state.update { it.copy(transfers = transfers) }
-        }
+        val saved = wallet.history()
+        val transfer = saved.firstOrNull { it.id == id } ?: throw UsdtException.InvalidBackup()
+        if (transfer.status == UsdtTransferStatus.PENDING) refreshTransfers(wallet, saved)
     }
 
     suspend fun restoreBackup(snapshot: String) = withContext(ioDispatcher) {
@@ -292,17 +408,46 @@ class UsdtRepo @Inject constructor(
         wallet().history().hasPendingSend(recipient)
     }
 
+    /**
+     * Transfer [id] as it is now, which the wallet shows from then on too, or null when it never was sent. While the
+     * servers limit the requests it is as the wallet keeps it.
+     */
+    internal suspend fun transfer(id: String): UsdtTransfer? = operation {
+        val wallet = wallet()
+        val checked = if (isRateLimited()) null else checkRecentExecution(id)
+        val transfer = checked ?: wallet.history().firstOrNull { it.id == id }
+        _state.update { state ->
+            val transfers = state.transfers.map { saved -> transfer?.takeIf { it.id == saved.id } ?: saved }
+            state.copy(transfers = transfers.toImmutableList())
+        }
+        if (transfer?.isConfirmed == true) readBalanceAfterPayment(id)
+        transfer
+    }.getOrThrow()
+
     internal suspend fun <T> operation(block: suspend UsdtService.() -> T): Result<T> = withContext(ioDispatcher) {
         mutex.withLock { runSuspendCatching { block(service) } }
     }
 
-    private suspend fun <T> paymentOperation(block: suspend UsdtService.() -> T): Result<T> = operation {
-        if (clock.now().toEpochMilliseconds() < rateLimitedUntil) throw UsdtException.RateLimited()
-        runSuspendCatching { block(this) }.onFailure {
-            if (it is UsdtException.RateLimited) {
-                rateLimitedUntil = clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds
-            }
-        }.getOrThrow()
+    internal suspend fun <T> paymentOperation(block: suspend UsdtService.() -> T): Result<T> = operation {
+        if (isRateLimited()) throw UsdtException.RateLimited()
+        notingRateLimit { block(this) }
+    }
+
+    private fun isRateLimited() = clock.now().toEpochMilliseconds() < rateLimitedUntil.get()
+
+    private suspend fun <T> notingRateLimit(
+        limitedUntil: AtomicLong = rateLimitedUntil,
+        block: suspend () -> T,
+    ): T = runSuspendCatching { block() }.onFailure {
+        if (it is UsdtException.RateLimited) {
+            noteRateLimit(limitedUntil)
+        }
+    }.getOrThrow()
+
+    /** Two requests can end out of order, and the later end counts. */
+    private fun noteRateLimit(limitedUntil: AtomicLong) {
+        val until = clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds
+        limitedUntil.updateAndGet { maxOf(it, until) }
     }
 
     suspend fun wipe(clearCredentials: suspend () -> Unit = {}) = withContext(ioDispatcher) {
@@ -310,15 +455,19 @@ class UsdtRepo @Inject constructor(
             clearDisplayBalance()
             clearCredentials()
             runSuspendCatching { service.wipe() }.also {
+                quotes.clear()
+                balanceReadFor.clear()
                 _state.update { UsdtWalletState() }
                 restoreReceiptsSince = null
                 nextRefresh = 0L
-                rateLimitedUntil = 0L
+                rateLimitedUntil = AtomicLong()
+                lastSentAt = 0L
             }
         }
     }
 
     private suspend fun clearDisplayBalance() {
+        shownBalanceRead = ++balanceReads
         runSuspendCatching { cacheStore.update { it.copy(usdtDisplayBalance = null) } }
             .onFailure { Logger.warn("Failed to clear display balance", it, context = TAG) }
     }
@@ -335,13 +484,22 @@ class UsdtRepo @Inject constructor(
             recipient,
             usdtParseAmount(amount.replace(DecimalFormatSymbols.getInstance(locale).decimalSeparator, '.')),
             destination
-        )
+        ).also(::keep)
     }
 
     suspend fun quoteMaximum(recipient: String, destination: UsdtDestination) = paymentOperation {
         val wallet = wallet()
         if (recipient.trim().equals(wallet.receiveAddress(), ignoreCase = true)) throw UsdtSelfSendError()
-        wallet.quoteMaxTransfer(recipient, destination)
+        wallet.quoteMaxTransfer(recipient, destination).also(::keep)
+    }
+
+    /** The quote given under [quoteId] since the app started, null for an unknown one. */
+    fun quoted(quoteId: String): UsdtQuote? = quotes[quoteId]
+
+    fun keep(quote: UsdtQuote) {
+        val now = clock.now().epochSeconds.toULong()
+        quotes.values.removeIf { it.expiresAt <= now }
+        quotes[quote.id] = quote
     }
 
     suspend fun send(
@@ -352,6 +510,7 @@ class UsdtRepo @Inject constructor(
         runSuspendCatching {
             beforeSend()
             quote.requireValidForSubmission(clock.now())
+            lastSentAt = clock.now().epochSeconds
             send(quote, submissionDeadline).also { transfer ->
                 _state.update {
                     it.copy(
@@ -360,12 +519,47 @@ class UsdtRepo @Inject constructor(
                     )
                 }
             }
-        }.onFailure {
-            runSuspendCatching { wallet().history().toImmutableList() }
-                .onSuccess { transfers -> _state.update { it.copy(transfers = transfers) } }
-        }.getOrThrow()
+        }.onFailure { publishHistory() }.getOrThrow()
+    }
+
+    /**
+     * Sends the transfer core quoted under [quoteId], for a payment reviewed elsewhere (Paykit). [beforeSend] runs once
+     * the wallet's earlier work is done, right before the transfer is sent; nothing is sent when it throws. Core never
+     * submits the transfer after [submissionDeadline], also not when it tries a stored one again.
+     */
+    suspend fun sendQuoted(
+        quoteId: String,
+        submissionDeadline: Instant,
+        beforeSend: () -> Unit = {},
+    ) = paymentOperation {
+        beforeSend()
+        lastSentAt = clock.now().epochSeconds
+        runSuspendCatching {
+            this.send(quoteId, submissionDeadline).also { transfer ->
+                _state.update {
+                    it.copy(
+                        transfers = (listOf(transfer) + it.transfers.filter { saved -> saved.id != transfer.id })
+                            .toImmutableList()
+                    )
+                }
+            }
+        }.onFailure { publishHistory() }.getOrThrow()
+    }
+
+    // A failed send may still have queued its transfer durably, which the history then shows.
+    private suspend fun UsdtService.publishHistory() {
+        runSuspendCatching { wallet().history().toImmutableList() }
+            .onSuccess { transfers -> _state.update { it.copy(transfers = transfers) } }
     }
 }
+
+private val UsdtTransfer.isConfirmed get() = status == UsdtTransferStatus.CONFIRMED
+
+private fun List<UsdtTransfer>.isSendPending(id: String) = any { it.id == id && it.isPendingSend }
+
+private fun List<UsdtTransfer>.pendingSends() = filter { it.isPendingSend }.mapTo(mutableSetOf()) { it.id }
+
+private val UsdtTransfer.isPendingSend get() = !isIncoming && status == UsdtTransferStatus.PENDING
 
 /** Whether a send to [recipient] in these transfers is still pending. */
 internal fun List<UsdtTransfer>.hasPendingSend(recipient: String): Boolean = any {

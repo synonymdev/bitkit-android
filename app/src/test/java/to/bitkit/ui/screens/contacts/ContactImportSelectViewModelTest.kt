@@ -11,7 +11,6 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.PubkyProfile
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
@@ -20,11 +19,10 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContactImportSelectViewModelTest : BaseUnitTest() {
     private val pubkyRepo: PubkyRepo = mock()
-    private val contactPaymentSettingsRepo: ContactPaymentSettingsRepo = mock()
     private val isImportingContacts = MutableStateFlow(false)
 
     @Test
-    fun `missing pending import redirects to pay contacts`() = test {
+    fun `missing pending import redirects to the profile`() = test {
         stubPendingImport(profile = null, contacts = emptyList())
         val sut = createSut()
 
@@ -51,7 +49,6 @@ class ContactImportSelectViewModelTest : BaseUnitTest() {
 
         verify(pubkyRepo).clearPendingImport()
         assertEquals(ContactImportSelectEffect.ImportComplete, effects.last())
-        verify(contactPaymentSettingsRepo).enableForNewProfile()
 
         effectsJob.cancel()
     }
@@ -72,7 +69,6 @@ class ContactImportSelectViewModelTest : BaseUnitTest() {
 
         verify(pubkyRepo).importContacts(contacts)
         assertEquals(ContactImportSelectEffect.ImportComplete, effects.last())
-        verify(contactPaymentSettingsRepo).enableForNewProfile()
 
         effectsJob.cancel()
     }
@@ -94,14 +90,52 @@ class ContactImportSelectViewModelTest : BaseUnitTest() {
         assertTrue(effects.isEmpty())
         verify(pubkyRepo, never()).importContacts(any())
         verify(pubkyRepo, never()).clearPendingImport()
-        verify(contactPaymentSettingsRepo, never()).enableForNewProfile()
 
         effectsJob.cancel()
     }
 
+    @Test
+    fun `the selection is kept while an import runs`() = test {
+        val contacts = listOf(createProfile(publicKey = "pubkyalice"), createProfile(publicKey = "pubkybob"))
+        stubPendingImport(profile = createProfile(publicKey = "pubkyself"), contacts = contacts)
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.toggleContact("pubkybob")
+        isImportingContacts.value = true
+        advanceUntilIdle()
+
+        sut.toggleContact("pubkyalice")
+        sut.selectAll()
+        sut.selectNone()
+
+        assertEquals(listOf(true, false), sut.uiState.value.contacts.map { it.isSelected })
+    }
+
+    @Test
+    fun `a profile found later changes neither the order nor the selection`() = test {
+        val alice = createProfile(publicKey = "pubkyalice")
+        val bob = createProfile(publicKey = "pubkybob")
+        stubPendingImport(profile = createProfile(publicKey = "pubkyself"), contacts = listOf(alice, bob))
+        val pending = MutableStateFlow(listOf(alice, bob))
+        whenever(pubkyRepo.pendingImportContacts).thenReturn(pending)
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.toggleContact("pubkybob")
+
+        val found = bob.copy(name = "Aaron")
+        pending.value = listOf(found, alice)
+        advanceUntilIdle()
+        val expected = listOf(SelectableContact(alice, isSelected = true), SelectableContact(found, isSelected = false))
+        assertEquals(expected, sut.uiState.value.contacts)
+
+        // The import ended, with nothing pending any more.
+        pending.value = emptyList()
+        advanceUntilIdle()
+        assertEquals(expected, sut.uiState.value.contacts)
+    }
+
     private fun createSut() = ContactImportSelectViewModel(
         pubkyRepo = pubkyRepo,
-        contactPaymentSettingsRepo = contactPaymentSettingsRepo,
     )
 
     private fun stubPendingImport(profile: PubkyProfile?, contacts: List<PubkyProfile>) {

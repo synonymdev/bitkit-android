@@ -4,12 +4,6 @@ import com.android.build.api.variant.BuiltArtifactsLoader
 import com.android.build.api.variant.FilterConfiguration
 import io.gitlab.arturbosch.detekt.Detekt
 import org.gradle.api.artifacts.MinimalExternalModuleDependency
-import org.gradle.api.artifacts.transform.InputArtifact
-import org.gradle.api.artifacts.transform.TransformAction
-import org.gradle.api.artifacts.transform.TransformOutputs
-import org.gradle.api.artifacts.transform.TransformParameters
-import org.gradle.api.artifacts.type.ArtifactTypeDefinition
-import org.gradle.api.file.FileSystemLocation
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
@@ -20,9 +14,6 @@ import java.io.FileInputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Properties
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 
 plugins {
     alias(libs.plugins.android.application)
@@ -90,6 +81,7 @@ val e2eHomeserverPubkyEnv = providers.environmentVariable("E2E_HOMESERVER_PUBKY"
 val e2eHomegateOverrideEnv = providers.environmentVariable("E2E_HOMEGATE_URL").orElse("")
 val pubkySwapsRoutesEnv = envFlag("PUBKY_SWAPS_ROUTES", false)
 val pubkySwapsProvidersEnv = providers.environmentVariable("PUBKY_SWAPS_PROVIDERS").orElse("")
+val paykitTestPushEnv = envFlag("PAYKIT_TEST_PUSH_ENABLED", false)
 val paykitUiDisabledEnv = envFlag("PAYKIT_UI_DISABLED", false)
 val trezorBridgeEnv = localProp("TREZOR_BRIDGE").map { it.toBoolean().toString() }.orElse("false")
 val trezorBridgeUrlEnv = localProp("TREZOR_BRIDGE_URL").orElse("http://10.0.2.2:21325")
@@ -323,7 +315,7 @@ android {
         unitTests {
             isReturnDefaultValues = true // mockito
             isIncludeAndroidResources = true // robolectric
-            all { it.maxHeapSize = "2g" }
+            all { it.maxHeapSize = "3g" }
         }
     }
     lint {
@@ -409,6 +401,10 @@ androidComponents {
             (if (isDebug) jadeEmulatorEnv else provider { "false" }).booleanField(),
         )
         buildConfigFields.put("JADE_EMULATOR_URL", jadeEmulatorUrlEnv.stringField())
+        buildConfigFields.put(
+            "PAYKIT_TEST_PUSH_ENABLED",
+            (if (isDebug) paykitTestPushEnv else provider { "false" }).booleanField(),
+        )
         buildConfigFields.put("FEATURE_PAYKIT_UI_DISABLED", paykitUiDisabledEnv.booleanField())
         buildConfigFields.put("LOCALES", provider { bcp47Locales.joinToString(",") }.stringField())
 
@@ -566,56 +562,7 @@ tasks.register<Sync>("syncNativeDebugSymbolArtifacts") {
     into(layout.buildDirectory.dir("intermediates/native-debug-symbol-artifacts"))
 }
 
-/**
- * Drops the rustls platform verifier classes from the paykit AAR. bitkit-core bundles a newer copy of the same classes
- * with the same JNI interface, and an app can hold only one. Paykit 0.2 no longer bundles them: remove this then.
- */
-@DisableCachingByDefault(because = "Only copies a zip")
-abstract class DropPaykitRustlsVerifier : TransformAction<TransformParameters.None> {
-    private companion object {
-        const val VERIFIER_JAR = "libs/rustls-platform-verifier.jar"
-    }
-
-    @get:InputArtifact
-    @get:PathSensitive(PathSensitivity.NAME_ONLY)
-    abstract val aar: Provider<FileSystemLocation>
-
-    override fun transform(outputs: TransformOutputs) {
-        val input = aar.get().asFile
-        if (!input.name.startsWith("paykit-android-")) {
-            outputs.file(aar)
-            return
-        }
-        ZipFile(input).use { source ->
-            checkNotNull(source.getEntry(VERIFIER_JAR)) {
-                "'${input.name}' no longer bundles '$VERIFIER_JAR': remove DropPaykitRustlsVerifier."
-            }
-            ZipOutputStream(outputs.file(input.name).outputStream().buffered()).use { target ->
-                source.entries().asSequence().filter { it.name != VERIFIER_JAR }.forEach { entry ->
-                    target.putNextEntry(ZipEntry(entry.name).apply { time = entry.time })
-                    source.getInputStream(entry).use { it.copyTo(target) }
-                    target.closeEntry()
-                }
-            }
-        }
-    }
-}
-
-val singleRustlsVerifier = Attribute.of("to.bitkit.singleRustlsVerifier", Boolean::class.javaObjectType)
-
-configurations.configureEach {
-    if (isCanBeResolved && (name.endsWith("CompileClasspath") || name.endsWith("RuntimeClasspath"))) {
-        attributes.attribute(singleRustlsVerifier, true)
-    }
-}
-
 dependencies {
-    attributesSchema { attribute(singleRustlsVerifier) }
-    artifactTypes.maybeCreate("aar").attributes.attribute(singleRustlsVerifier, false)
-    registerTransform(DropPaykitRustlsVerifier::class) {
-        from.attribute(singleRustlsVerifier, false).attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, "aar")
-        to.attribute(singleRustlsVerifier, true).attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, "aar")
-    }
     implementation(fileTree("libs") { include("*.aar", "*.jar") })
     implementation(libs.jna) { artifact { type = "aar" } }
     implementation(platform(libs.kotlin.bom))

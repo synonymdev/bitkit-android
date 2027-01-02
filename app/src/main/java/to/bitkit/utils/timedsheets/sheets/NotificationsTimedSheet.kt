@@ -3,18 +3,18 @@ package to.bitkit.utils.timedsheets.sheets
 import kotlinx.coroutines.flow.first
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.nowMillis
-import to.bitkit.repositories.PaykitPaymentRequestRepo
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.utils.Logger
 import to.bitkit.utils.timedsheets.ONE_WEEK_ASK_INTERVAL_MILLIS
 import to.bitkit.utils.timedsheets.TimedSheetItem
 import to.bitkit.utils.timedsheets.checkTimeout
 import javax.inject.Inject
-import kotlin.time.ExperimentalTime
 
 class NotificationsTimedSheet @Inject constructor(
     private val settingsStore: SettingsStore,
-    private val paykitPaymentRequestRepo: PaykitPaymentRequestRepo,
+    private val requests: PaykitWalletRequests,
 ) : TimedSheetItem {
     override val type = TimedSheetType.NOTIFICATIONS
     override val priority = 3
@@ -22,7 +22,7 @@ class NotificationsTimedSheet @Inject constructor(
     override suspend fun shouldShow(): Boolean {
         val settings = settingsStore.data.first()
         if (settings.notificationsGranted) return false
-        if (paykitPaymentRequestRepo.subscriptions.value.isEmpty()) return false
+        if (!hasSubscription()) return false
 
         return checkTimeout(
             lastIgnoredMillis = settings.notificationsIgnoredMillis,
@@ -30,11 +30,15 @@ class NotificationsTimedSheet @Inject constructor(
         )
     }
 
+    // A Paykit wallet that isn't open yet lists none.
+    private suspend fun hasSubscription(): Boolean = runSuspendCatching {
+        requests.recurringRequests().isNotEmpty() || requests.sentRequests().any { it.frequency != null }
+    }.getOrDefault(false)
+
     override suspend fun onShown() {
         Logger.debug("Notifications sheet shown", context = TAG)
     }
 
-    @OptIn(ExperimentalTime::class)
     override suspend fun onDismissed() {
         val currentTime = nowMillis()
         settingsStore.update {

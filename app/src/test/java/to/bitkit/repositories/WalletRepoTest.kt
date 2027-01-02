@@ -2,6 +2,7 @@ package to.bitkit.repositories
 
 import app.cash.turbine.test
 import com.synonym.bitkitcore.AddressType
+import com.synonym.bitkitcore.FeeRates
 import com.synonym.bitkitcore.GetAddressResponse
 import com.synonym.bitkitcore.GetAddressesResponse
 import com.synonym.bitkitcore.LightningInvoice
@@ -9,12 +10,14 @@ import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.OnChainInvoice
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.Scanner
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -23,15 +26,19 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.withTimeout
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Network
+import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.WordCount
@@ -69,13 +76,20 @@ import to.bitkit.di.json
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.BalanceState
+import to.bitkit.models.HwWallet
+import to.bitkit.models.HwWalletBalance
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.TransportType
 import to.bitkit.models.WalletScope
+import to.bitkit.repositories.LightningRepo.SyncRun
+import to.bitkit.repositories.LightningRepo.SyncRuns
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
+import to.bitkit.services.FetchedFeeRates
 import to.bitkit.services.OnchainService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleSparkRepo
 import to.bitkit.ui.screens.wallets.receive.ReceiveTab
@@ -106,6 +120,7 @@ class WalletRepoTest : BaseUnitTest() {
     private val coreService = mock<CoreService>()
     private val settingsStore = mock<SettingsStore>()
     private val lightningRepo = mock<LightningRepo>()
+    private val syncRuns = MutableStateFlow(SyncRuns())
     private val cacheStore = mock<CacheStore>()
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
     private val deriveBalanceStateUseCase = mock<DeriveBalanceStateUseCase>()
@@ -130,6 +145,8 @@ class WalletRepoTest : BaseUnitTest() {
         const val INVOICE = "testInvoice"
         const val INVOICE_REPLACEMENT = "replacementInvoice"
         const val SATS = 1000uL
+        const val PAYER = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        const val OTHER_PAYER = "pubky4rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         val error = RuntimeException("Test Error")
         val channels = listOf(
             mock<ChannelDetails> {
@@ -166,6 +183,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(bolt11 = "", onchainAddress = ADDRESS)))
         whenever { cacheStore.update(any()) }.thenReturn(Unit)
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
+        whenever(lightningRepo.syncRuns).thenReturn(syncRuns)
         whenever(backupRepo.restoreInProgress).thenReturn(MutableStateFlow(false))
         whenever(hwWalletRepo.wallets).thenReturn(MutableStateFlow(persistentListOf()))
         whenever(lightningRepo.nodeEventUpdates).thenReturn(MutableSharedFlow())
@@ -179,7 +197,7 @@ class WalletRepoTest : BaseUnitTest() {
             .thenReturn(false)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever { settingsStore.update(any()) }.thenReturn(Unit)
-        whenever(deriveBalanceStateUseCase.invoke()).thenReturn(Result.success(BalanceState()))
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(BalanceState()))
 
         whenever(coreService.onchain).thenReturn(onchainService)
         whenever(preActivityMetadataRepo.addPreActivityMetadataTags(any(), any())).thenReturn(Result.success(Unit))
@@ -208,13 +226,14 @@ class WalletRepoTest : BaseUnitTest() {
         reservationRepo: PrivatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         spark: SparkRepo = sparkRepo,
         balances: DeriveBalanceStateUseCase = deriveBalanceStateUseCase,
+        cache: CacheStore = cacheStore,
     ) = WalletRepo(
         bgDispatcher = dispatcher,
         keychain = keychain,
         coreService = coreService,
         settingsStore = settingsStore,
         lightningRepo = lightningRepo,
-        cacheStore = cacheStore,
+        cacheStore = cache,
         preActivityMetadataRepo = preActivityMetadataRepo,
         deriveBalanceStateUseCase = balances,
         wipeWalletUseCase = wipeWalletUseCase,
@@ -243,6 +262,38 @@ class WalletRepoTest : BaseUnitTest() {
         verify(keychain, never()).saveString(eq(Keychain.Key.BIP39_MNEMONIC.name), any())
         assertEquals(attempt, profileRemovalStore.pendingAttempt())
     }
+
+    private fun stubNodeWithSavings(fee: () -> CompletableDeferred<ULong>) {
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
+        whenever { lightningRepo.getChannelFundableBalance() }.thenReturn(90_000uL)
+        val rates = FetchedFeeRates(FeeRates(fast = 3u, mid = 2u, slow = 1u), isFresh = true)
+        whenever { lightningRepo.fetchFeeRates() }.thenReturn(Result.success(rates))
+        whenever { lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull()) }
+            .doSuspendableAnswer { Result.success(fee().await()) }
+    }
+
+    private fun stubNodeBalances(lightningSats: ULong, savingsSats: ULong = 80_000uL) {
+        val balances = BalanceDetails(
+            totalOnchainBalanceSats = 100_000uL,
+            spendableOnchainBalanceSats = savingsSats,
+            totalAnchorChannelsReserveSats = 0uL,
+            totalLightningBalanceSats = lightningSats,
+            lightningBalances = emptyList(),
+            pendingBalancesFromChannelClosures = emptyList(),
+        )
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balances))
+    }
+
+    private fun balancesFromNode() = DeriveBalanceStateUseCase(
+        bgDispatcher = testDispatcher,
+        lightningRepo = lightningRepo,
+        transferRepo = transferRepo,
+        settingsStore = settingsStore,
+        hwWalletRepo = hwWalletRepo,
+        sparkRepo = sparkRepo,
+        sparkExitRepo = sparkExitRepo,
+    )
 
     private fun lightningInvoice(
         bolt11: String,
@@ -348,6 +399,141 @@ class WalletRepoTest : BaseUnitTest() {
         sparkState.update { it.copy(balanceSats = 10_000uL) }
         testScheduler.runCurrent()
         verify(deriveBalanceStateUseCase, never()).invoke()
+    }
+
+    @Test
+    fun `payments that succeed during a balance read share one more read`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val release = CompletableDeferred<Unit>()
+        var reads = 0
+        sut = createSut()
+        sut.syncBalances()
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).doSuspendableAnswer {
+            if (reads++ == 0) release.await()
+            Result.success(BalanceState())
+        }
+        val succeeded = NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
+
+        events.emit(succeeded)
+        testScheduler.runCurrent()
+        assertEquals(1, reads)
+
+        repeat(90) { events.emit(succeeded) }
+        testScheduler.runCurrent()
+        assertEquals(1, reads)
+
+        release.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(2, reads)
+    }
+
+    @Test
+    fun `a payment that was sent or received shows the new balance and one that failed doesn't`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        stubNodeWithSavings { CompletableDeferred(SATS) }
+        stubNodeBalances(lightningSats = 50_000uL)
+        sut = createSut(balances = balancesFromNode())
+        sut.syncBalances()
+
+        stubNodeBalances(lightningSats = 40_000uL)
+        events.emit(NodeEventUpdate(Event.PaymentFailed("payment", "hash", PaymentFailureReason.UNEXPECTED_ERROR)))
+        testScheduler.runCurrent()
+        assertEquals(50_000uL, sut.balanceState.value.totalLightningSats)
+
+        events.emit(NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)))
+        testScheduler.runCurrent()
+        assertEquals(40_000uL, sut.balanceState.value.totalLightningSats)
+
+        stubNodeBalances(lightningSats = 41_000uL)
+        events.emit(NodeEventUpdate(Event.PaymentReceived("received", "other", 1_000_000uL, emptyList())))
+        testScheduler.runCurrent()
+        assertEquals(41_000uL, sut.balanceState.value.totalLightningSats)
+    }
+
+    @Test
+    fun `a balance read refused while the wallet is replaced does not end the later ones`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        sut = createSut()
+        sut.syncBalances()
+        clearInvocations(deriveBalanceStateUseCase)
+        val succeeded = NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
+
+        vssClients.withSuspendedClients(shutdown = {}) {
+            events.emit(succeeded)
+            testScheduler.runCurrent()
+            verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull())
+        }
+
+        events.emit(succeeded)
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase).invoke(anyOrNull())
+    }
+
+    @Test
+    fun `the read after a payment keeps what only savings change until the next ordinary read`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        var fee = CompletableDeferred(SATS)
+        stubNodeWithSavings { fee }
+        stubNodeBalances(lightningSats = 50_000uL)
+        sut = createSut(balances = balancesFromNode())
+        sut.syncBalances()
+        val before = sut.balanceState.value
+        assertEquals(89_000uL, before.channelFundableBalance)
+        assertEquals(79_000uL, before.maxSendOnchainSats)
+
+        // From here on no fee request answers.
+        fee = CompletableDeferred()
+        clearInvocations(lightningRepo)
+        for (lightningSats in listOf(40_000uL, 30_000uL)) {
+            stubNodeBalances(lightningSats)
+            events.emit(NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)))
+            testScheduler.runCurrent()
+            assertEquals(before.copy(totalLightningSats = lightningSats), sut.balanceState.value)
+        }
+        verify(lightningRepo, never()).fetchFeeRates()
+        verify(lightningRepo, never()).estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
+        verify(lightningRepo, never()).getChannelFundableBalance()
+
+        fee = CompletableDeferred(2_000uL)
+        whenever(lightningRepo.getChannelFundableBalance()).thenReturn(70_000uL)
+        stubNodeBalances(lightningSats = 30_000uL, savingsSats = 60_000uL)
+        sut.syncBalances()
+        assertEquals(68_000uL, sut.balanceState.value.channelFundableBalance)
+        assertEquals(58_000uL, sut.balanceState.value.maxSendOnchainSats)
+    }
+
+    @Test
+    fun `a payment before there is a live balance reads nothing, the start's read brings it`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val fee = CompletableDeferred<ULong>()
+        stubNodeWithSavings { fee }
+        stubNodeBalances(lightningSats = 50_000uL)
+        sut = createSut(balances = balancesFromNode())
+        val succeeded = NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
+
+        events.emit(succeeded)
+        testScheduler.runCurrent()
+        verify(lightningRepo, never()).getBalancesAsync()
+        assertEquals(BalanceState(), sut.balanceState.value)
+
+        // One that succeeds while the start's read waits for its fee request is read after it.
+        val startRead = launch { sut.syncBalances() }
+        testScheduler.runCurrent()
+        stubNodeBalances(lightningSats = 40_000uL)
+        events.emit(succeeded)
+        testScheduler.runCurrent()
+        fee.complete(SATS)
+        startRead.join()
+        testScheduler.runCurrent()
+
+        assertEquals(40_000uL, sut.balanceState.value.totalLightningSats)
+        assertEquals(89_000uL, sut.balanceState.value.channelFundableBalance)
+        verify(lightningRepo).getChannelFundableBalance()
     }
 
     @Test
@@ -491,6 +677,473 @@ class WalletRepoTest : BaseUnitTest() {
             maxOf(listOf(recovered).totalNextOutboundHtlcLimitSats(), sparkState.value.sendableSats),
             sut.balanceState.value.maxSendLightningSats,
         )
+    }
+
+    @Test
+    fun `Spark balance changes show at once while the balances wait for the node`() = test {
+        val node = MutableStateFlow(LightningState())
+        whenever(lightningRepo.lightningState).thenReturn(node)
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+        val fullRead = CompletableDeferred<BalanceState>()
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark, fullRead)
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+
+        for (remaining in listOf(90_000uL, 80_000uL)) {
+            sparkState.update { it.copy(isReady = true, balanceSats = remaining, pendingDepositSats = 400uL) }
+            testScheduler.runCurrent()
+
+            val expected = balanceWithSpark.copy(
+                totalLightningSats = 20_000uL + remaining,
+                maxSendLightningSats = SparkFees.sendableSats(remaining),
+                balanceInTransferToSpending = 2_400uL,
+                sparkBalanceSats = remaining,
+                sparkPendingDepositSats = 400uL,
+            )
+            assertEquals(expected, sut.balanceState.value)
+            verify(cacheStore).cacheBalance(expected)
+        }
+
+        node.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        val read = balanceWithSpark.copy(totalOnchainSats = 60_000uL, maxSendLightningSats = 70_000uL)
+        fullRead.complete(read)
+        testScheduler.runCurrent()
+        assertEquals(read, sut.balanceState.value)
+    }
+
+    @Test
+    fun `Spark balance changes keep the shown hardware balances while the balances wait for the node`() = test {
+        val wallets = MutableStateFlow<ImmutableList<HwWallet>>(persistentListOf())
+        whenever(hwWalletRepo.wallets).thenReturn(wallets)
+        val shown = listOf(HwWalletBalance("hardware", 7_000uL))
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark.copy(hardwareWallets = shown))
+
+        sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
+        testScheduler.runCurrent()
+        assertEquals(90_000uL, sut.balanceState.value.sparkBalanceSats)
+        assertEquals(shown, sut.balanceState.value.hardwareWallets)
+
+        // One that is read while Spark's change is saved stays too.
+        val isSaved = CompletableDeferred<Unit>()
+        whenever(cacheStore.cacheBalance(any())).doSuspendableAnswer { isSaved.await() }
+        sparkState.update { it.copy(balanceSats = 80_000uL) }
+        testScheduler.runCurrent()
+        wallets.value = persistentListOf(hardwareWallet(balanceSats = 9_000uL))
+        testScheduler.runCurrent()
+        assertEquals(90_000uL, sut.balanceState.value.sparkBalanceSats)
+        isSaved.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(80_000uL, sut.balanceState.value.sparkBalanceSats)
+        assertEquals(listOf(HwWalletBalance("hardware", 9_000uL)), sut.balanceState.value.hardwareWallets)
+    }
+
+    @Test
+    fun `Spark's part waits for the node when it isn't known, isn't synced or leaves Spark`() = test {
+        val unknown = balanceWithSpark.copy(sparkBalanceSats = null, sparkPendingDepositSats = null)
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+        startWithBalancesWaitingForNode(sparkState, unknown)
+        sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
+        testScheduler.runCurrent()
+        assertEquals(unknown, sut.balanceState.value)
+
+        val unsyncedState = MutableStateFlow(SparkState())
+        startWithBalancesWaitingForNode(unsyncedState, balanceWithSpark)
+        unsyncedState.update { it.copy(isReady = true) }
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+
+        val exitingState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+        startWithBalancesWaitingForNode(exitingState, balanceWithSpark)
+        exitingState.update { it.copy(isReady = true, isExiting = true, balanceSats = 90_000uL) }
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
+
+        val exitRecordState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+        startWithBalancesWaitingForNode(exitRecordState, balanceWithSpark)
+        sparkExitState.value = SparkExitState(record = SparkExitFixtures.record())
+        exitRecordState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
+        verify(cacheStore, never()).cacheBalance(any())
+    }
+
+    @Test
+    fun `Spark's part shows before the node runs once it is read after a sync, also when it stays the same`() = test {
+        val sparkState = MutableStateFlow(SparkState())
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
+        sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+
+        sparkState.update { it.copy(hasSynced = true) }
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+
+        sparkState.update { it.copy(hasReadSinceSync = true) }
+        testScheduler.runCurrent()
+        assertEquals(90_000uL, sut.balanceState.value.sparkBalanceSats)
+    }
+
+    @Test
+    fun `what Spark read before its first sync never shows, also when the read after that fails`() = test {
+        val sparkState = MutableStateFlow(SparkState())
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
+        sparkState.update { it.copy(isReady = true, balanceSats = 0uL) }
+        testScheduler.runCurrent()
+
+        sparkState.update { it.copy(hasSynced = true) }
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+        verify(cacheStore, never()).cacheBalance(any())
+
+        sparkState.update { it.copy(balanceSats = 90_000uL, hasReadSinceSync = true) }
+        testScheduler.runCurrent()
+        assertEquals(90_000uL, sut.balanceState.value.sparkBalanceSats)
+    }
+
+    @Test
+    fun `Spark's part waits for the balances while the node is running`() = test {
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
+
+        sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
+        testScheduler.runCurrent()
+
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+    }
+
+    @Test
+    fun `Spark's part shown before the node runs does not come back after the wallet is replaced`() = test {
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
+        val isWriting = CompletableDeferred<Unit>()
+        whenever(cacheStore.cacheBalance(any())).doSuspendableAnswer {
+            isWriting.complete(Unit)
+            awaitCancellation()
+        }
+        sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
+        isWriting.await()
+
+        vssClients.withSuspendedClients(shutdown = {}) { sut.resetState() }
+        testScheduler.runCurrent()
+        assertEquals(BalanceState(), sut.balanceState.value)
+
+        sparkState.update { it.copy(balanceSats = 80_000uL) }
+        testScheduler.runCurrent()
+        assertEquals(BalanceState(), sut.balanceState.value)
+    }
+
+    @Test
+    fun `the last total stays, also after a relaunch, once money moves between Savings and Spark`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(deriveBalanceStateUseCase.invoke())
+            .thenReturn(Result.failure(NodeNotRunningError("getBalancesAsync", NodeLifecycleState.Stopped)))
+        val transfer: suspend (MutableStateFlow<SparkState>) -> Unit = { sut.moveSparkMoney() }
+        // It can end before the app opens again.
+        val exit: suspend (MutableStateFlow<SparkState>) -> Unit = { spark ->
+            spark.update { it.copy(isReady = true, isExiting = true) }
+        }
+        val moves = listOf(
+            Triple(0uL, 0uL, transfer),
+            Triple(100_000uL, 40_000uL, transfer),
+            Triple(0uL, 0uL, exit),
+        )
+        for ((sparkSats, pendingSats, begin) in moves) {
+            val store = CacheStore(InMemoryDataStore(AppCacheData(balance = balanceWithSpark)))
+            val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+            sut = createSut(spark = sparkRepoWith(sparkState), cache = store)
+            sut.loadFromCache()
+            testScheduler.runCurrent()
+
+            begin(sparkState)
+            testScheduler.runCurrent()
+            sparkState.update {
+                it.copy(
+                    isReady = true,
+                    isExiting = false,
+                    balanceSats = sparkSats,
+                    pendingDepositSats = pendingSats,
+                )
+            }
+            testScheduler.runCurrent()
+            assertEquals(balanceWithSpark.totalSats, sut.balanceState.value.totalSats)
+
+            sut = createSut(spark = sparkRepoWith(sparkState), cache = store)
+            sut.loadFromCache()
+            testScheduler.runCurrent()
+            assertEquals(balanceWithSpark.totalSats, sut.balanceState.value.totalSats)
+        }
+    }
+
+    @Test
+    fun `balances read before money moves between Savings and Spark aren't shown after it`() = test {
+        for (isExit in listOf(false, true)) {
+            val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+            whenever(lightningRepo.lightningState).thenReturn(node)
+            val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+            val fullRead = CompletableDeferred<BalanceState>()
+            startWithBalancesWaitingForNode(sparkState, balanceWithSpark, fullRead)
+            val nextRead = CompletableDeferred<BalanceState>()
+            doSuspendableAnswer { Result.success(nextRead.await()) }.whenever(deriveBalanceStateUseCase).invoke()
+            clearInvocations(cacheStore)
+
+            if (isExit) {
+                node.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+                sparkState.update { it.copy(isReady = true, isExiting = true) }
+                testScheduler.runCurrent()
+            } else {
+                sut.moveSparkMoney()
+            }
+            val read = balanceWithSpark.copy(totalOnchainSats = 150_000uL)
+            fullRead.complete(read)
+            testScheduler.runCurrent()
+            assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value, "exit: $isExit")
+            verify(cacheStore, never()).cacheBalance(any())
+
+            nextRead.complete(read)
+            if (!isExit) syncNode()
+            sut.syncBalances()
+            assertEquals(read, sut.balanceState.value, "exit: $isExit")
+        }
+    }
+
+    @Test
+    fun `balances read while money moves between Savings and Spark aren't shown or kept`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(node)
+        var read = Result.success(balanceWithSpark)
+        whenever(deriveBalanceStateUseCase.invoke()).doSuspendableAnswer { read }
+        val store = CacheStore(InMemoryDataStore(AppCacheData()))
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+        sut = createSut(spark = sparkRepoWith(sparkState), cache = store)
+        sut.syncBalances()
+
+        // Spark has sent the money off and the node hasn't heard of it. What can be sent is known all the same, for
+        // Spending as it was read, as the channel's peer can be gone since it was published.
+        val channel = mock<ChannelDetails> {
+            on { isUsable } doReturn true
+            on { nextOutboundHtlcLimitMsat } doReturn 15_000_000uL
+        }
+        val left = balanceWithSpark.copy(
+            totalLightningSats = 20_000uL,
+            sparkBalanceSats = 0uL,
+            maxSendOnchainSats = 48_000uL,
+            channelFundableBalance = 47_000uL,
+            maxSendLightningSats = 12_000uL,
+        )
+        val kept = balanceWithSpark.withoutSparkSplit().copy(
+            maxSendOnchainSats = 48_000uL,
+            channelFundableBalance = 47_000uL,
+            maxSendLightningSats = 12_000uL,
+        )
+        sut.beginSparkMove()
+        read = Result.success(left)
+        node.update { it.copy(channels = persistentListOf(channel)) }
+        sut.syncBalances()
+        assertEquals(kept, sut.balanceState.value)
+        val keptMeanwhile = store.data.first()
+
+        sut.endSparkMove()
+        syncNode()
+        sut.syncBalances()
+        assertEquals(left, sut.balanceState.value)
+
+        // The app was closed during the move instead, and the node doesn't start the next time.
+        node.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+        read = Result.failure(NodeNotRunningError("getBalancesAsync", NodeLifecycleState.Stopped))
+        sparkState.update { it.copy(isReady = true) }
+        sut = createSut(spark = sparkRepoWith(sparkState), cache = CacheStore(InMemoryDataStore(keptMeanwhile)))
+        sut.loadFromCache()
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark.totalSats, sut.balanceState.value.totalSats)
+    }
+
+    @Test
+    fun `the last total stays until the node synced after money moved between Savings and Spark`() = test {
+        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(node)
+        var read = balanceWithSpark
+        var held = CompletableDeferred(Unit)
+        doSuspendableAnswer {
+            held.await()
+            Result.success(read)
+        }.whenever(deriveBalanceStateUseCase).invoke()
+        sut.syncBalances()
+        // Returns what is shown while the node syncs.
+        suspend fun sync(
+            result: Result<SyncRun>,
+            readAfter: BalanceState = read,
+            during: suspend () -> Unit = {},
+        ): BalanceState {
+            val end = CompletableDeferred<Unit>()
+            doSuspendableAnswer {
+                val run = syncRuns.updateAndGet { it.copy(began = it.began + 1) }.began
+                end.await()
+                if (result.getOrNull() == SyncRun.Synced) syncRuns.update { it.copy(lastSucceeded = run) }
+                // The node's sync passes a cancellation on.
+                result.onFailure { if (it is CancellationException) throw it }
+            }.whenever(lightningRepo).sync()
+            val job = launch { sut.syncNodeAndWallet() }
+            testScheduler.runCurrent()
+            val shown = sut.balanceState.value
+            during()
+            read = readAfter
+            end.complete(Unit)
+            job.join()
+            return shown
+        }
+        val kept = balanceWithSpark.withoutSparkSplit()
+        val left = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
+        val arrived = left.copy(totalOnchainSats = 149_000uL)
+        val timeout = runCatching { withTimeout(0) {} }.exceptionOrNull()
+        val synced = Result.success(SyncRun.Synced)
+
+        // A sync that began before it tells nothing of it, nor does one that failed or was left to one in progress.
+        sync(synced, readAfter = left) { sut.moveSparkMoney() }
+        assertEquals(kept, sut.balanceState.value)
+        val failed = listOf(AppError("offline"), requireNotNull(timeout)).map { Result.failure<SyncRun>(it) }
+        for (result in failed + Result.success(SyncRun.Deferred)) {
+            assertEquals(kept, sync(result), "$result")
+            // Nor does any other read.
+            sut.syncBalances()
+            assertEquals(kept, sut.balanceState.value, "$result")
+        }
+        assertEquals(kept, sync(synced, readAfter = arrived))
+        assertEquals(arrived, sut.balanceState.value)
+
+        // From then on a sync shows first what is known without it.
+        read = left
+        assertEquals(left, sync(synced))
+
+        // But not when that waited for another read while the money moved.
+        held = CompletableDeferred()
+        launch { sut.syncBalances() }
+        testScheduler.runCurrent()
+        sync(Result.failure(AppError("offline")), readAfter = arrived) {
+            sut.moveSparkMoney()
+            held.complete(Unit)
+        }
+        assertEquals(left.withoutSparkSplit(), sut.balanceState.value)
+    }
+
+    @Test
+    fun `a sync that began before a transfer ended keeps its total, also after another sync ended the wait`() = test {
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        var read = balanceWithSpark
+        var held = CompletableDeferred(Unit)
+        doSuspendableAnswer {
+            held.await()
+            Result.success(read)
+        }.whenever(deriveBalanceStateUseCase).invoke()
+        val ends = List(2) { CompletableDeferred<Unit>() }
+        var syncs = 0
+        doSuspendableAnswer {
+            val run = syncRuns.updateAndGet { it.copy(began = it.began + 1) }.began
+            ends[syncs++].await()
+            syncRuns.update { it.copy(lastSucceeded = run) }
+            Result.success(SyncRun.Synced)
+        }.whenever(lightningRepo).sync()
+        sut.syncBalances()
+
+        sut.beginSparkMove()
+        launch { sut.syncNodeAndWallet() }
+        testScheduler.runCurrent()
+        // The second one waits for this read before its sync begins, and the first one ends meanwhile.
+        held = CompletableDeferred()
+        launch { sut.syncBalances() }
+        testScheduler.runCurrent()
+        val second = launch { sut.syncNodeAndWallet() }
+        testScheduler.runCurrent()
+        ends[0].complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(1, syncs)
+        held.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(2, syncs)
+
+        read = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
+        sut.endSparkMove()
+        ends[1].complete(Unit)
+        second.join()
+        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
+    }
+
+    @Test
+    fun `transfers ask for one sync once none is in progress, and any that began after them shows the total`() = test {
+        val node = MutableStateFlow(
+            LightningState(nodeLifecycleState = NodeLifecycleState.Running, isSyncingWallet = true)
+        )
+        whenever(lightningRepo.lightningState).thenReturn(node)
+        var read = balanceWithSpark
+        whenever(deriveBalanceStateUseCase.invoke()).doSuspendableAnswer { Result.success(read) }
+        sut.syncBalances()
+        syncRuns.value = SyncRuns(began = 1)
+
+        repeat(2) { sut.moveSparkMoney() }
+        read = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
+        testScheduler.runCurrent()
+        verify(lightningRepo, never()).syncAsync()
+        syncRuns.value = SyncRuns(began = 1, lastSucceeded = 1)
+        node.update { it.copy(isSyncingWallet = false) }
+        testScheduler.runCurrent()
+        verify(lightningRepo).syncAsync()
+        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
+        syncNode()
+        testScheduler.runCurrent()
+        assertEquals(read, sut.balanceState.value)
+
+        // One that something else asked for meanwhile does as well.
+        node.update { it.copy(isSyncingWallet = true) }
+        sut.moveSparkMoney()
+        read = read.copy(totalOnchainSats = 149_000uL)
+        syncNode()
+        node.update { it.copy(isSyncingWallet = false) }
+        testScheduler.runCurrent()
+        assertEquals(read, sut.balanceState.value)
+        verify(lightningRepo).syncAsync()
+    }
+
+    /** One sync of the node, from its begin to its end. */
+    private fun syncNode() = syncRuns.update { SyncRuns(began = it.began + 1, lastSucceeded = it.began + 1) }
+
+    private suspend fun WalletRepo.moveSparkMoney() {
+        beginSparkMove()
+        endSparkMove()
+    }
+
+    private val balanceWithSpark = BalanceState(
+        totalOnchainSats = 50_000uL,
+        totalLightningSats = 120_000uL,
+        balanceInTransferToSpending = 3_000uL,
+        sparkBalanceSats = 100_000uL,
+        sparkPendingDepositSats = 1_000uL,
+    )
+
+    private fun hardwareWallet(balanceSats: ULong) = HwWallet(
+        id = "hardware",
+        name = "Trezor",
+        model = null,
+        transportType = TransportType.USB,
+        isConnected = true,
+        balanceSats = balanceSats,
+        activities = persistentListOf(),
+    )
+
+    private suspend fun TestScope.startWithBalancesWaitingForNode(
+        sparkState: MutableStateFlow<SparkState>,
+        cached: BalanceState,
+        fullRead: CompletableDeferred<BalanceState> = CompletableDeferred(),
+    ) {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(balance = cached)))
+        doSuspendableAnswer { Result.success(fullRead.await()) }.whenever(deriveBalanceStateUseCase).invoke()
+        sut = createSut(spark = sparkRepoWith(sparkState))
+        sut.loadFromCache()
+        testScheduler.runCurrent()
     }
 
     @Test
@@ -947,6 +1600,7 @@ class WalletRepoTest : BaseUnitTest() {
             lightningRepo,
             cacheStore,
             keychain,
+            backupRepo = { backupRepo },
         )
         sut = createSut(reservationRepo = reservationRepo)
 
@@ -988,7 +1642,8 @@ class WalletRepoTest : BaseUnitTest() {
                 PrivatePaykitReservationData(
                     reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
                     publicAssignments = mapOf(
-                        "profile" to PrivatePaykitStoredAssignmentData("nativeSegwit", 1, publicAddress),
+                        // Kept without its text, so only the running node can tell it from the saved address.
+                        "profile" to PrivatePaykitStoredAssignmentData("nativeSegwit", 1),
                     ),
                 ),
             ),
@@ -1014,6 +1669,7 @@ class WalletRepoTest : BaseUnitTest() {
             lightningRepo,
             cacheStore,
             keychain,
+            backupRepo = { backupRepo },
         )
         sut = createSut(reservationRepo = reservationRepo)
 
@@ -2035,8 +2691,9 @@ class WalletRepoTest : BaseUnitTest() {
         )
         whenever(lightningRepo.getChannels()).thenThrow(IllegalStateException("read failed"))
 
-        sut.refreshMaxSendLightning()
+        val refreshed = sut.refreshMaxSendLightning()
 
+        assertEquals(sut.balanceState.value, refreshed)
         assertEquals(2_000u, sut.balanceState.value.maxSendLightningSats)
         assertEquals(100_000u, sut.balanceState.value.totalOnchainSats)
         verify(lightningRepo, never()).getChannels()
@@ -2055,6 +2712,27 @@ class WalletRepoTest : BaseUnitTest() {
         sut.refreshMaxSendLightning()
 
         assertEquals(1_000u, sut.balanceState.value.maxSendLightningSats)
+    }
+
+    @Test
+    fun `funds that came to spark since the last run count for the spending limit before the node runs`() = test {
+        val sparkState = MutableStateFlow(SparkState())
+        sut = createSut(spark = sparkRepoWith(sparkState))
+        whenever(deriveBalanceStateUseCase.invoke())
+            .thenReturn(Result.success(BalanceState(maxSendLightningSats = 1_000u)))
+        sut.syncBalances()
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
+        // The balances wait for the node.
+        whenever(deriveBalanceStateUseCase.invoke()).doSuspendableAnswer { awaitCancellation() }
+
+        sparkState.update { it.copy(balanceSats = 100_000uL) }
+        sut.refreshMaxSendLightning()
+        assertEquals(1_000uL, sut.balanceState.value.maxSendLightningSats, "Spark isn't ready")
+
+        sparkState.update { it.copy(isReady = true) }
+        sut.refreshMaxSendLightning()
+        assertEquals(SparkFees.sendableSats(100_000uL), sut.balanceState.value.maxSendLightningSats)
     }
 
     @Test
@@ -2639,6 +3317,191 @@ class WalletRepoTest : BaseUnitTest() {
             verifyBlocking(backupRepo) { awaitReservationImport() }
             verifyBlocking(privatePaykitAddressReservationRepo) { nextReusableReceiveAddress() }
         }
+    }
+
+    @Test
+    fun `address types someone holds an address of are kept after a restore`() = test {
+        whenever(lightningRepo.pruneEmptyAddressTypesAfterRestore(any())).doSuspendableAnswer {
+            it.getArgument<suspend (Set<String>) -> Unit>(0).invoke(setOf("taproot"))
+            Result.success(Unit)
+        }
+
+        sut.pruneEmptyAddressTypesAfterRestore().getOrThrow()
+
+        verifyBlocking(privatePaykitAddressReservationRepo) { stopWatching(setOf("taproot")) }
+    }
+
+    @Test
+    fun `a request address waits for the reservation import and is backed up before it goes out`() = test {
+        whenever(privatePaykitAddressReservationRepo.prepareRequestAddress("payer"))
+            .thenReturn(Result.success(ADDRESS), Result.failure(AppError("none left")))
+        whenever(privatePaykitAddressReservationRepo.takeRequestAddress(ADDRESS)).thenReturn(true)
+        val upload = CompletableDeferred(true)
+        whenever(backupRepo.startWalletBackup()).thenReturn(upload)
+
+        assertEquals(ADDRESS, sut.newRequestAddress("payer").getOrThrow())
+        // An import of the other device's reservations is waited for first, so both never give out the same address.
+        inOrder(backupRepo, privatePaykitAddressReservationRepo) {
+            verifyBlocking(backupRepo) { awaitReservationImport() }
+            verifyBlocking(privatePaykitAddressReservationRepo) { prepareRequestAddress("payer") }
+            verify(backupRepo).startWalletBackup()
+            verifyBlocking(backupRepo) { backUpWalletBeforeSending(upload) }
+            verifyBlocking(privatePaykitAddressReservationRepo) { takeRequestAddress(ADDRESS) }
+        }
+
+        assertTrue(sut.newRequestAddress("payer").isFailure)
+        verifyBlocking(backupRepo, times(1)) { backUpWalletBeforeSending(anyOrNull()) }
+    }
+
+    @Test
+    fun `a request goes out with the address and the backup its screen started`() = test {
+        val request = requestAddresses()
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+        val upload = request.uploads.single()
+        upload.complete(true)
+
+        assertEquals("bcrt1q0", sut.newRequestAddress(PAYER).getOrThrow())
+        assertEquals(1, request.uploads.size)
+        assertEquals(upload, request.awaited.single())
+
+        // It went out, or could have, so the next request has its own.
+        request.backsUpAtOnce = true
+        assertEquals("bcrt1q1", sut.newRequestAddress(PAYER).getOrThrow())
+        assertEquals(2, request.uploads.size)
+    }
+
+    @Test
+    fun `starting requests and leaving uses up one address and one backup`() = test {
+        val request = requestAddresses()
+
+        repeat(3) { sut.prepareRequestAddress(PAYER).getOrThrow() }
+        request.uploads.single().complete(true)
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+        assertEquals(1, request.uploads.size)
+
+        // Closed and opened again, the app doesn't know whether the address was backed up.
+        sut = createSut(reservationRepo = request.reservationRepo())
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+        assertEquals(2, request.uploads.size)
+        // A failed backup is made again.
+        request.uploads.last().complete(false)
+        request.backsUpAtOnce = true
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+        assertEquals(3, request.uploads.size)
+
+        assertEquals("bcrt1q1", sut.newRequestAddress(OTHER_PAYER).getOrThrow())
+        assertEquals("bcrt1q0", sut.newRequestAddress(PAYER).getOrThrow())
+        assertEquals(4, request.uploads.size)
+    }
+
+    @Test
+    fun `a request sent while its address is prepared takes that one`() = test {
+        val request = requestAddresses()
+        val import = CompletableDeferred<Unit>()
+        whenever(backupRepo.awaitReservationImport()).doSuspendableAnswer { import.await() }
+        launch { sut.prepareRequestAddress(PAYER) }
+        val sent = async { sut.newRequestAddress(PAYER).getOrThrow() }
+
+        import.complete(Unit)
+        assertFalse(sent.isCompleted)
+        request.uploads.single().complete(true)
+
+        assertEquals("bcrt1q0", sent.await())
+        assertEquals(1, request.nextIndex)
+    }
+
+    @Test
+    fun `an address another phone reserved, as the backup shows, doesn't go out with a request`() = test {
+        for (isPrepared in listOf(true, false)) {
+            val request = requestAddresses()
+            if (isPrepared) sut.prepareRequestAddress(PAYER).getOrThrow()
+            val sent = async { sut.newRequestAddress(PAYER).getOrThrow() }
+
+            request.reservations.mergeBackup(mapOf("nativeSegwit" to 0), emptySet(), emptyMap()).getOrThrow()
+            request.backsUpAtOnce = true
+            request.uploads.single().complete(true)
+
+            assertEquals("bcrt1q1", sent.await(), "$isPrepared")
+            assertEquals(2, request.uploads.size, "$isPrepared")
+        }
+    }
+
+    @Test
+    fun `two requests sent at once never share the prepared address`() = test {
+        val request = requestAddresses()
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+        val sent = List(2) { async { sut.newRequestAddress(PAYER).getOrThrow() } }
+
+        request.backsUpAtOnce = true
+        request.uploads.single().complete(true)
+
+        assertEquals(setOf("bcrt1q0", "bcrt1q1"), sent.map { it.await() }.toSet())
+    }
+
+    @Test
+    fun `an address prepared after a wipe is backed up for the new wallet`() = test {
+        val request = requestAddresses()
+        request.backsUpAtOnce = true
+        sut.prepareRequestAddress(PAYER).getOrThrow()
+
+        request.reservations.clear()
+        request.nextIndex = 0
+        sut.resetState()
+
+        assertEquals("bcrt1q0", sut.prepareRequestAddress(PAYER).getOrThrow())
+        assertEquals(2, request.uploads.size)
+    }
+
+    /** Real reservations of addresses "bcrt1q0", "bcrt1q1" and so on, with wallet backups that end when told to. */
+    private inner class RequestAddresses(private val store: PrivatePaykitReservationStore) {
+        val uploads = mutableListOf<CompletableDeferred<Boolean>>()
+        val awaited = mutableListOf<Any?>()
+        var backsUpAtOnce = false
+        var nextIndex = 0
+        val reservations = reservationRepo()
+
+        fun reservationRepo() = PrivatePaykitAddressReservationRepo(
+            testDispatcher,
+            store,
+            settingsStore,
+            coreService,
+            lightningRepo,
+            cacheStore,
+            keychain,
+            backupRepo = { backupRepo },
+        )
+    }
+
+    private suspend fun requestAddresses(): RequestAddresses {
+        val data = MutableStateFlow(PrivatePaykitReservationData())
+        val store = mock<PrivatePaykitReservationStore> { on { this.data } doReturn data }
+        whenever(store.update(any())).doSuspendableAnswer {
+            data.update(it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0))
+        }
+        whenever(store.reset()).doSuspendableAnswer { data.value = PrivatePaykitReservationData() }
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
+        whenever(coreService.isAddressUsed(any())).thenReturn(false)
+        val request = RequestAddresses(store)
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+            val index = request.nextIndex++
+            Result.success(AddressDerivationInfo("bcrt1q$index", index))
+        }
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.getAddressBalance(any())).thenReturn(Result.success(0u))
+        whenever(backupRepo.startWalletBackup()).thenAnswer {
+            CompletableDeferred<Boolean>().also {
+                request.uploads += it
+                if (request.backsUpAtOnce) it.complete(true)
+            }
+        }
+        whenever(backupRepo.backUpWalletBeforeSending(anyOrNull())).doSuspendableAnswer {
+            val started = it.getArgument<CompletableDeferred<Boolean>?>(0)
+            request.awaited += started
+            started?.await() ?: true
+        }
+        sut = createSut(reservationRepo = request.reservations)
+        return request
     }
 
     @Test
@@ -3407,18 +4270,30 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `wipeWallet should call use case`() = test {
-        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).thenReturn(Result.success(Unit))
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull(), any())).thenReturn(Result.success(Unit))
 
         val result = sut.wipeWallet()
 
         assertTrue(result.isSuccess)
-        verify(wipeWalletUseCase).invoke(any(), any(), any(), isNull())
+        verify(wipeWalletUseCase).invoke(any(), any(), any(), isNull(), eq(true))
+    }
+
+    @Test
+    fun `a wipe that began before isn't at its first try`() = test {
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), anyOrNull(), any())).thenReturn(Result.success(Unit))
+
+        sut.resumeWipe()
+        verify(wipeWalletUseCase).invoke(any(), any(), any(), isNull(), eq(false))
+
+        sut.wipeWallet(expectedPendingAttemptId = "pending")
+        verify(wipeWalletUseCase).invoke(any(), any(), any(), eq("pending"), eq(false))
     }
 
     @Test
     fun `wipeWallet re-reads wallet existence when the wipe is incomplete`() = test {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
-        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).thenReturn(Result.failure(WipeIncomplete()))
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull(), any()))
+            .thenReturn(Result.failure(WipeIncomplete()))
 
         val result = sut.wipeWallet()
 
@@ -3431,7 +4306,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         sut.setWalletExistsState()
         assertTrue(sut.walletState.value.walletExists)
-        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).thenAnswer {
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull(), any())).thenAnswer {
             whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(false)
             throw CancellationException("Canceled after credential erasure")
         }
@@ -3441,7 +4316,7 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `wipeWallet should return failure when use case fails`() = test {
-        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).thenReturn(Result.failure(error))
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull(), any())).thenReturn(Result.failure(error))
 
         val result = sut.wipeWallet()
 

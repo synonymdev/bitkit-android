@@ -1,6 +1,5 @@
 package to.bitkit.ui.screens.contacts
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +27,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -36,22 +38,20 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.coroutines.Job
 import to.bitkit.R
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
-import to.bitkit.repositories.Endpoint
-import to.bitkit.repositories.PaykitPaymentRequestTarget
-import to.bitkit.repositories.PrivatePaykitPaymentContext
 import to.bitkit.ui.components.ActionButton
 import to.bitkit.ui.components.AddTagSheet
 import to.bitkit.ui.components.BodyM
@@ -83,72 +83,48 @@ import to.bitkit.ui.utils.withAccent
 fun ContactDetailScreen(
     viewModel: ContactDetailViewModel,
     onBackClick: () -> Unit,
-    onPayContact: (String, String, PrivatePaykitPaymentContext?, List<Endpoint>) -> Job?,
     onActivityClick: (String) -> Unit,
-    onRequestPayment: (PaykitPaymentRequestTarget) -> Unit = {},
     showDeleteAction: Boolean = false,
     onContactDeleted: () -> Unit = {},
     onEditContact: (String) -> Unit = {},
+    onRequestPayment: (String) -> Unit = {},
+    onPay: (String) -> Unit = {},
+    isOpeningPayment: Boolean = false,
+    onCancelPay: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
+    // An activity recreation keeps a payment that is still opening; leaving the screen drops it.
     val activity = LocalActivity.current
-
     DisposableEffect(viewModel) {
-        onDispose { viewModel.onScreenDisposed(isChangingConfigurations = activity?.isChangingConfigurations == true) }
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.dismissRequestOrPaySheet() }
     }
 
-    // A payment opens only while this screen is the settled, resumed destination: one that resolves while the screen is
-    // being left or the app is in the background waits, and is cancelled when the screen goes away.
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(viewModel, lifecycleOwner) {
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            viewModel.pendingPayments.collect {
-                if (viewModel.claimPendingPayment(it)) {
-                    val scanJob = onPayContact(it.paymentRequest, it.publicKey, it.privatePaymentContext, it.endpoints)
-                    viewModel.onPaymentOpening(scanJob)
-                }
-            }
-        }
-    }
-
-    BackHandler(enabled = uiState.isPayLoading && !uiState.showRequestOrPaySheet) {
-        viewModel.dismissRequestOrPaySheet()
-        onBackClick()
+    // The sheet shows the progress of the payment picked on it, and closes once that opened or failed.
+    var wasOpeningPayment by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(isOpeningPayment) {
+        if (wasOpeningPayment && !isOpeningPayment) viewModel.dismissRequestOrPaySheet()
+        wasOpeningPayment = isOpeningPayment
     }
 
     LaunchedEffect(Unit) {
         viewModel.effects.collect {
-            if (it is ContactDetailEffect.ContactDeleted) {
-                viewModel.dismissRequestOrPaySheet()
-                onContactDeleted()
+            when (it) {
+                ContactDetailEffect.ContactDeleted -> onContactDeleted()
+                is ContactDetailEffect.OpenPayment -> onPay(it.publicKey)
             }
         }
     }
 
     Content(
-        uiState = uiState,
-        onBackClick = {
-            viewModel.dismissRequestOrPaySheet()
-            onBackClick()
-        },
-        onClickEdit = {
-            uiState.profile?.publicKey?.let {
-                viewModel.dismissRequestOrPaySheet()
-                onEditContact(it)
-            }
-        },
+        uiState = uiState.copy(isPayLoading = uiState.isPayLoading || isOpeningPayment),
+        onBackClick = onBackClick,
+        onClickEdit = { uiState.profile?.publicKey?.let(onEditContact) },
         showDeleteAction = showDeleteAction,
         onClickDelete = { viewModel.showDeleteConfirmation() },
         onClickCopy = { viewModel.copyPublicKey() },
-        onClickPay = { viewModel.onClickPay() },
-        onClickActivity = {
-            uiState.profile?.publicKey?.let {
-                viewModel.dismissRequestOrPaySheet()
-                onActivityClick(it)
-            }
-        },
+        onClickActivity = { uiState.profile?.publicKey?.let(onActivityClick) },
         onClickShare = { uiState.profile?.publicKey?.let { shareText(context, it) } },
         onClickRetry = { viewModel.loadContact() },
         onAddTag = { viewModel.showAddTagSheet() },
@@ -157,20 +133,23 @@ fun ContactDetailScreen(
         onSaveTag = { viewModel.addTag(it) },
         onDismissDeleteDialog = { viewModel.dismissDeleteConfirmation() },
         onConfirmDelete = { viewModel.deleteContact() },
+        onClickRequest = { uiState.profile?.publicKey?.let(onRequestPayment) },
+        onClickPay = { viewModel.onClickPay() },
     )
 
-    val requestOrPayContact = uiState.profile
-    val paymentRequestTarget = uiState.paymentRequestTarget
-    if (uiState.showRequestOrPaySheet && requestOrPayContact != null) {
+    val contact = uiState.profile
+    if (uiState.showRequestOrPaySheet && contact != null) {
         RequestOrPaySheet(
-            contact = requestOrPayContact,
-            isPayLoading = uiState.isPayLoading,
-            canRequest = paymentRequestTarget != null,
-            onDismiss = { viewModel.dismissRequestOrPaySheet() },
-            onPay = { viewModel.payContact() },
+            contact = contact,
+            isPayLoading = isOpeningPayment,
+            onDismiss = {
+                viewModel.dismissRequestOrPaySheet()
+                onCancelPay()
+            },
+            onPay = { onPay(contact.publicKey) },
             onRequest = {
                 viewModel.dismissRequestOrPaySheet()
-                paymentRequestTarget?.let(onRequestPayment)
+                onRequestPayment(contact.publicKey)
             },
         )
     }
@@ -184,7 +163,6 @@ private val MIN_ILLUSTRATION_HEIGHT = 72.dp
 private fun RequestOrPaySheet(
     contact: PubkyProfile,
     isPayLoading: Boolean,
-    canRequest: Boolean,
     onDismiss: () -> Unit,
     onPay: () -> Unit,
     onRequest: () -> Unit,
@@ -193,7 +171,6 @@ private fun RequestOrPaySheet(
         RequestOrPaySheetContent(
             contact = contact,
             isPayLoading = isPayLoading,
-            canRequest = canRequest,
             onPay = onPay,
             onRequest = onRequest,
             modifier = Modifier.sheetHeight(SheetSize.MEDIUM, isModal = true)
@@ -205,7 +182,6 @@ private fun RequestOrPaySheet(
 internal fun RequestOrPaySheetContent(
     contact: PubkyProfile,
     isPayLoading: Boolean,
-    canRequest: Boolean,
     onPay: () -> Unit,
     onRequest: () -> Unit,
     modifier: Modifier = Modifier,
@@ -295,7 +271,7 @@ internal fun RequestOrPaySheetContent(
                 PrimaryButton(
                     text = requestLabel,
                     onClick = onRequest,
-                    enabled = canRequest && !isPayLoading,
+                    enabled = !isPayLoading,
                     icon = {
                         Icon(
                             painter = painterResource(R.drawable.ic_received),
@@ -321,7 +297,6 @@ private fun Content(
     showDeleteAction: Boolean,
     onClickDelete: () -> Unit,
     onClickCopy: () -> Unit,
-    onClickPay: () -> Unit,
     onClickActivity: () -> Unit,
     onClickShare: () -> Unit,
     onClickRetry: () -> Unit,
@@ -331,6 +306,8 @@ private fun Content(
     onSaveTag: (String) -> Unit,
     onDismissDeleteDialog: () -> Unit,
     onConfirmDelete: () -> Unit,
+    onClickRequest: () -> Unit,
+    onClickPay: () -> Unit,
 ) {
     val currentProfile = uiState.profile
 
@@ -346,17 +323,18 @@ private fun Content(
             currentProfile != null -> ContactBody(
                 profile = currentProfile,
                 tags = uiState.tags,
-                showPayButton = uiState.showPayButton,
-                isPayLoading = uiState.isPayLoading,
                 showDeleteAction = showDeleteAction,
+                isPayLoading = uiState.isPayLoading,
+                isWalletReady = uiState.isWalletReady,
                 onClickEdit = onClickEdit,
                 onClickDelete = onClickDelete,
                 onClickCopy = onClickCopy,
-                onClickPay = onClickPay,
                 onClickActivity = onClickActivity,
                 onClickShare = onClickShare,
                 onAddTag = onAddTag,
                 onRemoveTag = onRemoveTag,
+                onClickRequest = onClickRequest,
+                onClickPay = onClickPay,
             )
             else -> EmptyState(onClickRetry = onClickRetry)
         }
@@ -385,17 +363,18 @@ private fun Content(
 private fun ContactBody(
     profile: PubkyProfile,
     tags: ImmutableList<String>,
-    showPayButton: Boolean,
-    isPayLoading: Boolean,
     showDeleteAction: Boolean,
+    isPayLoading: Boolean,
+    isWalletReady: Boolean,
     onClickEdit: () -> Unit,
     onClickDelete: () -> Unit,
     onClickCopy: () -> Unit,
-    onClickPay: () -> Unit,
     onClickActivity: () -> Unit,
     onClickShare: () -> Unit,
     onAddTag: () -> Unit,
     onRemoveTag: (String) -> Unit,
+    onClickRequest: () -> Unit,
+    onClickPay: () -> Unit,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -428,12 +407,21 @@ private fun ContactBody(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (showPayButton) {
+            if (isWalletReady && PaykitFeatureFlags.canPayWithoutRequest) {
                 ActionButton(
                     onClick = onClickPay,
                     iconRes = R.drawable.ic_coins,
                     isLoading = isPayLoading,
                     modifier = Modifier.testTag("ContactPay")
+                )
+            } else if (isWalletReady) {
+                val requestDescription = stringResource(R.string.wallet__payment_request_request)
+                ActionButton(
+                    onClick = onClickRequest,
+                    iconRes = R.drawable.ic_coins,
+                    modifier = Modifier
+                        .semantics { contentDescription = requestDescription }
+                        .testTag("ContactRequest")
                 )
             }
             ActionButton(
@@ -520,6 +508,22 @@ private fun ContactBody(
 }
 
 @Composable
+internal fun ContactScanDialog(onCancel: () -> Unit) {
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+    ) {
+        ScreenColumn(modifier = Modifier.testTag("ContactScanLoading")) {
+            AppTopBar(
+                titleText = stringResource(R.string.contacts__detail_title),
+                onBackClick = onCancel,
+            )
+            LoadingState()
+        }
+    }
+}
+
+@Composable
 private fun LoadingState() {
     Box(
         contentAlignment = Alignment.Center,
@@ -567,14 +571,12 @@ private fun Preview() {
                     status = null,
                 ),
                 tags = persistentListOf("CEO", "Bitcoin"),
-                showPayButton = true,
             ),
             onBackClick = {},
             onClickEdit = {},
             showDeleteAction = true,
             onClickDelete = {},
             onClickCopy = {},
-            onClickPay = {},
             onClickActivity = {},
             onClickShare = {},
             onClickRetry = {},
@@ -584,6 +586,8 @@ private fun Preview() {
             onSaveTag = {},
             onDismissDeleteDialog = {},
             onConfirmDelete = {},
+            onClickRequest = {},
+            onClickPay = {},
         )
     }
 }

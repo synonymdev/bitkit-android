@@ -3,18 +3,23 @@ package to.bitkit.ui.screens.profile
 import android.content.Context
 import android.util.Log
 import app.cash.turbine.test
-import com.synonym.bitkitcore.UsdtPaymentRequest
-import com.synonym.bitkitcore.usdtParsePaymentRequest
-import com.synonym.paykit.PubkyAuthCompanionClaimApprovalException
+import com.synonym.bitkitcore.PubkyCompanionClaimException
+import com.synonym.paykit.AppApprovalOutcome
+import com.synonym.paykit.WalletException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
@@ -22,6 +27,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -34,44 +40,63 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.R
-import to.bitkit.models.PaykitUsdt
-import to.bitkit.models.PreparedWatchOnlyAccountClaim
+import to.bitkit.data.PubkyCachedProfile
+import to.bitkit.models.Endpoint
+import to.bitkit.models.MethodId
 import to.bitkit.models.PubkyAuthClaim
-import to.bitkit.models.PubkyAuthClaim.Item
 import to.bitkit.models.PubkyAuthPermission
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.models.PubkyAuthShop
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
-import to.bitkit.repositories.Endpoint
-import to.bitkit.repositories.MethodId
+import to.bitkit.repositories.PaykitApprovalAskedAgain
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PubkyAlreadySignedInError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtRepo
-import to.bitkit.repositories.WatchOnlyAccountAuthorizationStartError
 import to.bitkit.repositories.WatchOnlyAccountRepo
+import to.bitkit.services.paykit.PaykitRingShopState
+import to.bitkit.services.paykit.PaykitRingShopTimedOutError
+import to.bitkit.services.paykit.PaykitShopAnswer
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.usecases.ConnectShopUseCase
+import to.bitkit.usecases.ShopAnswerGoneError
+import to.bitkit.usecases.ShopChoice
+import to.bitkit.usecases.ShopSheet
+import to.bitkit.usecases.ShopSheetClosedError
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
+    companion object {
+        private const val SHOP_LINK = "pubkyauth://signin_grant?cid=paykit.test&x-pubky-dispatch-request=a"
+        private const val SELLER = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
+        private val SHOP = PubkyAuthShop(appId = "07", label = "shop-1", requestHash = "0a")
+    }
+
     private val clientId = "paykit.test"
     private val context: Context = mock()
     private val profileFlow = MutableStateFlow<PubkyProfile?>(null)
     private val publicKeyFlow = MutableStateFlow<String?>(null)
+    private val cachedProfileFlow = MutableStateFlow<PubkyCachedProfile?>(null)
     private val displayNameFlow = MutableStateFlow<String?>(null)
     private val displayImageUriFlow = MutableStateFlow<String?>(null)
     private val pubkyRepo: PubkyRepo = mock {
         on { profile } doReturn profileFlow
         on { publicKey } doReturn publicKeyFlow
+        on { cachedProfile } doReturn cachedProfileFlow
         on { displayName } doReturn displayNameFlow
         on { displayImageUri } doReturn displayImageUriFlow
     }
@@ -82,12 +107,40 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         on { currentWalletAccounts } doReturn existingAccounts
     }
 
+    private val shopOutcomes = MutableStateFlow<Map<String, AppApprovalOutcome>>(emptyMap())
+    private val signInEnds = MutableSharedFlow<Unit>()
+    private val paykitAppsRepo: PaykitAppsRepo = mock {
+        on { outcomes } doAnswer { shopOutcomes.value }
+        on { signInEnds } doReturn signInEnds
+        onBlocking { following<Any?>(any(), any()) } doSuspendableAnswer {
+            it.getArgument<suspend () -> Any?>(1).invoke()
+        }
+        onBlocking { awaitOutcome(any()) } doSuspendableAnswer { call ->
+            shopOutcomes.mapNotNull { it[call.getArgument<String>(0)] }.first { it != AppApprovalOutcome.PENDING }
+        }
+    }
+    private val isUnlocked = MutableStateFlow(true)
+    private val isAskingRing = MutableStateFlow(false)
+    private val linksReadyAfterRing = MutableSharedFlow<String>()
+    private val connectShop: ConnectShopUseCase = mock {
+        on { isAskingRing } doReturn isAskingRing
+        on { linksReadyAfterRing } doReturn linksReadyAfterRing
+    }
+
     @Before
     fun setUp() {
-        whenever { watchOnlyAccountRepo.hasIncompleteSetup(any()) }.thenReturn(false)
+        whenever { connectShop.readyAfterRing(any()) }.thenReturn(Result.success(null))
+        whenever { connectShop(any(), any(), any()) }.thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        whenever(context.getString(R.string.profile__auth_approval_service_unconfirmed_title))
+            .thenReturn("Not confirmed")
+        whenever(context.getString(R.string.profile__auth_approval_service_unconfirmed)).thenReturn("Check the service")
+        whenever(context.getString(R.string.profile__auth_approval_service_sign_in_again)).thenReturn("Sign in again")
+        whenever { watchOnlyAccountRepo.hasIncompleteSetup(any(), anyOrNull()) }.thenReturn(false)
         whenever(context.getString(R.string.profile__auth_approval_service_unknown)).thenReturn("Unknown service")
         whenever(context.getString(R.string.profile__auth_approval_services_separator)).thenReturn(" and ")
         whenever(context.getString(R.string.profile__auth_error_title)).thenReturn("Authorization failed")
+        whenever(context.getString(R.string.profile__auth_approval_authorizing)).thenReturn("Authorizing")
+        whenever(context.getString(R.string.profile__auth_approval_service_finishing)).thenReturn("Bitkit finishes")
         whenever(
             context.getString(R.string.profile__auth_approval_watch_only_account_default_name, "paykit")
         ).thenReturn("paykit server")
@@ -98,135 +151,6 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         val sut = createSut()
 
         assertEquals(ApprovalState.Loading, sut.uiState.value.state)
-    }
-
-    @Test
-    fun `Paykit-only reconnect never prepares or tracks a wallet account`() = test {
-        val capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=paykit-access-v1"
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(authRequest(authUrl, capabilities, PubkyAuthClaim(Item.PAYKIT_ACCESS_V1))),
-        )
-        whenever(pubkyRepo.approveAuthWithCompanionClaim(eq(authUrl), eq(clientId), argThat { isEmpty() }))
-            .thenReturn(Result.success(Unit))
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(pubkyRepo) { approveAuthWithCompanionClaim(eq(authUrl), eq(clientId), argThat { isEmpty() }) }
-        verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
-        verifyNoInteractions(watchOnlyAccountRepo)
-    }
-
-    @Test
-    fun `combined authorization prepares and activates a new watch-only account`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=paykit-access-v1.watch-only-account-v1"
-        val request = authRequest(
-            authUrl,
-            PubkyAuthClaim.REQUIRED_CAPABILITIES,
-            PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
-        )
-        val pending = watchOnlyAccount()
-        val prepared = PreparedWatchOnlyAccountClaim(pending, ByteArray(84))
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(Result.success(request))
-        whenever(watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server")).thenReturn(prepared)
-        whenever(watchOnlyAccountRepo.beginAuthorization(pending.id)).thenReturn(false)
-        whenever(pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload))
-            .thenReturn(Result.success(Unit))
-        val sut = createSut()
-
-        mockStatic(Log::class.java).use {
-            sut.load(authUrl)
-            advanceUntilIdle()
-            assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
-            sut.approveWatchOnlyConsent(authUrl)
-            sut.confirmAuthorize(authUrl)
-            advanceUntilIdle()
-        }
-
-        assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo) { prepareUnsignedClaim(authUrl, "paykit server") }
-        verifyBlocking(watchOnlyAccountRepo, never()) { cancelAuthorization(any(), any()) }
-        verifyBlocking(watchOnlyAccountRepo) { markActive(pending.id) }
-    }
-
-    @Test
-    fun `canceling local auth does not allocate or change a watch-only account`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(
-                authRequest(
-                    authUrl,
-                    PubkyAuthClaim.REQUIRED_CAPABILITIES,
-                    PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-                ),
-            ),
-        )
-        val sut = createSut()
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.requestAuthorize(authUrl)
-        advanceUntilIdle()
-        sut.cancelLocalAuth(authUrl)
-        sut.dismiss()
-        advanceUntilIdle()
-
-        verifyNoAccountChanges()
-        verifyBlocking(pubkyRepo, never()) { approveAuthWithCompanionClaim(any(), any(), any()) }
-    }
-
-    @Test
-    fun `authorization rejects a claim type that differs from the displayed consent`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=paykit-access-v1"
-        val shown = authRequest(
-            authUrl,
-            PubkyAuthClaim.REQUIRED_CAPABILITIES,
-            PubkyAuthClaim(Item.PAYKIT_ACCESS_V1),
-        )
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(shown),
-            Result.success(shown.copy(bitkitClaim = PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1))),
-        )
-        val sut = createSut()
-        mockStatic(Log::class.java).use {
-            sut.load(authUrl)
-            advanceUntilIdle()
-            sut.confirmAuthorize(authUrl)
-            advanceUntilIdle()
-        }
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        verifyNoInteractions(watchOnlyAccountRepo)
-        verifyBlocking(pubkyRepo, never()) { approveAuthWithCompanionClaim(any(), any(), any()) }
-    }
-
-    @Test
-    fun `authorization rejects item order changed after consent`() = test {
-        val claim = PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1)
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=${claim.wireValue}"
-        val shown = authRequest(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, claim)
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(shown),
-            Result.success(
-                shown.copy(bitkitClaim = PubkyAuthClaim.fromWireValue("watch-only-account-v1.paykit-access-v1")),
-            ),
-        )
-        val sut = createSut()
-        mockStatic(Log::class.java).use {
-            sut.load(authUrl)
-            advanceUntilIdle()
-            sut.approveWatchOnlyConsent(authUrl)
-            sut.confirmAuthorize(authUrl)
-            advanceUntilIdle()
-        }
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo, never()) { prepareUnsignedClaim(any(), any(), anyOrNull()) }
-        verifyBlocking(pubkyRepo, never()) { approveAuthWithCompanionClaim(any(), any(), any()) }
     }
 
     @Test
@@ -292,11 +216,9 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
 
             sut.load(currentAuthUrl)
             advanceUntilIdle()
-            sut.requestAuthorize(currentAuthUrl)
-            runCurrent()
             val currentState = sut.uiState.value
             assertEquals(currentAuthUrl, currentState.authUrl)
-            assertEquals(ApprovalState.Authenticating, currentState.state)
+            assertEquals(ApprovalState.Authorize, currentState.state)
 
             approvalResult.complete(Result.failure(error))
             advanceUntilIdle()
@@ -310,7 +232,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     fun `confirmAuthorize reparses the current URL and fails closed when it changes`() = test {
         val authUrl = "pubkyauth://signin?caps=/pub/current/:rw"
         val capabilities = "/pub/current/:rw"
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
+        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
             Result.success(authRequest(authUrl, capabilities)),
             Result.failure(IllegalArgumentException("request changed")),
         )
@@ -332,7 +254,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         val capabilities = "/pub/current/:rw"
         val shown = authRequest(authUrl, capabilities)
         whenever(context.getString(R.string.profile__auth_error_invalid_url)).thenReturn("Invalid link")
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
+        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
             Result.success(shown),
             Result.success(shown.copy(relay = "https://evil.example/inbox/")),
         )
@@ -356,7 +278,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     fun `ordinary authorization uses the requested capabilities`() = test {
         val authUrl = "pubkyauth://signin?caps=/pub/example/:rw"
         val capabilities = "/pub/example/:rw"
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
+        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
             Result.success(authRequest(authUrl, capabilities)),
         )
         whenever { pubkyRepo.approveAuth(authUrl, capabilities, clientId) }.thenReturn(Result.success(Unit))
@@ -371,9 +293,194 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         assertEquals(clientId, sut.uiState.value.clientId)
         assertEquals("https://httprelay.pubky.app/inbox/", sut.uiState.value.relayUrl)
         verifyBlocking(pubkyRepo) { approveAuth(authUrl, capabilities, clientId) }
-        verifyBlocking(pubkyRepo, never()) { approveAuthWithCompanionClaim(any(), any(), any()) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { prepareUnsignedClaim(any(), any(), anyOrNull()) }
+        verifyBlocking(connectShop, never()) { invoke(any(), any(), any()) }
     }
+
+    @Test
+    fun `open approval card clears stale cached and live profiles on deletion without changing authorization`() = test {
+        val signer = "pubky$SELLER"
+        val authUrl = "pubkyauth://signin?caps=/pub/example/:rw"
+        val capabilities = "/pub/example/:rw"
+        publicKeyFlow.value = signer
+        cachedProfileFlow.value = PubkyCachedProfile(signer, "Old Name", "pubky://old-avatar")
+        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(Result.success(authRequest(authUrl, capabilities)))
+        whenever { pubkyRepo.approveAuth(authUrl, capabilities, clientId) }.thenReturn(Result.success(Unit))
+        val sut = createSut()
+
+        sut.load(authUrl)
+        advanceUntilIdle()
+        assertEquals("Old Name", sut.uiState.value.profile?.name)
+        assertEquals("pubky://old-avatar", sut.uiState.value.profile?.imageUrl)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+
+        // Confirmed deletion clears cached profile metadata while the card stays open.
+        cachedProfileFlow.value = null
+        runCurrent()
+
+        val afterCachedDelete = sut.uiState.value.profile
+        assertEquals(signer, afterCachedDelete?.publicKey)
+        assertEquals(PubkyProfile.forDisplay(signer, null, null).name, afterCachedDelete?.name)
+        assertEquals(null, afterCachedDelete?.imageUrl)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertEquals(clientId, sut.uiState.value.clientId)
+
+        // Live profile arrives, then confirmed deletion clears the live profile too.
+        profileFlow.value = PubkyProfile.forDisplay(SELLER, "Live Alice", "pubky://live-alice")
+        runCurrent()
+        assertEquals(signer, sut.uiState.value.profile?.publicKey)
+        assertEquals("Live Alice", sut.uiState.value.profile?.name)
+        assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+        profileFlow.value = null
+        cachedProfileFlow.value = null
+        runCurrent()
+        assertEquals(signer, sut.uiState.value.profile?.publicKey)
+        assertEquals(PubkyProfile.forDisplay(signer, null, null).name, sut.uiState.value.profile?.name)
+        assertEquals(null, sut.uiState.value.profile?.imageUrl)
+
+        // Authorization still completes normally for the same request.
+        sut.confirmAuthorize(authUrl)
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        verifyBlocking(pubkyRepo) { approveAuth(authUrl, capabilities, clientId) }
+    }
+
+    @Test
+    fun `open approval card preserves transient cache and blocks cross-owner leaks across sign-out and switches`() =
+        test {
+            val signer = "pubky$SELLER"
+            val other = "pubky5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+            val authUrl = "pubkyauth://signin?caps=/pub/example/:rw"
+            val capabilities = "/pub/example/:rw"
+            publicKeyFlow.value = signer
+            cachedProfileFlow.value = PubkyCachedProfile(signer, "Cached Alice", "pubky://cached-alice")
+            whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(Result.success(authRequest(authUrl, capabilities)))
+            val sut = createSut()
+
+            sut.load(authUrl)
+            advanceUntilIdle()
+            assertEquals("Cached Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://cached-alice", sut.uiState.value.profile?.imageUrl)
+
+            // Transient failure leaves cachedProfile intact while live profile remains null.
+            profileFlow.value = null
+            cachedProfileFlow.value = PubkyCachedProfile(signer, "Cached Alice", "pubky://cached-alice")
+            runCurrent()
+            assertEquals("Cached Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://cached-alice", sut.uiState.value.profile?.imageUrl)
+
+            // Matching owner's live profile updates the open card.
+            profileFlow.value = PubkyProfile.forDisplay(signer, "Live Alice", "pubky://live-alice")
+            runCurrent()
+            assertEquals("Live Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+            // Sign-out -> other owner signs in -> other owner's session ends or signs out never leaks or wipes A.
+            publicKeyFlow.value = null
+            profileFlow.value = null
+            cachedProfileFlow.value = null
+            runCurrent()
+            assertEquals("Live Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+            publicKeyFlow.value = other
+            profileFlow.value = PubkyProfile.forDisplay(other, "Other Bob", "pubky://other-bob")
+            cachedProfileFlow.value = PubkyCachedProfile(other, "Other Bob", "pubky://other-bob")
+            runCurrent()
+            assertEquals(signer, sut.uiState.value.profile?.publicKey)
+            assertEquals("Live Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+            // Other owner's session ends with B's cache still present, then clears: A stays untouched.
+            publicKeyFlow.value = null
+            profileFlow.value = null
+            runCurrent()
+            assertEquals("Live Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+            cachedProfileFlow.value = null
+            runCurrent()
+            assertEquals("Live Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+            // Torn switch back to A before B's cache clears must never show B's details on A's card.
+            cachedProfileFlow.value = PubkyCachedProfile(other, "Other Bob", "pubky://other-bob")
+            publicKeyFlow.value = signer
+            runCurrent()
+            assertEquals(signer, sut.uiState.value.profile?.publicKey)
+            assertEquals(PubkyProfile.forDisplay(signer, null, null).name, sut.uiState.value.profile?.name)
+            assertEquals(null, sut.uiState.value.profile?.imageUrl)
+        }
+
+    @Test
+    fun `initial load with null publicKey ignores another owner's cache and refreshes in-flight and pending sheets`() =
+        test {
+            val signer = "pubky$SELLER"
+            val other = "pubky5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+            val authUrl = "pubkyauth://signin?caps=/pub/example/:rw"
+            val capabilities = "/pub/example/:rw"
+            publicKeyFlow.value = null
+            cachedProfileFlow.value = PubkyCachedProfile(other, "Other Bob", "pubky://other-bob")
+            whenever(pubkyRepo.storedIdentityPublicKey()).thenReturn(signer)
+            whenever(pubkyRepo.parseAuthUrl(SHOP_LINK)).thenReturn(Result.success(shopRequest(claim = null)))
+            val sut = createSut()
+
+            // Initial pre-restore shop load with B's stale cache falls back to A's key without leaking B.
+            sut.load(SHOP_LINK)
+            advanceUntilIdle()
+            assertEquals(signer, sut.uiState.value.profile?.publicKey)
+            assertEquals(PubkyProfile.forDisplay(signer, null, null).name, sut.uiState.value.profile?.name)
+            assertEquals(null, sut.uiState.value.profile?.imageUrl)
+
+            // In-flight authorization and pendingSheet both reflect confirmed deletion when reopened.
+            publicKeyFlow.value = signer
+            cachedProfileFlow.value = PubkyCachedProfile(signer, "Stale Alice", "pubky://stale-alice")
+            runCurrent()
+            assertEquals("Stale Alice", sut.uiState.value.profile?.name)
+
+            val approveEntered = CompletableDeferred<Unit>()
+            val releaseApprove = CompletableDeferred<Unit>()
+            whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(Result.success(authRequest(authUrl, capabilities)))
+            whenever { pubkyRepo.approveAuth(authUrl, capabilities, clientId) }.doSuspendableAnswer {
+                approveEntered.complete(Unit)
+                releaseApprove.await()
+                Result.success(Unit)
+            }
+            sut.load(authUrl)
+            advanceUntilIdle()
+            assertEquals("Stale Alice", sut.uiState.value.profile?.name)
+
+            sut.confirmAuthorize(authUrl)
+            approveEntered.await()
+            // Switch to another sheet so reopening authUrl restores from inFlightAuthorization.uiState.
+            stubOtherLink()
+            sut.load("pubkyauth://other")
+            advanceUntilIdle()
+
+            // Delete profile while authUrl is in-flight; reopening authUrl shows the refreshed fallback.
+            cachedProfileFlow.value = null
+            runCurrent()
+            sut.load(authUrl)
+            assertEquals(PubkyProfile.forDisplay(signer, null, null).name, sut.uiState.value.profile?.name)
+            assertEquals(null, sut.uiState.value.profile?.imageUrl)
+
+            releaseApprove.complete(Unit)
+            advanceUntilIdle()
+
+            // Also verify pendingSheet refresh on a backgrounded shop approval.
+            cachedProfileFlow.value = PubkyCachedProfile(signer, "Pending Alice", "pubky://pending-alice")
+            leavePending(sut)
+            assertEquals("Pending Alice", sut.uiState.value.profile?.name)
+            stubOtherLink()
+            sut.load("pubkyauth://other")
+            advanceUntilIdle()
+
+            cachedProfileFlow.value = null
+            runCurrent()
+            sut.load(SHOP_LINK)
+            assertEquals(PubkyProfile.forDisplay(signer, null, null).name, sut.uiState.value.profile?.name)
+            assertEquals(null, sut.uiState.value.profile?.imageUrl)
+        }
 
     @Test
     fun `request naming another pubky is refused before consent and never signed`() = test {
@@ -384,7 +491,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         publicKeyFlow.value = "pubky$signer"
         whenever(context.getString(R.string.profile__auth_error_other_pubky, "5jsj...tryo"))
             .thenReturn("This request is for 5jsj...tryo, not this wallet's pubky.")
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
+        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
             Result.success(authRequest(authUrl, capabilities).copy(expectedSigner = other)),
         )
         val sut = createSut()
@@ -405,41 +512,8 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         assertEquals(ApprovalState.Loading, sut.uiState.value.state)
         assertEquals("This request is for 5jsj...tryo, not this wallet's pubky.", toasts.single().description)
         verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
-        verifyBlocking(pubkyRepo, never()) { approveAuthWithCompanionClaim(any(), any(), any()) }
+        verifyBlocking(connectShop, never()) { invoke(any(), any(), any()) }
         verifyBlocking(pubkyRepo, never()) { approveSignupAuth(any()) }
-        toastJob.cancel()
-    }
-
-    @Test
-    fun `request for another pubky prepares nothing when this pubky was unknown at load`() = test {
-        val other = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
-        val authUrl = "pubkyauth://signin_grant?x-bitkit-claim=paykit-access-v1.watch-only-account-v1&spk=$other"
-        val request = authRequest(
-            authUrl,
-            PubkyAuthClaim.REQUIRED_CAPABILITIES,
-            PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
-        ).copy(expectedSigner = other)
-        whenever(context.getString(R.string.profile__auth_error_other_pubky, "5jsj...tryo"))
-            .thenReturn("This request is for 5jsj...tryo, not this wallet's pubky.")
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(Result.success(request))
-        whenever { pubkyRepo.checkExpectedSigner(authUrl) }
-            .thenReturn(Result.failure(PubkyAuthRequestError.SignerMismatch(other)))
-        val sut = createSut()
-        val toasts = mutableListOf<Toast>()
-        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        assertEquals("This request is for 5jsj...tryo, not this wallet's pubky.", toasts.single().description)
-        verifyNoAccountChanges()
-        verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
-        verifyBlocking(pubkyRepo, never()) { approveAuthWithCompanionClaim(any(), any(), any()) }
         toastJob.cancel()
     }
 
@@ -497,7 +571,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         )
         assertIs<PubkyAuthRequestError.InvalidUrl>(invalidRelay.exceptionOrNull())
         whenever(context.getString(R.string.profile__auth_error_invalid_url)).thenReturn("Invalid link")
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(invalidRelay)
+        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(invalidRelay)
         val sut = createSut()
         val toasts = mutableListOf<Toast>()
         val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
@@ -519,11 +593,10 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         val authUrl = "pubkyauth://signin_grant?caps=/pub/example/:rw&spk=$signer"
         val capabilities = "/pub/example/:rw"
         publicKeyFlow.value = "pubky$signer"
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
+        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
             Result.success(authRequest(authUrl, capabilities).copy(expectedSigner = signer)),
         )
         whenever { pubkyRepo.approveAuth(authUrl, capabilities, clientId) }.thenReturn(Result.success(Unit))
-        whenever { pubkyRepo.checkExpectedSigner(authUrl) }.thenReturn(Result.success(Unit))
         val sut = createSut()
 
         sut.load(authUrl)
@@ -701,651 +774,31 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `load exposes watch-only account claim for approval`() = test {
-        val authUrl = "pubkyauth://signin?caps=${PubkyAuthClaim.REQUIRED_CAPABILITIES}"
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
-            Result.success(
-                authRequest(
-                    authUrl = authUrl,
-                    capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES,
-                    bitkitClaim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-                ),
-            ),
-        )
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
-        assertEquals(PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1), sut.uiState.value.bitkitClaim)
-
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
-
-        sut.approveWatchOnlyConsent(authUrl)
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-
-        sut.requestAuthorize(authUrl)
-        runCurrent()
-        assertEquals(ApprovalState.Authenticating, sut.uiState.value.state)
-
-        sut.cancelLocalAuth(authUrl)
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-
-        sut.returnToPreviousStep(authUrl)
-        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
-    }
-
-    @Test
-    fun `watch-only authorization delivers the account companion claim`() = test {
-        val authUrl = "pubkyauth://signin?secret=request&caps=${PubkyAuthClaim.REQUIRED_CAPABILITIES}"
-        val capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES
-        val prepared = PreparedWatchOnlyAccountClaim(
-            account = watchOnlyAccount(),
-            payload = ByteArray(84),
-        )
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
-            Result.success(authRequest(authUrl, capabilities, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1))),
-        )
-        whenever { watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server") }.thenReturn(prepared)
-        whenever { watchOnlyAccountRepo.beginAuthorization(prepared.account.id) }.thenReturn(false)
-        whenever {
-            pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }.thenReturn(Result.success(Unit))
-        whenever { watchOnlyAccountRepo.markActive(prepared.account.id) }.thenReturn(Unit)
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo) { prepareUnsignedClaim(authUrl, "paykit server") }
-        verifyBlocking(pubkyRepo) {
-            approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }
-        verifyBlocking(pubkyRepo, times(2)) { parseAuthUrl(authUrl) }
-        verifyBlocking(pubkyRepo, never()) { approveAuth(authUrl, capabilities, clientId) }
-        verifyBlocking(watchOnlyAccountRepo) { beginAuthorization(prepared.account.id) }
-        verifyBlocking(watchOnlyAccountRepo) { markActive(prepared.account.id) }
-    }
-
-    @Test
-    fun `duplicate confirmations start one companion authorization`() = test {
-        val authUrl = "pubkyauth://signin?secret=request&caps=${PubkyAuthClaim.REQUIRED_CAPABILITIES}"
-        val capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES
-        val prepared = PreparedWatchOnlyAccountClaim(
-            account = watchOnlyAccount(),
-            payload = ByteArray(84),
-        )
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
-            Result.success(authRequest(authUrl, capabilities, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1))),
-        )
-        whenever { watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server") }.thenReturn(prepared)
-        whenever { watchOnlyAccountRepo.beginAuthorization(prepared.account.id) }.thenReturn(false)
-        whenever {
-            pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }.thenReturn(Result.success(Unit))
-        whenever { watchOnlyAccountRepo.markActive(prepared.account.id) }.thenReturn(Unit)
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.confirmAuthorize(authUrl)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo, times(1)) { prepareUnsignedClaim(authUrl, "paykit server") }
-        verifyBlocking(watchOnlyAccountRepo, times(1)) { beginAuthorization(prepared.account.id) }
-        verifyBlocking(pubkyRepo, times(1)) {
-            approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }
-        verifyBlocking(watchOnlyAccountRepo, times(1)) { markActive(prepared.account.id) }
-    }
-
-    @Test
-    fun `switching requests and reopening during companion approval does not start another authorization`() = test {
-        val authUrl = "pubkyauth://signin?secret=request&caps=${PubkyAuthClaim.REQUIRED_CAPABILITIES}"
-        val capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES
-        val secondAuthUrl = "pubkyauth://signin?caps=/pub/second/:rw"
-        val secondCapabilities = "/pub/second/:rw"
-        val prepared = PreparedWatchOnlyAccountClaim(
-            account = watchOnlyAccount(),
-            payload = ByteArray(84),
-        )
-        val approvalResult = CompletableDeferred<Result<Unit>>()
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
-            Result.success(authRequest(authUrl, capabilities, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1))),
-        )
-        whenever { pubkyRepo.parseAuthUrl(secondAuthUrl) }.thenReturn(
-            Result.success(authRequest(secondAuthUrl, secondCapabilities)),
-        )
-        whenever { watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server") }.thenReturn(prepared)
-        whenever { watchOnlyAccountRepo.beginAuthorization(prepared.account.id) }.thenReturn(false)
-        whenever {
-            pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }
-            .doSuspendableAnswer { approvalResult.await() }
-        whenever { watchOnlyAccountRepo.markActive(prepared.account.id) }.thenReturn(Unit)
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.confirmAuthorize(authUrl)
-        runCurrent()
-        assertEquals(ApprovalState.Authorizing, sut.uiState.value.state)
-
-        sut.load(secondAuthUrl)
-        advanceUntilIdle()
-        assertEquals(secondAuthUrl, sut.uiState.value.authUrl)
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        sut.confirmAuthorize(secondAuthUrl)
-        runCurrent()
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-
-        sut.load(authUrl)
-        sut.confirmAuthorize(authUrl)
-        runCurrent()
-        assertEquals(authUrl, sut.uiState.value.authUrl)
-        assertEquals(ApprovalState.Authorizing, sut.uiState.value.state)
-        approvalResult.complete(Result.success(Unit))
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(pubkyRepo, times(2)) { parseAuthUrl(authUrl) }
-        verifyBlocking(pubkyRepo, times(1)) { parseAuthUrl(secondAuthUrl) }
-        verifyBlocking(watchOnlyAccountRepo, times(1)) { prepareUnsignedClaim(authUrl, "paykit server") }
-        verifyBlocking(watchOnlyAccountRepo, times(1)) { beginAuthorization(prepared.account.id) }
-        verifyBlocking(pubkyRepo, times(1)) {
-            approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }
-        verifyBlocking(pubkyRepo, never()) { approveAuth(secondAuthUrl, secondCapabilities, clientId) }
-        verifyBlocking(watchOnlyAccountRepo, times(1)) { markActive(prepared.account.id) }
-    }
-
-    @Test
-    fun `wrapped post-delivery authorization failure keeps account authorizing for retry`() = test {
-        val authUrl = "pubkyauth://signin?secret=request&caps=${PubkyAuthClaim.REQUIRED_CAPABILITIES}"
-        val capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES
-        val prepared = PreparedWatchOnlyAccountClaim(
-            account = watchOnlyAccount(),
-            payload = ByteArray(84),
-        )
-        val authorizationError = PubkyAuthCompanionClaimApprovalException.AuthorizationFailure(
-            "AuthToken delivery failed"
-        )
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
-            Result.success(authRequest(authUrl, capabilities, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1))),
-        )
-        whenever { watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server") }.thenReturn(prepared)
-        whenever { watchOnlyAccountRepo.beginAuthorization(prepared.account.id) }.thenReturn(false)
-        whenever {
-            pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }
-            .thenReturn(Result.failure(AppError(authorizationError)))
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo) { beginAuthorization(prepared.account.id) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { cancelAuthorization(prepared.account.id) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { markActive(prepared.account.id) }
-    }
-
-    @Test
-    fun `companion delivery failure does not approve normal auth or activate account`() = test {
-        val authUrl = "pubkyauth://signin?secret=request&caps=${PubkyAuthClaim.REQUIRED_CAPABILITIES}"
-        val capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES
-        val prepared = PreparedWatchOnlyAccountClaim(
-            account = watchOnlyAccount(),
-            payload = ByteArray(84),
-        )
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
-            Result.success(authRequest(authUrl, capabilities, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1))),
-        )
-        whenever { watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server") }.thenReturn(prepared)
-        whenever { watchOnlyAccountRepo.beginAuthorization(prepared.account.id) }.thenReturn(false)
-        whenever {
-            pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }
-            .thenReturn(Result.failure(IllegalStateException("Relay delivery failed")))
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        verifyBlocking(pubkyRepo, never()) { approveAuth(authUrl, capabilities, clientId) }
-        verifyBlocking(watchOnlyAccountRepo) { beginAuthorization(prepared.account.id) }
-        verifyBlocking(watchOnlyAccountRepo) { cancelAuthorization(prepared.account.id) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { markActive(prepared.account.id) }
-    }
-
-    @Test
-    fun `retry delivery failure keeps a previously delivered account authorizing`() = test {
-        val authUrl = "pubkyauth://signin?secret=request&caps=${PubkyAuthClaim.REQUIRED_CAPABILITIES}"
-        val capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES
-        val prepared = PreparedWatchOnlyAccountClaim(
-            account = watchOnlyAccount().copy(
-                isTrackingEnabled = true,
-                setupState = WatchOnlyAccountSetupState.Authorizing,
-            ),
-            payload = ByteArray(84),
-        )
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
-            Result.success(authRequest(authUrl, capabilities, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1))),
-        )
-        whenever { watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server") }.thenReturn(prepared)
-        whenever { watchOnlyAccountRepo.beginAuthorization(prepared.account.id) }.thenReturn(true)
-        whenever {
-            pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }
-            .thenReturn(Result.failure(IllegalStateException("Relay delivery failed")))
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo) { beginAuthorization(prepared.account.id) }
-        verifyBlocking(watchOnlyAccountRepo) {
-            cancelAuthorization(prepared.account.id, preserveAuthorizingState = true)
-        }
-        verifyBlocking(watchOnlyAccountRepo, never()) { markActive(prepared.account.id) }
-    }
-
-    @Test
-    fun `tracking preparation failure unloads account without attempting approval`() = test {
-        val authUrl = "pubkyauth://signin?secret=request&caps=${PubkyAuthClaim.REQUIRED_CAPABILITIES}"
-        val prepared = PreparedWatchOnlyAccountClaim(
-            account = watchOnlyAccount(),
-            payload = ByteArray(84),
-        )
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
-            Result.success(
-                authRequest(
-                    authUrl,
-                    PubkyAuthClaim.REQUIRED_CAPABILITIES,
-                    PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-                ),
-            ),
-        )
-        whenever { watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server") }.thenReturn(prepared)
-        whenever { watchOnlyAccountRepo.beginAuthorization(prepared.account.id) }
-            .thenThrow(IllegalStateException("Wallet sync failed"))
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo) { cancelAuthorization(prepared.account.id) }
-        verifyBlocking(pubkyRepo, never()) {
-            approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }
-        verifyBlocking(watchOnlyAccountRepo, never()) { markActive(prepared.account.id) }
-    }
-
-    @Test
-    fun `tracking failure uses the current authorizing disposition`() = test {
-        val authUrl = "pubkyauth://signin?secret=request&caps=${PubkyAuthClaim.REQUIRED_CAPABILITIES}"
-        val prepared = PreparedWatchOnlyAccountClaim(
-            account = watchOnlyAccount(),
-            payload = ByteArray(84),
-        )
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
-            Result.success(
-                authRequest(
-                    authUrl,
-                    PubkyAuthClaim.REQUIRED_CAPABILITIES,
-                    PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-                ),
-            ),
-        )
-        whenever { watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server") }.thenReturn(prepared)
-        whenever { watchOnlyAccountRepo.beginAuthorization(prepared.account.id) }.doSuspendableAnswer {
-            throw WatchOnlyAccountAuthorizationStartError(
-                preserveAuthorizingState = true,
-                cause = IllegalStateException("Wallet sync failed"),
-            )
-        }
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo) {
-            cancelAuthorization(prepared.account.id, preserveAuthorizingState = true)
-        }
-        verifyBlocking(pubkyRepo, never()) {
-            approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }
-    }
-
-    @Test
-    fun `retry after process restart reuses account and repeats authorization`() = test {
-        val authUrl = "pubkyauth://signin?secret=request&caps=${PubkyAuthClaim.REQUIRED_CAPABILITIES}"
-        val prepared = PreparedWatchOnlyAccountClaim(
-            account = watchOnlyAccount(),
-            payload = ByteArray(84),
-        )
-        val retryPrepared = prepared.copy(
-            account = prepared.account.copy(
-                isTrackingEnabled = true,
-                setupState = WatchOnlyAccountSetupState.Authorizing,
-            ),
-        )
-        whenever { pubkyRepo.parseAuthUrl(authUrl) }.thenReturn(
-            Result.success(
-                authRequest(
-                    authUrl,
-                    PubkyAuthClaim.REQUIRED_CAPABILITIES,
-                    PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-                ),
-            ),
-        )
-        whenever { watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server") }
-            .thenReturn(prepared, retryPrepared)
-        whenever { watchOnlyAccountRepo.beginAuthorization(prepared.account.id) }.thenReturn(false, true)
-        whenever {
-            pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }.thenReturn(Result.success(Unit))
-        whenever { watchOnlyAccountRepo.markActive(prepared.account.id) }
-            .thenThrow(IllegalStateException("Persistence failed"))
-            .thenReturn(Unit)
-        val initialSut = createSut()
-
-        initialSut.load(authUrl)
-        advanceUntilIdle()
-        initialSut.approveWatchOnlyConsent(authUrl)
-        initialSut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Authorize, initialSut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo) { beginAuthorization(prepared.account.id) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { cancelAuthorization(prepared.account.id) }
-
-        val restartedSut = createSut()
-        restartedSut.load(authUrl)
-        advanceUntilIdle()
-        restartedSut.approveWatchOnlyConsent(authUrl)
-        restartedSut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        assertEquals(ApprovalState.Success, restartedSut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo, times(2)) { prepareUnsignedClaim(authUrl, "paykit server") }
-        verifyBlocking(watchOnlyAccountRepo, times(2)) { beginAuthorization(prepared.account.id) }
-        verifyBlocking(pubkyRepo, times(2)) {
-            approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)
-        }
-        verifyBlocking(watchOnlyAccountRepo, times(2)) { markActive(prepared.account.id) }
-    }
-
-    @Test
-    fun `receiving details share exactly the requested assets`() = test {
-        val address = "0x1111111111111111111111111111111111111111"
-        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
-            core.`when`<UsdtPaymentRequest> { usdtParsePaymentRequest(address) }
-                .thenReturn(UsdtPaymentRequest(address, null, null))
-            val endpoint = PaykitUsdt.endpoint(address)
-            whenever(usdtRepo.paymentEndpoint()).thenReturn(Result.success(endpoint))
-            for (claim in listOf(PubkyAuthClaim.USDT_ADDRESS_V1, PubkyAuthClaim.BITCOIN_AND_USDT)) {
-                clearInvocations(watchOnlyAccountRepo)
-                val url = "pubkyauth://signin_grant?x-bitkit-claim=${claim.wireValue}"
-                whenever(
-                    pubkyRepo.parseAuthUrl(url)
-                ).thenReturn(Result.success(authRequest(url, PubkyAuthClaim.REQUIRED_CAPABILITIES, claim)))
-                val prepared = PreparedWatchOnlyAccountClaim(watchOnlyAccount(), byteArrayOf(1))
-                whenever(watchOnlyAccountRepo.prepareUnsignedClaim(url, "paykit server")).thenReturn(prepared)
-                whenever(watchOnlyAccountRepo.beginAuthorization(prepared.account.id)).thenReturn(false)
-                var shared: ByteArray? = null
-                whenever(pubkyRepo.approveAuthWithCompanionClaim(eq(url), eq(clientId), any()))
-                    .thenAnswer {
-                        shared = it.getArgument(2)
-                        Result.success(Unit)
-                    }
-                val sut = createSut()
-                sut.load(url)
-                advanceUntilIdle()
-                assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
-                sut.approveWatchOnlyConsent(url)
-                assertTrue(sut.uiState.value.canAuthorize)
-                sut.confirmAuthorize(url)
-                advanceUntilIdle()
-                assertEquals(ApprovalState.Success, sut.uiState.value.state)
-                val details = Json.parseToJsonElement(checkNotNull(shared).decodeToString()).jsonObject
-                val usdt = details.getValue("usdt-arbitrum-address").jsonObject
-                assertEquals(address, usdt.getValue("value").jsonPrimitive.content)
-                assertEquals(PaykitUsdt.CHAIN_ID, usdt.getValue("chain_id").jsonPrimitive.content)
-                assertEquals(PaykitUsdt.TOKEN, usdt.getValue("token").jsonPrimitive.content)
-                assertEquals(
-                    if (claim.sharesBitcoin) {
-                        setOf(
-                            "bitcoin_account",
-                            "usdt-arbitrum-address"
-                        )
-                    } else {
-                        setOf("usdt-arbitrum-address")
-                    },
-                    details.keys
-                )
-                if (claim.sharesBitcoin) {
-                    assertEquals(
-                        prepared.account.xpub,
-                        details.getValue("bitcoin_account").jsonObject.getValue("xpub").jsonPrimitive.content
-                    )
-                    verifyBlocking(watchOnlyAccountRepo) { markActive(prepared.account.id) }
-                } else {
-                    verifyBlocking(watchOnlyAccountRepo, never()) { prepareUnsignedClaim(any(), any(), anyOrNull()) }
-                }
-            }
-        }
-    }
-
-    @Test
     fun `Earn sharing choice survives approval and back navigation`() = test {
-        val url = stubCombinedAuthorization()
-        whenever(usdtRepo.paymentEndpoint()).thenReturn(
-            Result.success(Endpoint(MethodId.UsdtArbitrum, "reviewed-address", null, null, "{}"))
-        )
+        stubUsdtAddress()
         val sut = createSut()
-        sut.load(url)
-        advanceUntilIdle()
+        loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
         assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
         assertTrue(sut.uiState.value.shareUsdt)
         sut.setShareUsdt(false)
-        sut.approveWatchOnlyConsent(url)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
         assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
         assertFalse(sut.uiState.value.shareUsdt)
         assertTrue(sut.uiState.value.canAuthorize)
-        sut.returnToPreviousStep(url)
+        sut.returnToPreviousStep(SHOP_LINK)
         assertFalse(sut.uiState.value.shareUsdt)
         sut.setShareUsdt(true)
         assertTrue(sut.uiState.value.shareUsdt)
-        sut.approveWatchOnlyConsent(url)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
         assertTrue(sut.uiState.value.shareUsdt)
-    }
-
-    @Test
-    fun `unavailable optional address can be skipped or retried`() = test {
-        val url = "pubkyauth://signin_grant?x-bitkit-claim=usdt-address-v1"
-        whenever(
-            pubkyRepo.parseAuthUrl(url)
-        ).thenReturn(
-            Result.success(
-                authRequest(url, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim.BITCOIN_AND_USDT)
-            )
-        )
-        whenever(usdtRepo.paymentEndpoint()).thenReturn(Result.failure(AppError("Unavailable")))
-        val sut = createSut()
-        sut.load(url)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.canAuthorize)
-        assertFalse(sut.uiState.value.shareUsdt)
-        assertTrue(sut.uiState.value.usdtUnavailable)
-        sut.setShareUsdt(true)
-        assertFalse(sut.uiState.value.canAuthorize)
-        sut.approveWatchOnlyConsent(url)
-        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
-        val endpoint = Endpoint(
-            methodId = MethodId.UsdtArbitrum,
-            value = "reviewed-address",
-            rawPayload = "{}"
-        )
-        whenever(usdtRepo.paymentEndpoint()).thenReturn(Result.success(endpoint))
-        sut.loadUsdtAddress(url)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.canAuthorize)
-        assertFalse(sut.uiState.value.usdtUnavailable)
-    }
-
-    @Test
-    fun `disabled combined authorization shares Bitcoin only`() = test {
-        usdtEnabled.value = false
-        val url = stubCombinedAuthorization()
-        var shared: ByteArray? = null
-        whenever(pubkyRepo.approveAuthWithCompanionClaim(eq(url), eq(clientId), any())).thenAnswer {
-            shared = it.getArgument(2)
-            Result.success(Unit)
-        }
-        val sut = createSut()
-        sut.load(url)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.showsReceivingDetails)
-        assertFalse(sut.uiState.value.showsUsdtDetails)
-        sut.approveWatchOnlyConsent(url)
-        sut.setShareUsdt(true)
-        assertFalse(sut.uiState.value.shareUsdt)
-        assertTrue(sut.uiState.value.canAuthorize)
-        sut.confirmAuthorize(url)
-        advanceUntilIdle()
-        assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        assertEquals(
-            setOf("bitcoin_account"),
-            Json.parseToJsonElement(checkNotNull(shared).decodeToString()).jsonObject.keys
-        )
-        verifyNoInteractions(usdtRepo)
-    }
-
-    @Test
-    fun `USDT-only authorization is unavailable when disabled or its address cannot be loaded`() = test {
-        val url = "pubkyauth://signin_grant?x-bitkit-claim=usdt-address-v1"
-        whenever(pubkyRepo.parseAuthUrl(url)).thenReturn(
-            Result.success(authRequest(url, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim.USDT_ADDRESS_V1))
-        )
-        usdtEnabled.value = false
-        val sut = createSut()
-        sut.load(url)
-        advanceUntilIdle()
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        assertFalse(sut.uiState.value.showsReceivingDetails)
-        assertFalse(sut.uiState.value.canAuthorize)
-        sut.confirmAuthorize(url)
-        advanceUntilIdle()
-        verifyNoInteractions(usdtRepo)
-        verifyBlocking(pubkyRepo, never()) { approveAuthWithCompanionClaim(any(), any(), any()) }
-
-        usdtEnabled.value = true
-        whenever(usdtRepo.paymentEndpoint()).thenReturn(Result.failure(AppError("Unavailable")))
-        sut.load(url)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(url)
-        assertTrue(sut.uiState.value.usdtUnavailable)
-        assertFalse(sut.uiState.value.canAuthorize)
-        sut.confirmAuthorize(url)
-        advanceUntilIdle()
-        verifyBlocking(pubkyRepo, never()) { approveAuthWithCompanionClaim(any(), any(), any()) }
-    }
-
-    @Test
-    fun `combined authorization rechecks USDT preference after Bitcoin account preparation`() = test {
-        val url = stubCombinedAuthorization()
-        val endpoint = Endpoint(MethodId.UsdtArbitrum, "reviewed-address", null, null, "{}")
-        whenever(usdtRepo.paymentEndpoint()).thenReturn(Result.success(endpoint))
-        val prepared = PreparedWatchOnlyAccountClaim(watchOnlyAccount(), byteArrayOf(1))
-        whenever(watchOnlyAccountRepo.prepareUnsignedClaim(url, "paykit server")).thenAnswer {
-            usdtEnabled.value = false
-            prepared
-        }
-        var shared: ByteArray? = null
-        whenever(pubkyRepo.approveAuthWithCompanionClaim(eq(url), eq(clientId), any())).thenAnswer {
-            shared = it.getArgument(2)
-            Result.success(Unit)
-        }
-        val sut = createSut()
-        sut.load(url)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(url)
-        assertTrue(sut.uiState.value.canAuthorize)
-        sut.confirmAuthorize(url)
-        advanceUntilIdle()
-        assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        assertFalse(sut.uiState.value.shareUsdt)
-        assertEquals(
-            setOf("bitcoin_account"),
-            Json.parseToJsonElement(checkNotNull(shared).decodeToString()).jsonObject.keys
-        )
-    }
-
-    @Test
-    fun `disabled optional USDT does not block a Paykit access grant`() = test {
-        usdtEnabled.value = false
-        val claim = PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.USDT_ADDRESS_V1)
-        val url = "pubkyauth://signin_grant?x-bitkit-claim=${claim.wireValue}"
-        whenever(pubkyRepo.parseAuthUrl(url)).thenReturn(
-            Result.success(authRequest(url, PubkyAuthClaim.REQUIRED_CAPABILITIES, claim))
-        )
-        whenever(pubkyRepo.approveAuthWithCompanionClaim(eq(url), eq(clientId), any())).thenReturn(Result.success(Unit))
-        val sut = createSut()
-        sut.load(url)
-        advanceUntilIdle()
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        assertTrue(sut.uiState.value.canAuthorize)
-        assertFalse(sut.uiState.value.showsReceivingDetails)
-        sut.confirmAuthorize(url)
-        advanceUntilIdle()
-        assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(pubkyRepo) {
-            approveAuthWithCompanionClaim(eq(url), eq(clientId), argThat { decodeToString() == "{}" })
-        }
-        verifyNoInteractions(usdtRepo, watchOnlyAccountRepo)
     }
 
     @Test
     fun `enabling USDT in an open combined authorization loads its address without opting in`() = test {
         usdtEnabled.value = false
-        val url = stubCombinedAuthorization()
-        whenever(usdtRepo.paymentEndpoint()).thenReturn(
-            Result.success(Endpoint(MethodId.UsdtArbitrum, "reviewed-address", null, null, "{}"))
-        )
+        stubUsdtAddress()
         val sut = createSut()
-        sut.load(url)
-        advanceUntilIdle()
+        loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
         usdtEnabled.value = true
         advanceUntilIdle()
         assertTrue(sut.uiState.value.showsUsdtDetails)
@@ -1364,279 +817,274 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `enabling USDT in an open required authorization loads its receiving details`() = test {
-        usdtEnabled.value = false
-        val url = "pubkyauth://signin_grant?x-bitkit-claim=usdt-address-v1"
-        whenever(pubkyRepo.parseAuthUrl(url)).thenReturn(
-            Result.success(authRequest(url, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim.USDT_ADDRESS_V1))
-        )
-        whenever(usdtRepo.paymentEndpoint()).thenReturn(
-            Result.success(Endpoint(MethodId.UsdtArbitrum, "reviewed-address", null, null, "{}"))
-        )
+    fun `watch-only authorization connects the shop with a new account and never signs in ordinarily`() = test {
         val sut = createSut()
-        sut.load(url)
-        advanceUntilIdle()
-        assertFalse(sut.uiState.value.canAuthorize)
-        usdtEnabled.value = true
-        advanceUntilIdle()
-        assertEquals("reviewed-address", sut.uiState.value.usdtAddress)
-        assertFalse(sut.uiState.value.usdtUnavailable)
-        assertTrue(sut.uiState.value.canAuthorize)
-        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
-    }
 
-    private suspend fun stubCombinedAuthorization(): String {
-        val claim = PubkyAuthClaim.BITCOIN_AND_USDT
-        val url = "pubkyauth://signin_grant?x-bitkit-claim=${claim.wireValue}"
-        whenever(pubkyRepo.parseAuthUrl(url)).thenReturn(
-            Result.success(authRequest(url, PubkyAuthClaim.REQUIRED_CAPABILITIES, claim))
-        )
-        val prepared = PreparedWatchOnlyAccountClaim(watchOnlyAccount(), byteArrayOf(1))
-        whenever(watchOnlyAccountRepo.prepareUnsignedClaim(url, "paykit server")).thenReturn(prepared)
-        whenever(watchOnlyAccountRepo.beginAuthorization(prepared.account.id)).thenReturn(false)
-        return url
+        loadShop(sut)
+        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
+        assertTrue(sut.uiState.value.isShop)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        verifyBlocking(connectShop) { invoke(eq(shopRequest()), eq(ShopChoice("paykit server")), any()) }
+        verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
     }
 
     @Test
-    fun `re-approval preselects no account and shares a picked one again`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=paykit-access-v1.watch-only-account-v1"
-        val request = authRequest(
-            authUrl,
-            PubkyAuthClaim.REQUIRED_CAPABILITIES,
-            PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
+    fun `canceling local auth does not allocate or change a watch-only account`() = test {
+        val sut = createSut()
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.requestAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+        sut.cancelLocalAuth(SHOP_LINK)
+        sut.dismiss()
+        advanceUntilIdle()
+
+        verifyNothingShared()
+    }
+
+    @Test
+    fun `authorization rejects a claim type or shop that differs from the displayed consent`() = test {
+        val changes = listOf(
+            shopRequest(PubkyAuthClaim.WatchOnlyAccountAndUsdt),
+            shopRequest(claim = null),
+            shopRequest().copy(shop = SHOP.copy(appId = "08")),
         )
+        for (changed in changes) {
+            val sut = createSut()
+            loadShop(sut)
+            whenever(pubkyRepo.parseAuthUrl(SHOP_LINK)).thenReturn(Result.success(changed))
+            sut.approveWatchOnlyConsent(SHOP_LINK)
+            mockStatic(Log::class.java).use {
+                sut.confirmAuthorize(SHOP_LINK)
+                advanceUntilIdle()
+            }
+            assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        }
+        verifyNothingShared()
+    }
+
+    @Test
+    fun `a request for another pubky names it when this pubky was unknown at load`() = test {
+        whenever(context.getString(R.string.profile__auth_error_other_pubky, "5jsj...tryo"))
+            .thenReturn("This request is for 5jsj...tryo, not this wallet's pubky.")
+        whenever(connectShop(any(), any(), any())).thenReturn(
+            Result.failure(
+                PubkyAuthRequestError.SignerMismatch("5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"),
+            ),
+        )
+        val sut = createSut()
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+
+        ToastEventBus.events.test {
+            sut.confirmAuthorize(SHOP_LINK)
+            assertEquals("This request is for 5jsj...tryo, not this wallet's pubky.", awaitItem().description)
+        }
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `load exposes watch-only account claim for approval`() = test {
+        val sut = createSut()
+        loadShop(sut)
+
+        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
+        assertEquals(PubkyAuthClaim.WatchOnlyAccount, sut.uiState.value.bitkitClaim)
+
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
+
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+
+        sut.requestAuthorize(SHOP_LINK)
+        runCurrent()
+        assertEquals(ApprovalState.Authenticating, sut.uiState.value.state)
+
+        sut.cancelLocalAuth(SHOP_LINK)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+
+        sut.returnToPreviousStep(SHOP_LINK)
+        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `duplicate confirmations start one companion authorization`() = test {
+        val sut = createSut()
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+    }
+
+    @Test
+    fun `switching requests and reopening during companion approval does not start another authorization`() = test {
+        val secondAuthUrl = "pubkyauth://signin?caps=/pub/second/:rw"
+        val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
+        whenever { pubkyRepo.parseAuthUrl(secondAuthUrl) }
+            .thenReturn(Result.success(authRequest(secondAuthUrl, "/pub/second/:rw")))
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { outcome.await() }
+        val sut = createSut()
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
+        assertEquals(ApprovalState.Authorizing, sut.uiState.value.state)
+
+        sut.load(secondAuthUrl)
+        runCurrent()
+        assertEquals(secondAuthUrl, sut.uiState.value.authUrl)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        sut.confirmAuthorize(secondAuthUrl)
+        runCurrent()
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+
+        sut.load(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
+        assertEquals(SHOP_LINK, sut.uiState.value.authUrl)
+        assertEquals(ApprovalState.Authorizing, sut.uiState.value.state)
+        outcome.complete(Result.success(AppApprovalOutcome.COMPLETED))
+        advanceUntilIdle()
+
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+        verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
+    }
+
+    @Test
+    fun `combined authorization passes on the reviewed address only while it is shared`() = test {
+        stubUsdtAddress()
+        for (shares in listOf(true, false)) {
+            val sut = createSut()
+            loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+            sut.setShareUsdt(shares)
+            sut.approveWatchOnlyConsent(SHOP_LINK)
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+
+            assertEquals(ApprovalState.Success, sut.uiState.value.state)
+            val address = "reviewed-address".takeIf { shares }
+            verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server", usdtAddress = address)), any()) }
+        }
+    }
+
+    @Test
+    fun `disabled combined authorization shares Bitcoin only`() = test {
+        usdtEnabled.value = false
+        val sut = createSut()
+        loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        assertTrue(sut.uiState.value.showsReceivingDetails)
+        assertFalse(sut.uiState.value.showsUsdtDetails)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.setShareUsdt(true)
+        assertFalse(sut.uiState.value.shareUsdt)
+        assertTrue(sut.uiState.value.canAuthorize)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server")), any()) }
+        verifyNoInteractions(usdtRepo)
+    }
+
+    @Test
+    fun `accounts no shop is saved with are picked by hand and shared again`() = test {
         val untracked = activeAccount(id = "old", accountIndex = 1, isTrackingEnabled = false, createdAt = 3)
         val tracked = activeAccount(id = "tracked", accountIndex = 2, createdAt = 1)
         val newer = activeAccount(id = "newer", accountIndex = 3, createdAt = 2)
         val other = activeAccount(id = "other", accountIndex = 4, name = "shop server", createdAt = 4)
         existingAccounts.value = listOf(untracked, tracked, newer, other, watchOnlyAccount())
-        val prepared = PreparedWatchOnlyAccountClaim(newer, ByteArray(84))
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(Result.success(request))
-        whenever(watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server", newer.id)).thenReturn(prepared)
-        whenever(pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload))
-            .thenReturn(Result.success(Unit))
         val sut = createSut()
 
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
 
         assertEquals(ApprovalState.ChooseAccount, sut.uiState.value.state)
         assertEquals(listOf(untracked, tracked, newer, other), sut.uiState.value.existingAccounts)
         assertEquals(null, sut.uiState.value.selectedAccountId)
 
-        sut.selectAccount(authUrl, newer.id)
-        sut.confirmAccountChoice(authUrl)
-        sut.confirmAuthorize(authUrl)
+        sut.selectAccount(SHOP_LINK, newer.id)
+        sut.confirmAccountChoice(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
         advanceUntilIdle()
 
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo) { trackReusedAccount(newer.id) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { beginAuthorization(any()) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { markActive(any()) }
+        verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server", accountId = newer.id)), any()) }
+    }
+
+    @Test
+    fun `only the account of the same shop and the same seller is preselected`() = test {
+        val otherSeller = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+        existingAccounts.value = listOf(
+            activeAccount(id = "other shop", accountIndex = 1).copy(appId = "08", sellerPubky = SELLER),
+            activeAccount(id = "other seller", accountIndex = 2).copy(appId = SHOP.appId, sellerPubky = otherSeller),
+            activeAccount(id = "from 3.2", accountIndex = 3),
+        )
+        publicKeyFlow.value = "pubky$SELLER"
+        val sut = createSut()
+        loadShop(sut)
+        assertEquals(3, sut.uiState.value.existingAccounts.size)
+        assertEquals(null, sut.uiState.value.selectedAccountId)
+
+        existingAccounts.value += activeAccount(id = "same", accountIndex = 4)
+            .copy(appId = SHOP.appId, sellerPubky = SELLER)
+        stubOtherLink()
+        sut.load("pubkyauth://other")
+        loadShop(sut)
+        assertEquals("same", sut.uiState.value.selectedAccountId)
     }
 
     @Test
     fun `a picked account stays selected after going back`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(
-                authRequest(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1)),
-            ),
-        )
         existingAccounts.value = listOf(activeAccount(id = "other", accountIndex = 1, name = "shop server"))
         val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
         assertEquals(ApprovalState.ChooseAccount, sut.uiState.value.state)
         assertEquals(null, sut.uiState.value.selectedAccountId)
 
-        sut.selectAccount(authUrl, "other")
-        sut.confirmAccountChoice(authUrl)
-        sut.returnToPreviousStep(authUrl)
+        sut.selectAccount(SHOP_LINK, "other")
+        sut.confirmAccountChoice(SHOP_LINK)
+        sut.returnToPreviousStep(SHOP_LINK)
         assertEquals(ApprovalState.ChooseAccount, sut.uiState.value.state)
         assertEquals("other", sut.uiState.value.selectedAccountId)
-        sut.returnToPreviousStep(authUrl)
+        sut.returnToPreviousStep(SHOP_LINK)
         assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
     }
 
     @Test
     fun `choosing a new account beside existing ones sets up a new account`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
         existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
-        val prepared = PreparedWatchOnlyAccountClaim(watchOnlyAccount(), ByteArray(84))
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(
-                authRequest(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1)),
-            ),
-        )
-        whenever(watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server", null)).thenReturn(prepared)
-        whenever(watchOnlyAccountRepo.beginAuthorization(prepared.account.id)).thenReturn(false)
-        whenever(pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload))
-            .thenReturn(Result.success(Unit))
         val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.selectAccount(authUrl, null)
-        sut.confirmAccountChoice(authUrl)
-        sut.confirmAuthorize(authUrl)
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.selectAccount(SHOP_LINK, "old")
+        sut.selectAccount(SHOP_LINK, null)
+        sut.confirmAccountChoice(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
         advanceUntilIdle()
 
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo) { beginAuthorization(prepared.account.id) }
-        verifyBlocking(watchOnlyAccountRepo) { markActive(prepared.account.id) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { trackReusedAccount(any()) }
-    }
-
-    @Test
-    fun `unfinished new account after a failed authorization drops the account choice`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
-        existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
-        val prepared = PreparedWatchOnlyAccountClaim(watchOnlyAccount(), ByteArray(84))
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(
-                authRequest(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1)),
-            ),
-        )
-        whenever(watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server", null)).thenReturn(prepared)
-        whenever(watchOnlyAccountRepo.beginAuthorization(prepared.account.id)).thenReturn(false)
-        whenever(pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)).thenReturn(
-            Result.failure(PubkyAuthCompanionClaimApprovalException.AuthorizationFailure("AuthToken delivery failed")),
-        )
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.selectAccount(authUrl, null)
-        sut.confirmAccountChoice(authUrl)
-        whenever(watchOnlyAccountRepo.hasIncompleteSetup(authUrl)).thenReturn(true)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-        sut.returnToPreviousStep(authUrl)
-
-        assertFalse(sut.uiState.value.showsAccountChoice)
-        assertNotEquals(ApprovalState.ChooseAccount, sut.uiState.value.state)
-    }
-
-    @Test
-    fun `reused account stays tracked and pinned when authorization fails after delivery`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
-        val reused = activeAccount(id = "old", accountIndex = 1, isTrackingEnabled = false)
-        existingAccounts.value = listOf(reused)
-        val prepared = PreparedWatchOnlyAccountClaim(reused, ByteArray(84))
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(
-                authRequest(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1)),
-            ),
-        )
-        whenever(watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server", reused.id)).thenReturn(prepared)
-        whenever(pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload)).thenReturn(
-            Result.failure(PubkyAuthCompanionClaimApprovalException.AuthorizationFailure("AuthToken delivery failed")),
-        )
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.selectAccount(authUrl, reused.id)
-        sut.confirmAccountChoice(authUrl)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        verifyBlocking(watchOnlyAccountRepo) { trackReusedAccount(reused.id) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { setTrackingEnabled(reused.id, false) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { cancelAuthorization(any(), any()) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { markActive(any()) }
-        assertFalse(sut.uiState.value.showsAccountChoice)
-
-        sut.selectAccount(authUrl, null)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        verifyBlocking(watchOnlyAccountRepo, times(2)) { prepareUnsignedClaim(authUrl, "paykit server", reused.id) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { prepareUnsignedClaim(authUrl, "paykit server", null) }
-    }
-
-    @Test
-    fun `reused account stays tracked when authorization fails before delivery`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
-        val reused = activeAccount(id = "old", accountIndex = 1, isTrackingEnabled = false)
-        existingAccounts.value = listOf(reused)
-        val prepared = PreparedWatchOnlyAccountClaim(reused, ByteArray(84))
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(
-                authRequest(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1)),
-            ),
-        )
-        whenever(watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server", reused.id)).thenReturn(prepared)
-        whenever(pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload))
-            .thenReturn(Result.failure(IllegalStateException("relay unreachable")))
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.selectAccount(authUrl, reused.id)
-        sut.confirmAccountChoice(authUrl)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        verifyBlocking(watchOnlyAccountRepo) { trackReusedAccount(reused.id) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { setTrackingEnabled(reused.id, false) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { cancelAuthorization(any(), any()) }
-        assertTrue(sut.uiState.value.showsAccountChoice)
-    }
-
-    @Test
-    fun `reused account that cannot be tracked is not sent`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
-        val reused = activeAccount(id = "old", accountIndex = 1, isTrackingEnabled = false)
-        existingAccounts.value = listOf(reused)
-        val prepared = PreparedWatchOnlyAccountClaim(reused, ByteArray(84))
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(
-                authRequest(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1)),
-            ),
-        )
-        whenever(watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server", reused.id)).thenReturn(prepared)
-        whenever(watchOnlyAccountRepo.trackReusedAccount(reused.id))
-            .thenThrow(IllegalStateException("node stopped"))
-        val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
-        sut.selectAccount(authUrl, reused.id)
-        sut.confirmAccountChoice(authUrl)
-        sut.confirmAuthorize(authUrl)
-        advanceUntilIdle()
-
-        verifyBlocking(pubkyRepo, never()) { approveAuthWithCompanionClaim(any(), any(), any()) }
-        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
-        assertTrue(sut.uiState.value.showsAccountChoice)
+        verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server", accountId = null)), any()) }
     }
 
     @Test
     fun `unfinished setup for the request skips the account choice`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
         existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(
-                authRequest(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1)),
-            ),
-        )
-        whenever(watchOnlyAccountRepo.hasIncompleteSetup(authUrl)).thenReturn(true)
+        whenever(watchOnlyAccountRepo.hasIncompleteSetup(eq(SHOP_LINK), anyOrNull())).thenReturn(true)
         val sut = createSut()
-
-        sut.load(authUrl)
-        advanceUntilIdle()
-        sut.approveWatchOnlyConsent(authUrl)
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
 
         assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
         assertTrue(sut.uiState.value.existingAccounts.isEmpty())
@@ -1644,34 +1092,963 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
 
     @Test
     fun `unreadable server accounts end the request before consent`() = test {
-        val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
-        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
-            Result.success(
-                authRequest(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1)),
-            ),
-        )
-        whenever(watchOnlyAccountRepo.hasIncompleteSetup(authUrl)).thenThrow(IllegalStateException("store"))
+        whenever(watchOnlyAccountRepo.hasIncompleteSetup(eq(SHOP_LINK), anyOrNull()))
+            .thenThrow(IllegalStateException("store"))
         val sut = createSut()
         val toasts = mutableListOf<Toast>()
         val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
 
         sut.effects.test {
-            sut.load(authUrl)
-            advanceUntilIdle()
+            loadShop(sut)
             assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
         }
 
         assertEquals(ApprovalState.Loading, sut.uiState.value.state)
         assertEquals("Authorization failed", toasts.single().title)
-        verifyNoAccountChanges()
+        verifyNothingShared()
         toastJob.cancel()
     }
 
-    private suspend fun verifyNoAccountChanges() {
-        verify(watchOnlyAccountRepo, never()).prepareUnsignedClaim(any(), any(), anyOrNull())
-        verify(watchOnlyAccountRepo, never()).beginAuthorization(any())
-        verify(watchOnlyAccountRepo, never()).trackReusedAccount(any())
-        verify(watchOnlyAccountRepo, never()).markActive(any())
+    @Test
+    fun `what the shop may already have can't be changed before a retry or when its link opens again`() = test {
+        stubUsdtAddress()
+        existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
+        publicKeyFlow.value = SELLER
+        val sut = createSut()
+        loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAccountChoice(SHOP_LINK)
+        whenever(connectShop.answerTo(any()))
+            .thenReturn(PaykitShopAnswer("old", sharesUsdt = true, message = byteArrayOf()))
+        mockStatic(Log::class.java).use {
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+        }
+
+        stubOtherLink()
+        repeat(2) {
+            assertFalse(sut.uiState.value.showsAccountChoice)
+            sut.returnToPreviousStep(SHOP_LINK)
+            assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
+            sut.setShareUsdt(false)
+            assertTrue(sut.uiState.value.shareUsdt)
+            assertTrue(sut.uiState.value.canAuthorize)
+            sut.load("pubkyauth://other")
+            loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        }
+    }
+
+    @Test
+    fun `a sheet that opened with an answer asks what to share once that is gone`() = test {
+        stubUsdtAddress()
+        existingAccounts.value = listOf(
+            activeAccount(id = "other", accountIndex = 1),
+            activeAccount(id = "own", accountIndex = 2).copy(appId = SHOP.appId, sellerPubky = SELLER),
+        )
+        publicKeyFlow.value = SELLER
+        whenever(connectShop.answerTo(any()))
+            .thenReturn(PaykitShopAnswer("other", sharesUsdt = true, message = byteArrayOf()), null)
+        whenever(connectShop(any(), any(), any())).thenReturn(
+            Result.failure(ShopAnswerGoneError()),
+            Result.success(AppApprovalOutcome.COMPLETED),
+        )
+        val sut = createSut()
+        loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        assertFalse(sut.uiState.value.showsAccountChoice)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+
+        ToastEventBus.events.test {
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        verifyBlocking(connectShop) { invoke(any(), argThat { !isAsked && accountId == null }, any()) }
+        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.isAnswered)
+        assertFalse(sut.uiState.value.shareUsdt)
+        assertEquals("own", sut.uiState.value.selectedAccountId)
+
+        sut.setShareUsdt(true)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAccountChoice(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+
+        val address = usdtRepo.paymentEndpoint().getOrThrow().value
+        val chosen = ShopChoice("paykit server", accountId = "own", usdtAddress = address, seller = SELLER)
+        verifyBlocking(connectShop) { invoke(any(), eq(chosen), any()) }
+    }
+
+    @Test
+    fun `what the user chose on a sheet still counts once the answer made with it is gone`() = test {
+        stubUsdtAddress()
+        existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
+        publicKeyFlow.value = SELLER
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
+        val sut = createSut()
+        loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.selectAccount(SHOP_LINK, "old")
+        sut.confirmAccountChoice(SHOP_LINK)
+        whenever(connectShop.answerTo(any()))
+            .thenReturn(PaykitShopAnswer("old", sharesUsdt = true, message = byteArrayOf()))
+        mockStatic(Log::class.java).use {
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+            assertTrue(sut.uiState.value.isAnswered)
+
+            whenever(connectShop.answerTo(any())).thenReturn(null)
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+        }
+
+        val address = usdtRepo.paymentEndpoint().getOrThrow().value
+        val chosen = ShopChoice("paykit server", accountId = "old", usdtAddress = address, seller = SELLER)
+        verifyBlocking(connectShop, times(2)) { invoke(any(), eq(chosen), any()) }
+        val shown = sut.uiState.value
+        assertEquals(ApprovalState.Authorize, shown.state)
+        assertFalse(shown.isAnswered)
+        assertTrue(shown.shareUsdt && shown.canAuthorize)
+        assertEquals("old", shown.selectedAccountId)
+        assertTrue(shown.showsAccountChoice)
+    }
+
+    @Test
+    fun `unavailable optional address can be skipped or retried`() = test {
+        whenever(usdtRepo.paymentEndpoint()).thenReturn(Result.failure(AppError("Unavailable")))
+        val sut = createSut()
+        loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        assertTrue(sut.uiState.value.canAuthorize)
+        assertFalse(sut.uiState.value.shareUsdt)
+        assertTrue(sut.uiState.value.usdtUnavailable)
+        sut.setShareUsdt(true)
+        assertFalse(sut.uiState.value.canAuthorize)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
+        stubUsdtAddress()
+        sut.loadUsdtAddress(SHOP_LINK)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.canAuthorize)
+        assertFalse(sut.uiState.value.usdtUnavailable)
+    }
+
+    @Test
+    fun `unfinished new account after a failed authorization drops the account choice`() = test {
+        existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
+        val sut = createSut()
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.selectAccount(SHOP_LINK, null)
+        sut.confirmAccountChoice(SHOP_LINK)
+        whenever(watchOnlyAccountRepo.hasIncompleteSetup(eq(SHOP_LINK), anyOrNull())).thenReturn(true)
+        mockStatic(Log::class.java).use {
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+        }
+        sut.returnToPreviousStep(SHOP_LINK)
+
+        assertFalse(sut.uiState.value.showsAccountChoice)
+        assertNotEquals(ApprovalState.ChooseAccount, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `a shop is approved for the pubky its sheet showed, not for one signed in since`() = test {
+        // One of Ring's, whose session isn't restored yet.
+        whenever(pubkyRepo.storedIdentityPublicKey()).thenReturn(SELLER)
+        val sut = createSut()
+        loadShop(sut, claim = null)
+        assertEquals(SELLER, sut.uiState.value.profile?.publicKey)
+
+        publicKeyFlow.value = "pubky5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+
+        verifyBlocking(connectShop) { invoke(any(), eq(ShopChoice("paykit server", seller = SELLER)), any()) }
+    }
+
+    @Test
+    fun `a shop's link for another pubky than a stored one is refused before it is shown`() = test {
+        val other = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+        whenever(context.getString(R.string.profile__auth_error_other_pubky, "5jsj...tryo")).thenReturn("Not yours")
+        // One of Ring's, whose session isn't restored yet.
+        whenever(pubkyRepo.storedIdentityPublicKey()).thenReturn(SELLER)
+        whenever(pubkyRepo.parseAuthUrl(SHOP_LINK))
+            .thenReturn(Result.success(shopRequest(claim = null).copy(expectedSigner = other)))
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            sut.effects.test {
+                sut.load(SHOP_LINK)
+                assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+            }
+            assertEquals("Not yours", awaitItem().description)
+        }
+        assertEquals(ApprovalState.Loading, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `an approval that takes over five seconds says that Bitkit finishes it`() = test {
+        val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { outcome.await() }
+        val sut = createSut()
+        loadShop(sut, claim = null)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceTimeBy(4.seconds)
+        assertFalse(sut.uiState.value.isFinishing)
+        advanceTimeBy(2.seconds)
+        assertTrue(sut.uiState.value.isFinishing)
+        assertEquals(ApprovalState.Authorizing, sut.uiState.value.state)
+
+        outcome.complete(Result.success(AppApprovalOutcome.COMPLETED))
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `authorizing another link while an approval runs says so and stays possible`() = test {
+        val otherUrl = "pubkyauth://signin?caps=/pub/other/:rw"
+        val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { outcome.await() }
+        whenever(pubkyRepo.parseAuthUrl(otherUrl)).thenReturn(Result.success(authRequest(otherUrl, "/pub/other/:rw")))
+        whenever(pubkyRepo.approveAuth(otherUrl, "/pub/other/:rw", clientId)).thenReturn(Result.success(Unit))
+        val sut = createSut()
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
+        sut.load(otherUrl)
+        runCurrent()
+
+        ToastEventBus.events.test {
+            sut.effects.test {
+                sut.requestAuthorize(otherUrl)
+                runCurrent()
+                expectNoEvents()
+            }
+            assertEquals("Authorizing", awaitItem().title)
+            assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+
+            outcome.complete(Result.success(AppApprovalOutcome.UNCONFIRMED))
+            assertEquals("Not confirmed", awaitItem().title)
+        }
+
+        sut.requestAuthorize(otherUrl)
+        sut.confirmAuthorize(otherUrl)
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `an approval that starts while another link asks for the PIN leaves that link's sheet at authorize`() = test {
+        val otherUrl = "pubkyauth://signin?caps=/pub/other/:rw"
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(pubkyRepo.parseAuthUrl(otherUrl)).thenReturn(Result.success(authRequest(otherUrl, "/pub/other/:rw")))
+        val sut = createSut()
+        sut.load(otherUrl)
+        advanceUntilIdle()
+        sut.requestAuthorize(otherUrl)
+        assertEquals(ApprovalState.Authenticating, sut.uiState.value.state)
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
+        sut.load(otherUrl)
+        runCurrent()
+        sut.requestAuthorize(otherUrl)
+
+        ToastEventBus.events.test {
+            sut.confirmAuthorize(otherUrl)
+            assertEquals("Authorizing", awaitItem().title)
+        }
+
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a shop's approval that fails behind another link's sheet is told and leaves that sheet as it is`() = test {
+        val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { outcome.await() }
+        stubOtherLink()
+        val sut = createSut()
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
+        sut.load("pubkyauth://other")
+        runCurrent()
+        val other = sut.uiState.value
+
+        ToastEventBus.events.test {
+            outcome.complete(Result.failure(PaykitWalletClosedError()))
+            assertEquals("Authorization failed", awaitItem().title)
+        }
+
+        assertEquals(other, sut.uiState.value)
+        verifyBlocking(paykitAppsRepo, never()) { markTold(any()) }
+    }
+
+    @Test
+    fun `an approval goes on after the user closed the sheet, and what they have to do is still told`() = test {
+        val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
+        var isCanceled = false
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
+            try {
+                outcome.await()
+            } catch (e: CancellationException) {
+                isCanceled = true
+                throw e
+            }
+        }
+        val sut = createSut()
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceTimeBy(6.seconds)
+
+        sut.effects.test {
+            sut.dismiss()
+            assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+        }
+        sut.cancelLocalAuth(SHOP_LINK)
+        sut.onSheetClosed(SHOP_LINK)
+        advanceTimeBy(90.seconds)
+        assertFalse(isCanceled)
+
+        ToastEventBus.events.test {
+            outcome.complete(Result.success(AppApprovalOutcome.UNCONFIRMED))
+            assertEquals("Not confirmed", awaitItem().title)
+        }
+    }
+
+    @Test
+    fun `a pending approval stays on the sheet, blocks no other request and ends with the resumed outcome`() = test {
+        val sut = createSut()
+
+        leavePending(sut)
+        assertFinishing(sut)
+        shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED)
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+
+        val otherUrl = "pubkyauth://signin?caps=/pub/other/:rw"
+        whenever(pubkyRepo.parseAuthUrl(otherUrl)).thenReturn(Result.success(authRequest(otherUrl, "/pub/other/:rw")))
+        whenever(pubkyRepo.approveAuth(otherUrl, "/pub/other/:rw", clientId)).thenReturn(Result.success(Unit))
+        sut.load(otherUrl)
+        advanceUntilIdle()
+        sut.confirmAuthorize(otherUrl)
+        advanceUntilIdle()
+        verifyBlocking(pubkyRepo) { approveAuth(otherUrl, "/pub/other/:rw", clientId) }
+    }
+
+    @Test
+    fun `a sheet that is left and opened again shows its running approval and makes no other one`() = test {
+        val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { outcome.await() }
+        stubOtherLink()
+        val sut = createSut()
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
+        sut.load("pubkyauth://other")
+        advanceTimeBy(6.seconds)
+
+        sut.load(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
+        assertFinishing(sut)
+
+        sut.load("pubkyauth://other")
+        shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.PENDING)
+        outcome.complete(Result.success(AppApprovalOutcome.PENDING))
+        advanceUntilIdle()
+
+        sut.load(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+        assertFinishing(sut)
+
+        shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED)
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a pending approval that is opened again shows what was shared, not what was chosen first`() = test {
+        var sent: PaykitShopAnswer? = null
+        whenever(connectShop.answerTo(any())).doSuspendableAnswer { sent }
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
+            sent = PaykitShopAnswer("new", sharesUsdt = false, message = byteArrayOf())
+            Result.success(AppApprovalOutcome.PENDING)
+        }
+        stubUsdtAddress()
+        shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.PENDING)
+        stubOtherLink()
+        val sut = createSut()
+        loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        assertTrue(sut.uiState.value.shareUsdt)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+        sut.load("pubkyauth://other")
+        advanceUntilIdle()
+
+        sut.load(SHOP_LINK)
+
+        assertFinishing(sut)
+        assertFalse(sut.uiState.value.shareUsdt)
+    }
+
+    @Test
+    fun `an approval that completes after its sheet was closed is told by a toast`() = test {
+        whenever(context.getString(R.string.profile__auth_approval_success)).thenReturn("Authorized")
+        val outcomes = List(3) { CompletableDeferred<Result<AppApprovalOutcome>>() }
+        val answers = outcomes.iterator()
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer { answers.next().await() }
+        stubOtherLink()
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            startShop(sut)
+            sut.onSheetClosed(SHOP_LINK)
+            outcomes[0].complete(Result.success(AppApprovalOutcome.COMPLETED))
+            assertEquals("Authorized", awaitItem().title)
+
+            startShop(sut)
+            sut.load("pubkyauth://other")
+            sut.onSheetClosed(SHOP_LINK)
+            outcomes[1].complete(Result.success(AppApprovalOutcome.COMPLETED))
+            assertEquals("Authorized", awaitItem().title)
+
+            // Closed and opened again, the sheet shows it itself.
+            startShop(sut)
+            sut.onSheetClosed(SHOP_LINK)
+            sut.load(SHOP_LINK)
+            outcomes[2].complete(Result.success(AppApprovalOutcome.COMPLETED))
+            advanceUntilIdle()
+            assertEquals(ApprovalState.Success, sut.uiState.value.state)
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `the end of a pending approval is told once, on its sheet or by a toast when that is closed`() = test {
+        whenever(context.getString(R.string.profile__auth_approval_success)).thenReturn("Authorized")
+
+        ToastEventBus.events.test {
+            val open = createSut()
+            leavePending(open)
+            shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED)
+            advanceUntilIdle()
+            assertEquals(ApprovalState.Success, open.uiState.value.state)
+            expectNoEvents()
+
+            val closed = createSut()
+            leavePending(closed)
+            closed.onSheetClosed(SHOP_LINK)
+            shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED)
+            assertEquals("Authorized", awaitItem().title)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `a pending approval that ends unconfirmed says to check the service, and closes its open sheet`() = test {
+        ToastEventBus.events.test {
+            val open = createSut()
+            leavePending(open)
+            open.effects.test {
+                shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.UNCONFIRMED)
+                assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+            }
+            val toast = awaitItem()
+            assertEquals("Not confirmed" to "Check the service", toast.title to toast.description)
+
+            val closed = createSut()
+            leavePending(closed)
+            closed.onSheetClosed(SHOP_LINK)
+            shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.UNCONFIRMED)
+            assertEquals("Not confirmed", awaitItem().title)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `a pending approval is gone with the sign-in it was made in, also when the next one has its own`() = test {
+        ToastEventBus.events.test {
+            val open = createSut()
+            leavePending(open)
+            open.effects.test {
+                signInEnds.emit(Unit)
+                assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+            }
+            assertEquals(PubkyAuthApprovalUiState(), open.uiState.value)
+
+            val closed = createSut()
+            leavePending(closed)
+            closed.onSheetClosed(SHOP_LINK)
+            signInEnds.emit(Unit)
+            closed.load(SHOP_LINK)
+            advanceUntilIdle()
+            assertEquals(ApprovalState.Authorize, closed.uiState.value.state)
+            assertFalse(closed.uiState.value.isFinishing)
+
+            shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED)
+            advanceUntilIdle()
+            assertEquals(ApprovalState.Authorize, closed.uiState.value.state)
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `a shop's link still being read as its pubky signs out is not shown`() = test {
+        val gate = CompletableDeferred<Boolean>()
+        whenever(watchOnlyAccountRepo.hasIncompleteSetup(any(), anyOrNull()))
+            .doSuspendableAnswer { gate.await() }
+        val sut = createSut()
+
+        sut.effects.test {
+            loadShop(sut)
+            signInEnds.emit(Unit)
+            advanceUntilIdle()
+            expectNoEvents()
+            gate.complete(false)
+            advanceUntilIdle()
+
+            assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+        }
+        assertEquals(PubkyAuthApprovalUiState(authUrl = SHOP_LINK), sut.uiState.value)
+    }
+
+    @Test
+    fun `an approval that outlasts its sign-in shows and tells nothing in the next one`() = test {
+        val ends = listOf(
+            Result.success(AppApprovalOutcome.COMPLETED),
+            Result.success(AppApprovalOutcome.UNCONFIRMED),
+            Result.success(AppApprovalOutcome.PENDING),
+            Result.failure(PaykitWalletClosedError()),
+        )
+        for (end in ends) {
+            val outcome = CompletableDeferred<Result<AppApprovalOutcome>>()
+            whenever(connectShop(any(), any(), any())).doSuspendableAnswer { outcome.await() }
+            val sut = createSut()
+            loadShop(sut, claim = null)
+            ToastEventBus.events.test {
+                sut.confirmAuthorize(SHOP_LINK)
+                signInEnds.emit(Unit)
+                sut.load(SHOP_LINK)
+                advanceUntilIdle()
+                assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+
+                outcome.complete(end)
+                advanceUntilIdle()
+                assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+                assertFalse(sut.uiState.value.isFinishing)
+                expectNoEvents()
+            }
+
+            whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+            assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        }
+    }
+
+    @Test
+    fun `an ordinary sign-in goes on when a sign-in ends`() = test {
+        val sut = createSut()
+        stubOtherLink()
+        sut.load("pubkyauth://other")
+        advanceUntilIdle()
+
+        signInEnds.emit(Unit)
+
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `a pending approval does not stand for a new link of the same shop`() = test {
+        val sut = createSut()
+        leavePending(sut)
+
+        val newLink = "$SHOP_LINK-2"
+        val newRequest = shopRequest(claim = null).copy(rawUrl = newLink)
+        whenever(pubkyRepo.parseAuthUrl(newLink)).thenReturn(Result.success(newRequest))
+        sut.load(newLink)
+        advanceUntilIdle()
+
+        assertEquals(newLink, sut.uiState.value.authUrl)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.isFinishing)
+    }
+
+    @Test
+    fun `a dropped approval is asked again when its link is opened again, and never made by itself`() = test {
+        shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.DROPPED)
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.DROPPED))
+        val sut = createSut()
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+
+        sut.load(SHOP_LINK)
+        advanceUntilIdle()
+
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+    }
+
+    @Test
+    fun `an unconfirmed or dropped approval closes the sheet and says what to do`() = test {
+        val expected = mapOf(
+            AppApprovalOutcome.UNCONFIRMED to ("Not confirmed" to "Check the service"),
+            AppApprovalOutcome.DROPPED to ("Authorization failed" to "Sign in again"),
+        )
+        for ((outcome, texts) in expected) {
+            whenever(connectShop(any(), any(), any())).thenReturn(Result.success(outcome))
+            val sut = createSut()
+            loadShop(sut, claim = null)
+            ToastEventBus.events.test {
+                sut.effects.test {
+                    sut.confirmAuthorize(SHOP_LINK)
+                    assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+                }
+                val toast = awaitItem()
+                assertEquals(texts, toast.title to toast.description)
+            }
+        }
+    }
+
+    @Test
+    fun `a link refused for good closes the sheet and says why`() = test {
+        whenever(context.getString(R.string.profile__auth_error_invalid_url)).thenReturn("Invalid link")
+        whenever(context.getString(R.string.profile__auth_error_invalid_capabilities)).thenReturn("Other access")
+        val expected = mapOf(
+            WalletException.InvalidInput("sign-in link relay") to "Invalid link",
+            PubkyAuthRequestError.InvalidBitkitClaimCapabilities to "Other access",
+            WalletException.ApprovalRefused() to "Sign in again",
+            PubkyCompanionClaimException.EncryptionFailure("x") to "Sign in again",
+        )
+        for ((error, text) in expected) {
+            whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(error))
+            val sut = createSut()
+            loadShop(sut, claim = null)
+            mockStatic(Log::class.java).use {
+                ToastEventBus.events.test {
+                    sut.effects.test {
+                        sut.confirmAuthorize(SHOP_LINK)
+                        assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+                    }
+                    assertEquals(text, awaitItem().description)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `an approval another device has to give keeps the sheet open and says so`() = test {
+        whenever(context.getString(R.string.pubky_auth__service_other_signer)).thenReturn("Approve it there")
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(WalletException.NotSigner()))
+        val sut = createSut()
+        loadShop(sut, claim = null)
+
+        ToastEventBus.events.test {
+            sut.confirmAuthorize(SHOP_LINK)
+            assertEquals("Approve it there", awaitItem().description)
+        }
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `an approval that failed can be tried again`() = test {
+        whenever(connectShop(any(), any(), any())).thenReturn(
+            Result.failure(PaykitWalletClosedError()),
+            Result.success(AppApprovalOutcome.COMPLETED),
+        )
+        val sut = createSut()
+        loadShop(sut, claim = null)
+
+        mockStatic(Log::class.java).use {
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+        }
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.isFinishing)
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        verifyBlocking(connectShop, times(2)) { invoke(any(), any(), any()) }
+    }
+
+    @Test
+    fun `while ring has the shop's link the sheet can be tried again and tells nothing`() = test {
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(null))
+        val sut = createSut()
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+
+        ToastEventBus.events.test {
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.isFinishing)
+        assertFalse(sut.uiState.value.isAnswered)
+    }
+
+    @Test
+    fun `once ring approved the shop its open sheet goes on without another tap`() = test {
+        existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(null))
+        val sut = createSut()
+        loadShop(sut, claim = PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+
+        sut.effects.test {
+            linksReadyAfterRing.emit("pubkyauth://other")
+            advanceUntilIdle()
+            assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
+
+            whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.success(keptChoice()))
+            whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+            linksReadyAfterRing.emit(SHOP_LINK)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.shareUsdt)
+        assertFalse(sut.uiState.value.showsAccountChoice)
+        linksReadyAfterRing.emit(SHOP_LINK)
+        advanceUntilIdle()
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+    }
+
+    @Test
+    fun `an open sheet waits for the unlock after ring approved the shop, and keeps what the seller chose`() = test {
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(null))
+        val sut = createSut()
+        loadShop(sut, claim = PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        sut.setShareUsdt(false)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+
+        isUnlocked.value = false
+        whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.success(keptChoice()))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        linksReadyAfterRing.emit(SHOP_LINK)
+        advanceTimeBy(1.minutes)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.shareUsdt)
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+
+        isUnlocked.value = true
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.shareUsdt)
+        verifyBlocking(connectShop, times(2)) { invoke(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a closed sheet goes on once it is opened again after ring approved the shop, and ends there`() = test {
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(null))
+        val sut = createSut()
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+        sut.onSheetClosed(SHOP_LINK)
+
+        // Nothing is kept once the shop has everything.
+        whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.success(keptChoice()), Result.success(null))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        ToastEventBus.events.test {
+            linksReadyAfterRing.emit(SHOP_LINK)
+            advanceUntilIdle()
+            loadShop(sut)
+            expectNoEvents()
+        }
+
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        verifyBlocking(connectShop, times(2)) { invoke(any(), any(), any()) }
+    }
+
+    @Test
+    fun `an approval on its way to ring waits for the unlock`() = test {
+        val passed = mutableListOf<Boolean>()
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
+            it.getArgument<ShopSheet>(2).awaitUnlock()
+            passed += isUnlocked.value
+            Result.success(null)
+        }
+        isUnlocked.value = false
+        val sut = createSut()
+        startShop(sut)
+        assertTrue(passed.isEmpty())
+
+        isUnlocked.value = true
+        advanceUntilIdle()
+
+        assertEquals(listOf(true), passed)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `a sheet that opens for a shop ring approved goes on by itself, and a failure can be tried again`() = test {
+        whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.success(keptChoice(usdtAddress = "0x1")))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
+        val sut = createSut()
+
+        loadShop(sut, claim = PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertTrue(sut.uiState.value.isAnswered)
+        assertTrue(sut.uiState.value.shareUsdt)
+        assertTrue(sut.uiState.value.canAuthorize)
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `a sheet that opens once ring approved bitkit asks ring for the shop with what the seller chose`() = test {
+        val account = activeAccount(id = "old", accountIndex = 1)
+        existingAccounts.value = listOf(account)
+        val kept = keptChoice(step = PaykitRingShopState.Step.SIGNING_IN, accountId = account.id)
+        whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.success(kept))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(null))
+        val sut = createSut()
+
+        loadShop(sut, claim = PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+        val shown = sut.uiState.value
+        assertEquals(ApprovalState.Authorize, shown.state)
+        assertFalse(shown.isAnswered)
+        assertFalse(shown.shareUsdt)
+        assertTrue(shown.showsAccountChoice)
+        assertEquals(account.id, shown.selectedAccountId)
+    }
+
+    @Test
+    fun `a sheet that opens after the time of an approved link closes and says to start again`() = test {
+        whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.failure(PaykitRingShopTimedOutError()))
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            sut.effects.test {
+                loadShop(sut)
+                assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+            }
+            assertEquals("Sign in again", awaitItem().description)
+        }
+        verifyBlocking(connectShop, never()) { invoke(any(), any(), any()) }
+    }
+
+    @Test
+    fun `leaving the sheet stops the wait for ring to approve bitkit, which never says bitkit finishes it`() = test {
+        var isCanceled = false
+        whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
+            isAskingRing.value = true
+            try {
+                awaitCancellation()
+            } finally {
+                isAskingRing.value = false
+                isCanceled = true
+            }
+        }
+        val sut = createSut()
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceTimeBy(6.seconds)
+        assertEquals(ApprovalState.Authorizing, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.isFinishing)
+
+        sut.onSheetClosed("pubkyauth://other")
+        assertFalse(isCanceled)
+        sut.onSheetClosed(SHOP_LINK)
+        advanceUntilIdle()
+
+        assertTrue(isCanceled)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.isFinishing)
+    }
+
+    @Test
+    fun `an approval that needs ring once its sheet was closed is told to have failed if it was to go on`() = test {
+        whenever(context.getString(R.string.authorized_apps__try_again)).thenReturn("Try again")
+        for (isSlow in listOf(false, true)) {
+            val opening = CompletableDeferred<Unit>()
+            val wasOpen = mutableListOf<Boolean>()
+            whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
+                val sheet = it.getArgument<ShopSheet>(2)
+                wasOpen += sheet.isOpen
+                opening.await()
+                wasOpen += sheet.isOpen
+                Result.failure(ShopSheetClosedError())
+            }
+            val sut = createSut()
+
+            ToastEventBus.events.test {
+                startShop(sut)
+                if (isSlow) advanceTimeBy(6.seconds)
+                sut.onSheetClosed(SHOP_LINK)
+                opening.complete(Unit)
+                advanceUntilIdle()
+
+                if (isSlow) assertEquals("Try again", awaitItem().description)
+                expectNoEvents()
+            }
+            assertEquals(listOf(true, false), wasOpen)
+            assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+            assertFalse(sut.uiState.value.isFinishing)
+        }
+    }
+
+    @Test
+    fun `an approval to ask for again shows the link once more, and says so if it was to go on`() = test {
+        whenever(context.getString(R.string.authorized_apps__try_again)).thenReturn("Try again")
+        for (isSlow in listOf(false, true)) {
+            whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
+                if (isSlow) delay(6.seconds)
+                Result.failure(PaykitApprovalAskedAgain())
+            }
+            val sut = createSut()
+
+            ToastEventBus.events.test {
+                startShop(sut)
+                advanceUntilIdle()
+
+                if (isSlow) assertEquals("Try again", awaitItem().description)
+                expectNoEvents()
+            }
+            assertEquals(SHOP_LINK, sut.uiState.value.authUrl)
+            assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+            assertFalse(sut.uiState.value.isFinishing)
+        }
+    }
+
+    private suspend fun verifyNothingShared() {
+        verifyBlocking(connectShop, never()) { invoke(any(), any(), any()) }
+        verifyBlocking(pubkyRepo, never()) { approveAuth(any(), any(), any()) }
+    }
+
+    private suspend fun stubUsdtAddress() {
+        whenever(usdtRepo.paymentEndpoint())
+            .thenReturn(Result.success(Endpoint(MethodId.UsdtArbitrum, "reviewed-address", rawPayload = "{}")))
     }
 
     private fun activeAccount(
@@ -1695,7 +2072,50 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         watchOnlyAccountRepo = watchOnlyAccountRepo,
         usdtRepo = usdtRepo,
         usdtPreferences = mock { on { enabled }.thenReturn(usdtEnabled) },
+        paykitAppsRepo = paykitAppsRepo,
+        connectShop = connectShop,
     )
+
+    private fun shopRequest(claim: PubkyAuthClaim? = PubkyAuthClaim.WatchOnlyAccount) =
+        authRequest(SHOP_LINK, "/pub/pubky-dispatch/v1/apps/0707.json:rw", claim)
+            .copy(serviceNames = listOf("paykit"), shop = SHOP)
+
+    private fun assertFinishing(sut: PubkyAuthApprovalViewModel) {
+        assertEquals(SHOP_LINK, sut.uiState.value.authUrl)
+        assertEquals(ApprovalState.Authorizing, sut.uiState.value.state)
+        assertTrue(sut.uiState.value.isFinishing)
+    }
+
+    private suspend fun TestScope.leavePending(sut: PubkyAuthApprovalViewModel) {
+        shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.PENDING)
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.PENDING))
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+    }
+
+    private suspend fun TestScope.loadShop(
+        sut: PubkyAuthApprovalViewModel,
+        claim: PubkyAuthClaim? = PubkyAuthClaim.WatchOnlyAccount,
+    ) {
+        whenever(pubkyRepo.parseAuthUrl(SHOP_LINK)).thenReturn(Result.success(shopRequest(claim)))
+        sut.load(SHOP_LINK)
+        advanceUntilIdle()
+    }
+
+    private fun PubkyAuthApprovalViewModel.load(authUrl: String) = load(authUrl, isUnlocked)
+
+    private suspend fun TestScope.startShop(sut: PubkyAuthApprovalViewModel) {
+        loadShop(sut, claim = null)
+        sut.confirmAuthorize(SHOP_LINK)
+        runCurrent()
+    }
+
+    /** A link that asks for no shop, so a shop's link opens again after it. */
+    private suspend fun stubOtherLink() {
+        val request = authRequest("pubkyauth://other", "/pub/other/:rw")
+        whenever(pubkyRepo.parseAuthUrl("pubkyauth://other")).thenReturn(Result.success(request))
+    }
 
     private fun authRequest(
         authUrl: String,
@@ -1711,6 +2131,21 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         serviceNames = listOf("paykit"),
         bitkitClaim = bitkitClaim,
         homeserverPublicKey = if (PubkyAuthRequest.isSignupUrl(authUrl)) "homeserver" else null,
+    )
+
+    private fun keptChoice(
+        usdtAddress: String? = null,
+        step: PaykitRingShopState.Step = PaykitRingShopState.Step.APPROVED,
+        accountId: String? = null,
+    ) = PaykitRingShopState(
+        link = SHOP_LINK,
+        pubky = SELLER,
+        nonce = "nonce",
+        expiresAtMs = Long.MAX_VALUE,
+        accountName = "paykit server",
+        accountId = accountId,
+        usdtAddress = usdtAddress,
+        step = step,
     )
 
     private fun watchOnlyAccount() = WatchOnlyAccountRecord(

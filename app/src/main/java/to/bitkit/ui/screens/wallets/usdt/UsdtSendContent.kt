@@ -53,8 +53,8 @@ import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.usdtFormatAmount
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.delay
 import to.bitkit.R
 import to.bitkit.env.Env
 import to.bitkit.ext.getClipboardText
@@ -92,8 +92,11 @@ import to.bitkit.ui.components.SendCell
 import to.bitkit.ui.components.SwipeToConfirm
 import to.bitkit.ui.components.UsdtAmountHeader
 import to.bitkit.ui.components.VerticalSpacer
+import to.bitkit.ui.components.usdtExactAmount
 import to.bitkit.ui.components.usdtOverviewAmount
 import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarnings
 import to.bitkit.ui.screens.scanner.QrScanningScreen
 import to.bitkit.ui.screens.wallets.send.HourglassAnimation
 import to.bitkit.ui.shared.UiConstants
@@ -103,7 +106,6 @@ import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.NumberPadInputHandler
-import kotlin.time.Duration.Companion.seconds
 
 @Composable
 @Suppress("CyclomaticComplexMethod")
@@ -119,7 +121,7 @@ internal fun UsdtPaymentContent(
     onRecipientContinue: (String) -> Unit,
     onPageChange: (UsdtPage) -> Unit,
     onBack: () -> Unit,
-    onReview: (() -> Unit)?,
+    onReview: () -> Unit,
     onConfirm: () -> Unit,
     onDone: () -> Unit,
     onDetails: () -> Unit = {},
@@ -130,8 +132,10 @@ internal fun UsdtPaymentContent(
     isScannedAmount: Boolean = false,
     isPaymentRequest: Boolean = false,
     paymentRequestNote: String? = null,
+    requestWarnings: ImmutableList<PaymentRequestWarning> = persistentListOf(),
     isMerchantRequest: Boolean = false,
     contact: PubkyProfile? = null,
+    isSwitching: Boolean = false,
     onDestinationChange: ((UsdtDestination) -> Unit)? = null,
     destinations: ImmutableList<UsdtDestination> = Env.usdtDestinations.toImmutableList(),
     fundingSource: (@Composable () -> Unit)? = null,
@@ -161,21 +165,9 @@ internal fun UsdtPaymentContent(
     val paymentId = quote?.id ?: spendingPayment?.id ?: spendingQuote?.id
     val hasReview = quote != null || spendingQuote != null
     val status = wallet.transfers.firstOrNull { it.id == quote?.id }?.status
-    val completed = state.submitted && !state.busy &&
+    val showSubmitted = state.submitted && !state.busy
+    val completed = showSubmitted &&
         (status == UsdtTransferStatus.CONFIRMED || spendingStatus == CrossChainTransferRecordStatus.COMPLETED)
-    val pending = state.submitted && !state.busy && !completed
-    var hasShownSubmitted by rememberSaveable(paymentId) { mutableStateOf(state.submitted && !state.busy) }
-    var showSuccess by rememberSaveable(paymentId) { mutableStateOf(false) }
-    LaunchedEffect(paymentId, pending) {
-        if (pending) hasShownSubmitted = true
-    }
-    LaunchedEffect(paymentId, completed) {
-        if (completed) {
-            delay(1.seconds)
-            showSuccess = true
-        }
-    }
-    val showSubmitted = pending || (completed && hasShownSubmitted)
     // The outcome is on screen now, so the journal can close or mark it seen; a kill before this keeps the retry hold.
     LaunchedEffect(spendingPayment?.id, showSubmitted) {
         if (showSubmitted && spendingPayment != null) onSpendingOutcomeShown()
@@ -183,7 +175,7 @@ internal fun UsdtPaymentContent(
     // A fixed amount (a payment request, or a scanned or linked one) waits for its quote on a confirm screen.
     val preparingConfirmation = !hasReview && page == UsdtPage.AMOUNT && !amountEditable &&
         (isPaymentRequest || isScannedAmount)
-    if (showSuccess && completed && paymentId != null) {
+    if (completed && paymentId != null) {
         NewTransactionSheetView(
             details = if (spendingPayment != null) {
                 NewTransactionSheetDetails(
@@ -254,11 +246,12 @@ internal fun UsdtPaymentContent(
                 state = state,
                 isPaymentRequest = isPaymentRequest,
                 paymentRequestNote = paymentRequestNote,
+                requestWarnings = requestWarnings,
                 contact = contact,
                 onConfirm = onConfirm,
-                completed = completed,
                 onEditAmount = { if (amountEditable) onPageChange(UsdtPage.AMOUNT) },
                 fundingSource = fundingSource,
+                isSwitching = isSwitching,
                 showFeeNote = true,
             ) { UsdtQuoteDetails(quote, contact, isMerchantRequest, fundingSource) }
             spendingQuote != null -> UsdtConfirmation(
@@ -267,9 +260,9 @@ internal fun UsdtPaymentContent(
                 state = state,
                 isPaymentRequest = isPaymentRequest,
                 paymentRequestNote = paymentRequestNote,
+                requestWarnings = requestWarnings,
                 contact = contact,
                 onConfirm = onConfirm,
-                completed = completed,
                 onEditAmount = { if (amountEditable) onPageChange(UsdtPage.AMOUNT) },
                 fundingSource = fundingSource,
                 showFeeNote = false,
@@ -514,7 +507,7 @@ private fun UsdtAmountContent(
     wallet: UsdtWalletState,
     state: UsdtSendState,
     onAmountChange: (String) -> Unit,
-    onReview: (() -> Unit)?,
+    onReview: () -> Unit,
     onMaximum: (() -> Unit)?,
     hideBalance: Boolean,
     amountEditable: Boolean,
@@ -603,8 +596,8 @@ private fun UsdtAmountContent(
             )
             PrimaryButton(
                 text = stringResource(R.string.common__continue),
-                onClick = { onReview?.invoke() },
-                enabled = onReview != null && amount.isNotEmpty() && !state.busy,
+                onClick = onReview,
+                enabled = amount.isNotEmpty() && !state.busy,
                 isLoading = state.busy && !state.preparingMaximum,
                 textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
                 modifier = Modifier.testTag("UsdtReview")
@@ -620,12 +613,13 @@ private fun UsdtConfirmation(
     state: UsdtSendState,
     isPaymentRequest: Boolean,
     paymentRequestNote: String?,
+    requestWarnings: ImmutableList<PaymentRequestWarning>,
     contact: PubkyProfile?,
     onConfirm: () -> Unit,
-    completed: Boolean,
     onEditAmount: () -> Unit,
     fundingSource: (@Composable () -> Unit)?,
     showFeeNote: Boolean,
+    isSwitching: Boolean = false,
     details: @Composable () -> Unit,
 ) {
     var showDetails by rememberSaveable(reviewId) { mutableStateOf(false) }
@@ -648,8 +642,9 @@ private fun UsdtConfirmation(
                     fundingSource = fundingSource,
                     details = details,
                 ) {
-                    if (!state.busy && !completed) onEditAmount()
+                    if (!state.busy) onEditAmount()
                 }
+                if (requestWarnings.isNotEmpty() && !showDetails) PaymentRequestWarnings(requestWarnings)
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (!showDetails) {
                         PaymentReviewIllustration(
@@ -678,9 +673,9 @@ private fun UsdtConfirmation(
             text = stringResource(R.string.wallet__send_swipe),
             color = Colors.Usdt,
             onConfirm = onConfirm,
-            enabled = !state.busy && !completed,
-            loading = state.busy && !completed,
-            confirmed = state.busy || state.authenticationRequired || completed,
+            enabled = !state.busy && !isSwitching,
+            loading = state.busy || isSwitching,
+            confirmed = state.busy || state.authenticationRequired,
             progress = swipeProgress,
             textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
             modifier = Modifier.fillMaxWidth().testTag("UsdtConfirm")
@@ -695,7 +690,7 @@ private fun UsdtConfirmationLoading(
     note: String?,
     state: UsdtSendState,
     fundingSource: (@Composable () -> Unit)?,
-    onRetry: (() -> Unit)?,
+    onRetry: () -> Unit,
     isPaymentRequest: Boolean,
 ) {
     Column(modifier = Modifier.fillMaxSize().testTag("UsdtConfirmLoading")) {
@@ -722,7 +717,7 @@ private fun UsdtConfirmationLoading(
             VerticalSpacer(16.dp)
         }
         // Also offered without an error: a review restored after process death has no quote in flight.
-        if (onRetry != null && (state.error != null || !state.busy)) {
+        if (state.error != null || !state.busy) {
             PrimaryButton(
                 text = stringResource(R.string.common__try_again),
                 onClick = onRetry,
@@ -799,7 +794,7 @@ private fun UsdtReviewHeader(
     Column(modifier = modifier) {
         UsdtAmountHeader(
             usdtFormatAmount(amount),
-            displayAmount = usdtOverviewAmount(amount),
+            displayAmount = usdtExactAmount(amount),
             onClick = onEditAmount
         )
         if (!showDetails && fundingSource != null) {
@@ -848,7 +843,7 @@ private fun UsdtQuoteDetails(
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         UsdtDetailCell(
             stringResource(R.string.wallet__activity_payment),
-            usdtOverviewAmount(quote.amount),
+            usdtExactAmount(quote.amount),
             R.drawable.ic_user,
             modifier = Modifier.weight(1f)
         )
@@ -865,7 +860,7 @@ private fun UsdtQuoteDetails(
             val estimate = if (quote.bridgeProvider == UsdtBridgeProvider.ORCHESTRA) "±" else ""
             UsdtDetailCell(
                 stringResource(R.string.usdt__recipient_gets),
-                estimate + usdtOverviewAmount(quote.receivedAmount),
+                estimate + usdtReceivedAmount(quote.receivedAmount, paid = quote.amount),
                 R.drawable.ic_arrow_down_right,
                 modifier = Modifier.weight(1f).testTag("UsdtRecipientAmount")
             )
@@ -937,7 +932,7 @@ private fun UsdtSpendingQuoteDetails(
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         UsdtDetailCell(
             stringResource(R.string.wallet__activity_payment),
-            usdtOverviewAmount(quote.usdtAmount),
+            usdtExactAmount(quote.usdtAmount),
             R.drawable.ic_user,
             modifier = Modifier.weight(1f)
         )
@@ -954,7 +949,7 @@ private fun UsdtSpendingQuoteDetails(
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         UsdtDetailCell(
             stringResource(R.string.usdt__recipient_gets),
-            "±" + usdtOverviewAmount(quote.recipientGets),
+            "±" + usdtReceivedAmount(quote.recipientGets, paid = quote.usdtAmount),
             R.drawable.ic_arrow_down_right,
             modifier = Modifier.weight(1f).testTag("UsdtRecipientAmount")
         )
@@ -984,6 +979,10 @@ private fun UsdtSpendingQuoteDetails(
         }
     }
 }
+
+/** What reaches the recipient, as exact as the [paid] amount beside it when that is all of it. */
+private fun usdtReceivedAmount(received: ULong, paid: ULong): String =
+    if (received == paid) usdtExactAmount(received) else usdtOverviewAmount(received)
 
 @Composable
 private fun UsdtContactCell(contact: PubkyProfile, isMerchantRequest: Boolean) {

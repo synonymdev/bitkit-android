@@ -41,7 +41,6 @@ import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.BlocktankState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.RbfBoostRepo
-import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.ui.screens.wallets.activity.shouldEnableBoostButton
@@ -60,7 +59,6 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
 
     private val context = mock<Context>()
     private val lightningRepo = mock<LightningRepo>()
-    private val walletRepo = mock<WalletRepo>()
     private val activityRepo = mock<ActivityRepo>()
     private val blocktankRepo = mock<BlocktankRepo>()
 
@@ -121,7 +119,6 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
     private fun createViewModel() = BoostTransactionViewModel(
         context = context,
         lightningRepo = lightningRepo,
-        walletRepo = walletRepo,
         activityRepo = activityRepo,
         blocktankRepo = blocktankRepo,
         rbfBoostRepo = rbfBoostRepo,
@@ -246,8 +243,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.calculateCpfpFeeRate(any())).thenReturn(Result.success(feeRate))
         whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(totalFee))
-        whenever(walletRepo.getOnchainAddress()).thenReturn(address)
-        whenever(lightningRepo.accelerateByCpfp(any(), any(), any())).thenReturn(Result.success(newTxId))
+        whenever(lightningRepo.accelerateByCpfp(any(), any())).thenReturn(Result.success(newTxId))
 
         val newActivity = onchainActivity.copy(txType = PaymentType.SENT, txId = newTxId, isBoosted = true)
 
@@ -263,7 +259,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
         }
 
-        verify(lightningRepo).accelerateByCpfp(any(), any(), any())
+        verify(lightningRepo).accelerateByCpfp(any(), any())
         verify(lightningRepo).syncAsync()
         verify(activityRepo).updateActivity(any(), any(), any())
         verify(activityRepo, never()).deleteActivity(any(), any())

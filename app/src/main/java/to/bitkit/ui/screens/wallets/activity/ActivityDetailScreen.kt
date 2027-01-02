@@ -76,6 +76,7 @@ import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.MoneyCaptionM
+import to.bitkit.ui.components.PaykitPaymentCheckNote
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.TagButton
@@ -181,11 +182,17 @@ fun ActivityDetailScreen(
                 val app = appViewModel ?: return@Box
                 val settings = settingsViewModel ?: return@Box
                 val hideBalance by settings.hideBalance.collectAsStateWithLifecycle()
-                val isPaykitEnabled by settings.isPaykitEnabled.collectAsStateWithLifecycle()
+                // Contacts open with Paykit payments.
+                val arePaykitPaymentsOn by settings.arePaykitPaymentsOn.collectAsStateWithLifecycle()
+                val isPaykitEnabled = arePaykitPaymentsOn == true
                 val copyToastTitle = stringResource(R.string.common__copied)
 
                 val tags by detailViewModel.tags.collectAsStateWithLifecycle()
                 val contacts by listViewModel.contacts.collectAsStateWithLifecycle()
+                val paymentChecks by listViewModel.paykitPaymentChecks.collectAsStateWithLifecycle()
+                val needsPaymentCheck = remember(item, paymentChecks) {
+                    paymentChecks.any { it.isFor(item.paykitActivityId) }
+                }
                 val boostSheetVisible by detailViewModel.boostSheetVisible.collectAsStateWithLifecycle()
                 val pendingBoost = remember(item, detailViewModel) {
                     (item as? Activity.Onchain)?.let(detailViewModel::observePendingBoost)
@@ -266,6 +273,7 @@ fun ActivityDetailScreen(
                         crossChain = crossChain,
                         showContactActions = isPaykitEnabled &&
                             (!uiState.isHardwareActivity || assignedContact != null),
+                        needsPaymentCheck = needsPaymentCheck,
                         boostTxDoesExist = boostTxDoesExist,
                         onCopy = { text ->
                             app.toast(
@@ -360,6 +368,7 @@ private fun ActivityDetailContent(
     isSparkWithdrawal: Boolean = false,
     crossChain: CrossChainTransferRecord? = null,
     showContactActions: Boolean = true,
+    needsPaymentCheck: Boolean = false,
     boostTxDoesExist: ImmutableMap<String, Boolean> = persistentMapOf(),
     onCopy: (String) -> Unit,
     hideBalance: Boolean = false,
@@ -584,6 +593,7 @@ private fun ActivityDetailContent(
             tags = tags,
             onRemoveTag = onRemoveTag,
         )
+        if (needsPaymentCheck) PaykitPaymentCheckNote(modifier = Modifier.fillMaxWidth())
 
         // Note section for Lightning payments with message
         if (item is Activity.Lightning && item.v1.message.isNotEmpty()) {
@@ -824,6 +834,13 @@ private fun ContactCell(
     }
 }
 
+/** The ID Paykit keeps a payment check under: the payment hash, or the txid. */
+private val Activity.paykitActivityId: String
+    get() = when (this) {
+        is Activity.Lightning -> v1.id
+        is Activity.Onchain -> v1.txId
+    }
+
 private fun assignedContactProfile(
     item: Activity,
     contacts: List<PubkyProfile>,
@@ -831,7 +848,7 @@ private fun assignedContactProfile(
     val contactKey = item.contact() ?: return null
     return contacts.firstOrNull {
         PubkyPublicKeyFormat.matches(it.publicKey, contactKey)
-    } ?: PubkyProfile.placeholder(PubkyPublicKeyFormat.normalized(contactKey) ?: contactKey)
+    } ?: PubkyProfile.placeholder(PubkyPublicKeyFormat.normalizedStored(contactKey) ?: contactKey)
 }
 
 @Composable

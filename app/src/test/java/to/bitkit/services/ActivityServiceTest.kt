@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.SortDirection
+import com.synonym.bitkitcore.TxOutput
 import com.synonym.bitkitcore.getActivities
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +25,7 @@ import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.never
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -33,12 +35,14 @@ import to.bitkit.data.CacheStore
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.WalletScope
+import to.bitkit.repositories.ActivityRepo
 import to.bitkit.test.BaseUnitTest
-import to.bitkit.test.receiptResolverFixture
+import to.bitkit.test.connectionRecoveryFixture
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 import com.synonym.bitkitcore.TransactionDetails as CoreTransactionDetails
 import org.lightningdevkit.ldknode.TransactionDetails as LdkTransactionDetails
 
@@ -69,7 +73,8 @@ class ActivityServiceTest : BaseUnitTest() {
             cacheStore = cacheStore,
             lightningService = lightningService,
             settingsStore = mock(),
-            privatePaykitContactResolver = javax.inject.Provider { receiptResolverFixture(testDispatcher) },
+            connectionRecovery = { connectionRecoveryFixture(mock()) },
+            privatePaykitContactResolver = { mock() },
         )
     }
 
@@ -139,6 +144,36 @@ class ActivityServiceTest : BaseUnitTest() {
                 rows = rows + Activity.Onchain(sweep)
                 assertFalse(sut.isChannelCloseEvicted(CHANNEL_ID))
                 assertTrue(sut.hasOnchainActivityForChannel(CHANNEL_ID))
+            }
+        }
+    }
+
+    @Test
+    fun `an address was sent to when an existing activity or its stored transaction pays it`() = test {
+        val sent = activity().v1.copy(txType = PaymentType.SENT, address = "paid")
+        val watched = sent.copy(walletId = "hardware-wallet", txId = "watched", address = "")
+        val outputs = listOf("change", "payee").map { address ->
+            mock<TxOutput> { on { scriptpubkeyAddress } doReturn address }
+        }
+        val details = CoreTransactionDetails("hardware-wallet", "watched", 1L, emptyList(), outputs)
+        val getDetails = binding.getMethod("getTransactionDetails", String::class.java, String::class.java)
+        ServiceQueue.CORE.background {
+            var rows = listOf<Activity>(Activity.Onchain(sent), Activity.Onchain(watched))
+            mockStatic(binding).use { native ->
+                native.`when`<List<Activity>> {
+                    getActivities(
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+                    )
+                }.thenAnswer { rows }
+                native.`when`<CoreTransactionDetails?> { getDetails.invoke(null, "hardware-wallet", "watched") }
+                    .thenReturn(details)
+
+                assertTrue(sut.hasSentOnchainTo("paid"))
+                assertTrue(sut.hasSentOnchainTo("payee"))
+                assertFalse(sut.hasSentOnchainTo("other"))
+                rows = listOf(Activity.Onchain(sent.copy(doesExist = false)))
+                assertFalse(sut.hasSentOnchainTo("paid"))
             }
         }
     }
@@ -364,6 +399,46 @@ class ActivityServiceTest : BaseUnitTest() {
             assertEquals("recipient", activity.address)
             assertEquals(209uL, activity.fee)
             assertTrue(activity.confirmed)
+        }
+    }
+
+    @Test
+    fun `a row whose wallet is wiped while it is checked isn't written for the next wallet`() = test {
+        val recovery = connectionRecoveryFixture(mock())
+        whenever(coreService.activity).thenReturn(sut)
+        val checking = CompletableDeferred<Unit>()
+        val resumeCheck = CompletableDeferred<Unit>()
+        whenever(cacheStore.data).thenReturn(
+            flow {
+                checking.complete(Unit)
+                resumeCheck.await()
+                emit(AppCacheData())
+            },
+        )
+        val repo = ActivityRepo(
+            bgDispatcher = testDispatcher,
+            ioDispatcher = testDispatcher,
+            coreService = coreService,
+            lightningRepo = mock(),
+            blocktankRepo = mock(),
+            cacheStore = cacheStore,
+            hwWalletStore = mock(),
+            transferRepo = mock(),
+            connectionRecovery = recovery,
+            clock = Clock.System,
+        )
+        withOnchainActivities(ACTIVITY_ID) { saved ->
+            val saving = async { repo.upsertActivity(activity()) }
+            checking.await()
+            recovery.withIdentityChange { }
+            resumeCheck.complete(Unit)
+
+            assertTrue(saving.await().isFailure)
+            assertTrue(saved.isEmpty())
+
+            // A migration saves its rows while it sets the wallet up.
+            recovery.withIdentityChange { repo.upsertActivity(activity()).getOrThrow() }
+            assertEquals(setOf(ACTIVITY_ID), saved.keys)
         }
     }
 

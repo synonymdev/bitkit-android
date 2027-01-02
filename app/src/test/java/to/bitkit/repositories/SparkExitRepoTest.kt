@@ -68,6 +68,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.OnchainService
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.GivenAddressFixture
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -93,6 +94,9 @@ class SparkExitRepoTest : BaseUnitTest() {
     }
     private val work = mock<SparkExitWork>()
     private val cacheStore = mock<CacheStore> { on { data } doReturn flowOf(AppCacheData()) }
+    private val savingsAddresses = mock<PrivatePaykitAddressReservationRepo> {
+        on { nextSavingsAddress() } doReturn Result.success("bcrt1qdestination")
+    }
 
     @Before
     fun setUp() {
@@ -107,6 +111,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         coreService: CoreService = mock<CoreService>(),
         lightningRepo: LightningRepo = mock<LightningRepo>(),
         activityRepo: ActivityRepo = mock<ActivityRepo>(),
+        addressReservationRepo: PrivatePaykitAddressReservationRepo = savingsAddresses,
     ) = SparkExitRepo(
         work = work,
         bgDispatcher = testDispatcher,
@@ -123,6 +128,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         },
         sparkExitTip = SparkExitTip(),
         cacheStore = cacheStore,
+        addressReservationRepo = addressReservationRepo,
     )
 
     private suspend fun createTransfer() = transferRepo.createTransfer(
@@ -1061,10 +1067,13 @@ class SparkExitRepoTest : BaseUnitTest() {
         verify(cacheStore, never()).update(any())
     }
 
-    private suspend fun quotedSut(sdk: FakeSparkExitRecovering, http: HttpClient = fundingChain()): SparkExitRepo {
+    private suspend fun quotedSut(
+        sdk: FakeSparkExitRecovering,
+        http: HttpClient = fundingChain(),
+        reservations: PrivatePaykitAddressReservationRepo = savingsAddresses,
+    ): SparkExitRepo {
         whenever(sparkRepo.needsSettling()).thenReturn(false)
         whenever(sparkRepo.settleForExit()).thenReturn(Result.success(Unit))
-        whenever(lightning.newAddress()).thenReturn(Result.success("bcrt1qdestination"))
         whenever(
             transferRepo.createTransfer(
                 any(),
@@ -1084,7 +1093,14 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(transferRepo.updateClaimableAtHeight(any(), anyOrNull())).thenReturn(Result.success(Unit))
         val (keychain, core) = keyed()
         // Spark reads the node's chain, so savings can pay the exit's funding.
-        return createSut(connectedSpark(sdk), http, keychain, core, lightning).apply { sharesNodeChain = { true } }
+        return createSut(
+            connectedSpark(sdk),
+            http,
+            keychain,
+            core,
+            lightning,
+            addressReservationRepo = reservations,
+        ).apply { sharesNodeChain = { true } }
     }
 
     @Test
@@ -1100,6 +1116,17 @@ class SparkExitRepoTest : BaseUnitTest() {
         assertEquals(9uL, request.feeRateSatPerVbyte)
         assertEquals("bcrt1qdestination", request.destination)
         assertEquals(funding, sut.state.value.fundingAddress)
+    }
+
+    @Test
+    fun `an exit never goes to an address a contact holds`() = test {
+        val sdk = FakeSparkExitRecovering()
+        val given = GivenAddressFixture(testDispatcher, lightning).apply { stubLightningRepo() }
+        val sut = quotedSut(sdk, reservations = given.reservations)
+
+        sut.loadQuote().getOrThrow()
+
+        assertEquals(GivenAddressFixture.PAST_GIVEN, sdk.prepareRequests.single().destination)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -1476,6 +1503,8 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
         verify(sparkRepo, never()).setExiting(true, true)
     }
@@ -1619,6 +1648,8 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1648,6 +1679,8 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = eq(300uL),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1673,6 +1706,8 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = eq(600uL),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1715,6 +1750,8 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = eq(650uL),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
         assertEquals(1, sent.size)
         val paid = assertNotNull(store.load())
@@ -1755,6 +1792,8 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1798,6 +1837,8 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1822,6 +1863,8 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1966,6 +2009,8 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -2302,6 +2347,8 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
         assertEquals("again", assertNotNull(store.load()).fundingPaymentTxid)
         assertFalse(sut.state.value.isSavingsPaymentRefused)
@@ -2550,6 +2597,8 @@ class SparkExitRepoTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.doSuspendableAnswer { answer() }
         whenever(lightning.completeAcceptedOrdinaryFollowup(any())).thenReturn(Unit)
@@ -2749,6 +2798,8 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = eq(400uL),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 

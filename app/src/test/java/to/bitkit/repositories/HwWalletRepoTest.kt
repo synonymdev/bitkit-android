@@ -28,6 +28,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -52,7 +53,10 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.env.Env
+import to.bitkit.ext.contact
 import to.bitkit.ext.create
+import to.bitkit.ext.rawId
+import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.HwFundingAddressType
 import to.bitkit.models.HwFundingSignedTx
 import to.bitkit.models.HwFundingTransaction
@@ -90,6 +94,7 @@ class HwWalletRepoTest : BaseUnitTest() {
     private val trezorRepo = mock<TrezorRepo>()
     private val jadeRepo = mock<JadeRepo>()
     private val activityRepo = mock<ActivityRepo>()
+    private val activityTagsChanged = MutableStateFlow(0L)
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
     private val hwWalletStore = mock<HwWalletStore>()
     private val settingsStore = mock<SettingsStore>()
@@ -164,6 +169,9 @@ class HwWalletRepoTest : BaseUnitTest() {
         whenever { activityRepo.getWalletIds() }.thenReturn(Result.success(emptySet()))
         whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
         whenever { activityRepo.getTagMetadataForWallet(any()) }.thenReturn(Result.success(emptyList()))
+        whenever { activityRepo.getHardwareContacts() }.thenReturn(Result.success(emptyMap()))
+        whenever(activityRepo.activityTagsChanged).thenReturn(activityTagsChanged)
+        whenever { activityRepo.replaceHardwareContacts(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { preActivityMetadataRepo.upsertPreActivityMetadata(any()) }.thenReturn(Result.success(Unit))
         whenever { hwWalletStore.setPendingName(any(), anyOrNull()) }.thenReturn(Unit)
         whenever { hwRetainedSendRepo.abandon(any()) }.thenReturn(Result.success(Unit))
@@ -461,6 +469,35 @@ class HwWalletRepoTest : BaseUnitTest() {
             activities = event.activities,
             transactionDetails = event.transactionDetails,
         )
+    }
+
+    @Test
+    fun `a contact set or removed on a payment shows in the wallet's list at once`() = test {
+        val event = transactionsChanged(
+            total = 100uL,
+            activities = listOf(watcherActivity(amount = 60uL), watcherActivity(amount = 40uL, txid = "t2")),
+        )
+        val sut = createRepo()
+        fun contacts() = sut.wallets.value.single().activities.associate { it.rawId() to it.contact() }
+        watcherEvents.emit("hardware-wallet|nativeSegwit" to event)
+        assertEquals(mapOf("t1" to null, "t2" to null), contacts())
+
+        whenever(activityRepo.getHardwareContacts())
+            .thenReturn(Result.success(mapOf(scopedActivityId(HARDWARE_WALLET_ID, "t1") to "alice")))
+        activityTagsChanged.update { it + 1 }
+        assertEquals(mapOf("t1" to "alice", "t2" to null), contacts())
+
+        // The same snapshot again shows what was kept of it.
+        watcherEvents.emit("hardware-wallet|nativeSegwit" to event)
+        assertEquals(mapOf("t1" to "alice", "t2" to null), contacts())
+
+        whenever(activityRepo.getHardwareContacts()).thenReturn(Result.failure(AppError("Core is busy")))
+        activityTagsChanged.update { it + 1 }
+        assertEquals(mapOf("t1" to "alice", "t2" to null), contacts())
+
+        whenever(activityRepo.getHardwareContacts()).thenReturn(Result.success(emptyMap()))
+        activityTagsChanged.update { it + 1 }
+        assertEquals(mapOf("t1" to null, "t2" to null), contacts())
     }
 
     @Test
@@ -1975,6 +2012,8 @@ class HwWalletRepoTest : BaseUnitTest() {
         runCurrent()
 
         verify(activityRepo).deleteForWallet("orphan-wallet")
+        // The contacts a removal kept stay for when the wallet is added again.
+        verify(activityRepo, never()).replaceHardwareContacts(any(), any())
         verify(activityRepo, never()).deleteForWallet(WalletScope.default)
         verify(activityRepo, never()).deleteForWallet(HARDWARE_WALLET_ID)
     }
@@ -2193,6 +2232,23 @@ class HwWalletRepoTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `removeDevice keeping backup data keeps the contacts of the wallet's payments before it deletes them`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device), emptyList())
+        val kept = mapOf("$HARDWARE_WALLET_ID:row" to "pubkyalice")
+        whenever { activityRepo.getHardwareContacts() }
+            .thenReturn(Result.success(kept + ("trezor:other:row" to "pubkybob")))
+        whenever { trezorRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        assertTrue(sut.removeDevice(HARDWARE_WALLET_ID, keepBackupData = true).isSuccess)
+
+        inOrder(activityRepo) {
+            verify(activityRepo).replaceHardwareContacts(HARDWARE_WALLET_ID, kept)
+            verify(activityRepo).deleteForWallet(HARDWARE_WALLET_ID)
+        }
+    }
+
     /**
      * A wired Jade connect queues the move of tags kept under the wallet's older id. A removal confirmed before
      * that move runs must still keep the moved tags, rather than read its rows first and have the delete wipe
@@ -2300,8 +2356,10 @@ class HwWalletRepoTest : BaseUnitTest() {
         val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)
 
         assertTrue(result.isSuccess)
-        verify(activityRepo).deleteForWallet("jade:all")
-        verify(activityRepo).deleteForWallet("jade:no-taproot")
+        listOf("jade:all", "jade:no-taproot", JADE_WALLET_ID).forEach {
+            verify(activityRepo).replaceHardwareContacts(it, emptyMap())
+            verify(activityRepo).deleteForWallet(it)
+        }
         verify(jadeRepo).forgetDevice(
             any(),
             walletKey = anyOrNull(),

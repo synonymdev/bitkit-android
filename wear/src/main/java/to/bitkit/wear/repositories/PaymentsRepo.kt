@@ -728,16 +728,17 @@ class PaymentsRepo @Inject constructor(
 
     /**
      * What a send that threw under [key] comes to. Spark's list decides first: a payment it shows under the key is
-     * this send, also when an earlier attempt or the phone made it. Spark refuses an expired invoice and a short
-     * balance before anything goes out, so such a refusal is final, unless an earlier attempt under the key has an
-     * unknown outcome ([wasUncertain]): the refusal can follow the transfer that attempt committed. A wallet that was
-     * disconnected before the SDK got the call sent nothing either ([SendError.NotReady]). Any other error can follow
-     * a committed transfer too, so it is [SendError.Unknown].
+     * this send, also when an earlier attempt or the phone made it. Spark refuses an expired invoice before anything
+     * goes out, so that refusal is final, unless an earlier attempt under the key has an unknown outcome
+     * ([wasUncertain]): the refusal can follow the transfer that attempt committed. A wallet that was disconnected
+     * before the SDK got the call sent nothing either ([SendError.NotReady]). Any other error can follow a committed
+     * transfer, so it is [SendError.Unknown].
      */
     private suspend fun recoverSend(error: Throwable, key: String, wasUncertain: Boolean): Payment {
         runSuspendCatching { sparkService.listPayments().firstOrNull { it.id == key } }.getOrNull()?.let { return it }
-        val isRefusal = error.isInvoiceExpired() || error is SdkException.InsufficientFunds
-        if (isRefusal && !wasUncertain) {
+        // A short balance is no refusal here: Spark selects leaves again after an operator error, so it can follow a
+        // transfer this send committed.
+        if (error.isInvoiceExpired() && !wasUncertain) {
             settle(key)
             throw error.toSendError()
         }

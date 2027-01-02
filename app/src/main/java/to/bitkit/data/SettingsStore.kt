@@ -7,7 +7,8 @@ import androidx.datastore.dataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +33,7 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Clock
 
 private val Context.settingsDataStore: DataStore<SettingsData> by dataStore(
     fileName = "settings.json",
@@ -47,18 +49,27 @@ private val Context.localSettingsDataStore: DataStore<Preferences> by preference
 @Singleton
 class SettingsStore @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val clock: Clock = Clock.System,
 ) {
     private val store = context.settingsDataStore
     private val localStore = context.localSettingsDataStore
 
     val data: Flow<SettingsData> = store.data
-    val isPaykitEnabled: Flow<Boolean> = localStore.data.map { it[PAYKIT_ENABLED_KEY] ?: true }
 
-    /** Only the Dev Settings switch stores a value, and it counts only while dev mode is on. */
+    /** Always on: the Dev Settings switch turns off Paykit payments, never the Pubky identity. */
+    val isPaykitEnabled: Flow<Boolean> = localStore.data.map { true }
+
+    /** The Dev Settings switch for payments, requests and contacts; see [PaykitFeatureFlags.arePaymentsOn]. */
+    val isPaykitSwitchOn: Flow<Boolean> = localStore.data.map { it[PAYKIT_ENABLED_KEY] ?: true }
+
+    /** Whether Allowances show and pay automatically, see [PaykitFeatureFlags.areAllowancesEnabled]. */
     val areAllowancesEnabled: Flow<Boolean> = combine(
         store.data.map { it.isDevModeEnabled },
         localStore.data.map { it[ALLOWANCES_ENABLED_KEY] },
     ) { isDevModeEnabled, override -> PaykitFeatureFlags.areAllowancesEnabled(isDevModeEnabled, override) }
+
+    /** When Allowances were last switched on, in Unix milliseconds: none pays for what was asked for before. */
+    val allowancesEnabledAtMs: Flow<Long> = localStore.data.map { it[ALLOWANCES_ENABLED_AT_KEY] ?: 0L }
 
     /** The Dev Settings switch that turns the watch link on on mainnet; see [WatchLinkFlags.isEnabled]. */
     val isWatchLinkMainnetOverride: Flow<Boolean> = localStore.data.map { it[WATCH_LINK_MAINNET_KEY] ?: false }
@@ -76,7 +87,31 @@ class SettingsStore @Inject constructor(
     val isPubkyProfileSetupPending: Flow<Boolean> = localStore.data.map {
         it[PUBKY_PROFILE_SETUP_PENDING_KEY] ?: false
     }
-    val subscriptionClockOffsetDays: Flow<Int> = localStore.data.map { it[SUBSCRIPTION_CLOCK_OFFSET_DAYS_KEY] ?: 0 }
+
+    /**
+     * Whether an identity signed in whose profile look-up never ended, as when the app was closed during it: until it
+     * is known whether there is a profile, it publishes nothing.
+     */
+    val isPubkyProfileUnread: Flow<Boolean> = localStore.data.map { it[PUBKY_PROFILE_UNREAD_KEY] ?: false }
+
+    /**
+     * Whether an identity signed in with the key Ring shares while it isn't known yet whether Ring has to approve
+     * Bitkit for it first, which signs it out again. Kept, as the app can be closed before that is known.
+     */
+    val isRingSignInUndecided: Flow<Boolean> = localStore.data.map { it[RING_SIGN_IN_UNDECIDED_KEY] ?: false }
+
+    /** The identity whose pubky.app profile this wallet deleted while it stayed signed in: it publishes nothing. */
+    val deletedPubkyProfile: Flow<String?> = localStore.data.map { it[DELETED_PUBKY_PROFILE_KEY] }
+
+    /**
+     * Whether an identity publishes nothing as its profile is still to be set up, isn't known to be there yet, or was
+     * deleted here. All of one snapshot: an edit can end one of these as it begins another, and reads one after the
+     * other then see none.
+     */
+    val isPubkyProfileMissing: Flow<Boolean> = localStore.data.map {
+        it[PUBKY_PROFILE_SETUP_PENDING_KEY] == true || it[PUBKY_PROFILE_UNREAD_KEY] == true ||
+            it[DELETED_PUBKY_PROFILE_KEY] != null
+    }
 
     @Volatile
     var restoredMonitoredTypesFromBackup: Boolean = false
@@ -90,6 +125,7 @@ class SettingsStore @Inject constructor(
                 .withRequiredNativeSegwitMonitoring()
                 .withPublicSharingDisabledForRestore()
                 .withRetiredElectrumServerReplaced()
+            noteAllowancesSwitch()
             store.updateData { current ->
                 // The received-sheet hold is armed before the backup is read, so it has to survive the
                 // settings the backup brings with it - otherwise the replayed history raises sheets.
@@ -137,26 +173,47 @@ class SettingsStore @Inject constructor(
         return firstHide
     }
 
-    suspend fun setIsPaykitEnabled(value: Boolean) {
-        localStore.edit { it[PAYKIT_ENABLED_KEY] = value }
-    }
-
-    suspend fun setAreAllowancesEnabled(value: Boolean) {
-        localStore.edit { it[ALLOWANCES_ENABLED_KEY] = value }
-    }
-
     suspend fun setWatchLinkMainnetOverride(value: Boolean) {
         localStore.edit { it[WATCH_LINK_MAINNET_KEY] = value }
     }
 
-    internal suspend fun isPaykitUiResetDone() = localStore.data.first()[PaykitUiResetMigration.MIGRATED_KEY] == true
-
-    suspend fun setPubkyProfileSetupPending(value: Boolean) {
-        localStore.edit { it[PUBKY_PROFILE_SETUP_PENDING_KEY] = value }
+    suspend fun setPaykitSwitchOn(value: Boolean) {
+        localStore.edit { it[PAYKIT_ENABLED_KEY] = value }
     }
 
-    suspend fun setSubscriptionClockOffsetDays(days: Int) {
-        localStore.edit { it[SUBSCRIPTION_CLOCK_OFFSET_DAYS_KEY] = days }
+    internal suspend fun isPaykitUiResetDone() = localStore.data.first()[PaykitUiResetMigration.MIGRATED_KEY] == true
+
+    /** Goes before every change that can switch Allowances on, as dev mode does: only with it their switch counts. */
+    suspend fun noteAllowancesSwitch() {
+        if (areAllowancesEnabled.first()) return
+        localStore.edit { it[ALLOWANCES_ENABLED_AT_KEY] = clock.now().toEpochMilliseconds() }
+    }
+
+    suspend fun setAreAllowancesEnabled(value: Boolean) {
+        noteAllowancesSwitch()
+        localStore.edit { it[ALLOWANCES_ENABLED_KEY] = value }
+    }
+
+    /** Set once it is known whether there is a profile, so it ends [isPubkyProfileUnread]. */
+    suspend fun setPubkyProfileSetupPending(value: Boolean) {
+        localStore.edit {
+            it[PUBKY_PROFILE_SETUP_PENDING_KEY] = value
+            it.remove(PUBKY_PROFILE_UNREAD_KEY)
+        }
+    }
+
+    suspend fun setPubkyProfileUnread() {
+        localStore.edit { it[PUBKY_PROFILE_UNREAD_KEY] = true }
+    }
+
+    suspend fun setRingSignInUndecided(value: Boolean) {
+        localStore.edit { it[RING_SIGN_IN_UNDECIDED_KEY] = value }
+    }
+
+    suspend fun setDeletedPubkyProfile(publicKey: String?) {
+        localStore.edit {
+            if (publicKey == null) it.remove(DELETED_PUBKY_PROFILE_KEY) else it[DELETED_PUBKY_PROFILE_KEY] = publicKey
+        }
     }
 
     suspend fun addLastUsedTag(newTag: String) {
@@ -181,10 +238,13 @@ class SettingsStore @Inject constructor(
     }
 
     suspend fun reset() {
+        noteAllowancesSwitch()
         store.updateData { SettingsData(hasIndependentPaykitSharing = true) }
         localStore.edit {
+            val allowancesEnabledAtMs = it[ALLOWANCES_ENABLED_AT_KEY]
             it.clear()
             it[PaykitUiResetMigration.MIGRATED_KEY] = true
+            if (allowancesEnabledAtMs != null) it[ALLOWANCES_ENABLED_AT_KEY] = allowancesEnabledAtMs
         }
         restoredMonitoredTypesFromBackup = false
         Logger.info("Deleted all user settings data.")
@@ -195,9 +255,12 @@ class SettingsStore @Inject constructor(
         private const val MAX_LAST_USED_TAGS = 10
         internal val PAYKIT_ENABLED_KEY = booleanPreferencesKey("paykit_enabled")
         private val ALLOWANCES_ENABLED_KEY = booleanPreferencesKey("allowances_enabled")
+        private val ALLOWANCES_ENABLED_AT_KEY = longPreferencesKey("allowances_enabled_at_ms")
         private val WATCH_LINK_MAINNET_KEY = booleanPreferencesKey("watch_link_mainnet")
         private val PUBKY_PROFILE_SETUP_PENDING_KEY = booleanPreferencesKey("pubky_profile_setup_pending")
-        private val SUBSCRIPTION_CLOCK_OFFSET_DAYS_KEY = intPreferencesKey("subscription_clock_offset_days")
+        private val PUBKY_PROFILE_UNREAD_KEY = booleanPreferencesKey("pubky_profile_unread")
+        private val RING_SIGN_IN_UNDECIDED_KEY = booleanPreferencesKey("ring_sign_in_undecided")
+        private val DELETED_PUBKY_PROFILE_KEY = stringPreferencesKey("pubky_profile_deleted")
     }
 }
 
@@ -339,7 +402,7 @@ fun SettingsData.withIndependentPaykitSharing(): SettingsData {
         hasIndependentPaykitSharing = true,
         hasConfirmedPublicPaykitEndpoints = false,
         sharesPublicPaykitEndpoints = false,
-        publicPaykitCleanupPending = publicPaykitCleanupPending || hadPublicState,
+        publicPaykitCleanupPending = isPublicPaykitWithdrawalOwed,
         legacyPublicAddressQuarantinePending = legacyPublicAddressQuarantinePending || hadPublicState,
     )
 }
@@ -349,7 +412,8 @@ fun SettingsData.withPublicSharingDisabledForRestore(): SettingsData {
     return migrated.copy(
         hasConfirmedPublicPaykitEndpoints = false,
         sharesPublicPaykitEndpoints = false,
-        publicPaykitCleanupPending = migrated.publicPaykitCleanupPending || hasPublicPaykitPublicationState(),
+        // It doesn't say whose, and another identity can sign in first.
+        publicPaykitCleanupPending = false,
     )
 }
 
@@ -384,6 +448,13 @@ fun SettingsData.withRetiredElectrumServerReplaced(): SettingsData {
     return if (replaced == electrumServer) this else copy(electrumServer = replaced)
 }
 
+/**
+ * Whether the user stopped sharing the Paykit v0.1 payment endpoints, as 3.2 kept it, and they couldn't be removed yet.
+ * While they are shared, a pending cleanup only means that they were about to change.
+ */
+val SettingsData.isPublicPaykitWithdrawalOwed: Boolean
+    get() = publicPaykitCleanupPending && !sharesPublicPaykitEndpoints
+
 fun SettingsData.hasPublicPaykitPublicationState(): Boolean =
     hasConfirmedPublicPaykitEndpoints ||
         sharesPublicPaykitEndpoints ||
@@ -391,10 +462,6 @@ fun SettingsData.hasPublicPaykitPublicationState(): Boolean =
         publicPaykitBolt11.isNotBlank() ||
         publicPaykitBolt11PaymentHash.isNotBlank() ||
         publicPaykitBolt11ExpiresAtMillis > 0L
-
-fun SettingsData.hasPaykitState(): Boolean =
-    hasPublicPaykitPublicationState() ||
-        sharesPrivatePaykitEndpoints
 
 fun SettingsData.paykitDisabled(markPublicCleanupPending: Boolean = false) = copy(
     hasConfirmedPublicPaykitEndpoints = false,

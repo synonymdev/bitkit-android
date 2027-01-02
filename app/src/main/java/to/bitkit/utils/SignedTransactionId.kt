@@ -4,7 +4,9 @@ import java.security.MessageDigest
 
 /** Canonical Bitcoin txid of a consensus-encoded signed transaction, excluding witness data. */
 internal object SignedTransactionId {
-    fun fromHex(hex: String): String {
+    fun fromHex(hex: String): String = decode(hex).txid
+
+    fun decode(hex: String): SignedTransaction {
         require(hex.length in 20..2_000_000 && hex.length % 2 == 0)
         val bytes = hex.hexToByteArray()
         var offset = 4
@@ -42,9 +44,12 @@ internal object SignedTransactionId {
         }
         val outputCount = compactSize()
         require(outputCount > 0 && outputCount <= bytes.size / 9)
-        repeat(outputCount) {
+        val outputs = List(outputCount) {
             skip(8)
-            skip(compactSize())
+            val sats = (1..8).fold(0uL) { value, back -> (value shl 8) or (bytes[offset - back].toULong() and 255uL) }
+            val length = compactSize()
+            skip(length)
+            SignedTransaction.Output(bytes.copyOfRange(offset - length, offset).toHexString(), sats)
         }
         val baseEnd = offset
         if (hasWitness) {
@@ -60,6 +65,12 @@ internal object SignedTransactionId {
         val canonical = bytes.copyOfRange(0, 4) + bytes.copyOfRange(baseStart, baseEnd) +
             bytes.copyOfRange(lockTimeStart, offset)
         val sha256 = MessageDigest.getInstance("SHA-256")
-        return sha256.digest(sha256.digest(canonical)).reversedArray().toHexString()
+        val txid = sha256.digest(sha256.digest(canonical)).reversedArray().toHexString()
+        return SignedTransaction(txid, outputs)
     }
+}
+
+internal data class SignedTransaction(val txid: String, val outputs: List<Output>) {
+    /** [script] is lowercase hex. */
+    data class Output(val script: String, val sats: ULong)
 }

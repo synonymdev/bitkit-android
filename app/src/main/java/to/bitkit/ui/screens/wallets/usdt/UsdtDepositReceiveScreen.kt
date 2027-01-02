@@ -75,8 +75,8 @@ internal fun ColumnScope.UsdtDepositReceiveScreen(
     tabLabels: ImmutableMap<ReceiveTab, String> = persistentMapOf(),
     onBack: () -> Unit,
     onBlockingChange: (Boolean) -> Unit,
-    onContacts: (() -> Unit)? = null,
     deposits: UsdtDepositViewModel = hiltViewModel(),
+    onContacts: (() -> Unit)? = null,
 ) {
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
     val walletUi by viewModel.state.collectAsStateWithLifecycle()

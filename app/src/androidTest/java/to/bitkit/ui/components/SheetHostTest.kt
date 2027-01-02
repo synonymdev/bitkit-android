@@ -27,7 +27,6 @@ import dagger.hilt.android.testing.HiltAndroidTest
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import to.bitkit.repositories.PaykitSubscriptionId
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.sheets.SendRoute
 import to.bitkit.ui.theme.AppThemeSurface
@@ -130,54 +129,6 @@ class SheetHostTest {
         composeTestRule.onNodeWithTag("PaymentRequestSheet").assertIsDisplayed()
         assertEquals(1, dismissCount)
         assertEquals(2, presentationCount)
-    }
-
-    @Test
-    fun subscriptionPaymentReplacementKeepsSheetExpanded() {
-        val sheet = mutableStateOf<Sheet>(
-            Sheet.Subscription(SubscriptionRoute.Review(PaykitSubscriptionId("subscription", "payee")))
-        )
-        var dismissCount = 0
-        var visibleCount = 0
-        lateinit var sheetState: SheetState
-        composeTestRule.setContent {
-            AppThemeSurface {
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                SheetHost(
-                    shouldExpand = true,
-                    visibilityKey = sheet.value,
-                    onDismiss = { dismissCount++ },
-                    onVisible = { visibleCount++ },
-                    sheetState = sheetState,
-                    sheets = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(320.dp)
-                                .testTag(if (sheet.value is Sheet.Send) "SubscriptionPayment" else "SubscriptionReview")
-                        )
-                    },
-                    content = { Box(Modifier.fillMaxSize()) },
-                )
-            }
-        }
-        composeTestRule.onNodeWithTag("SubscriptionReview").assertIsDisplayed()
-        val expandedOffset = composeTestRule.runOnIdle { sheetState.requireOffset() }
-        composeTestRule.mainClock.autoAdvance = false
-        composeTestRule.runOnIdle { sheet.value = Sheet.Send(SendRoute.Confirm) }
-
-        repeat(30) {
-            composeTestRule.mainClock.advanceTimeByFrame()
-            composeTestRule.runOnIdle {
-                assertEquals(SheetValue.Expanded, sheetState.currentValue)
-                assertEquals(SheetValue.Expanded, sheetState.targetValue)
-                assertEquals(expandedOffset, sheetState.requireOffset())
-                assertEquals(0, dismissCount)
-            }
-        }
-
-        composeTestRule.onNodeWithTag("SubscriptionPayment").assertIsDisplayed()
-        composeTestRule.runOnIdle { assertEquals(2, visibleCount) }
     }
 
     @Test

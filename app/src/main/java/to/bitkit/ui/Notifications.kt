@@ -27,12 +27,11 @@ import kotlin.random.Random
 const val ID_NOTIFICATION_SKIPPED = -1
 const val ID_NOTIFICATION_NODE = 1
 const val ID_NOTIFICATION_WAKE = 2
-const val EXTRA_PAYKIT_SUBSCRIPTION_PAYMENT_DUE = "paykit_subscription_payment_due"
-const val EXTRA_PAYKIT_PAYER_IDENTITY = "paykit_payer_identity"
-const val EXTRA_PAYKIT_PAYMENT_REQUEST_ID = "paykit_payment_request_id"
-const val EXTRA_PAYKIT_COUNTERPARTY = "paykit_counterparty"
-const val EXTRA_PAYKIT_BILLING_PERIOD_STARTS_AT = "paykit_billing_period_starts_at"
+const val ID_NOTIFICATION_PAYKIT_WAKE = 3
 const val EXTRA_SPARK_EXIT = "spark_exit"
+
+/** The key of the payment request, subscription payment or offer a notification is for, which its tap opens. */
+const val EXTRA_PAYKIT_PAYMENT = "paykit_payment"
 
 /**
  * The channel of app alerts. The wake gateway posts its fallback alerts to the channel its config names as
@@ -54,8 +53,10 @@ internal fun Context.notificationBuilder(
     extra: Bundle? = null,
     channelId: String = CHANNEL_MAIN,
     requestCode: Int = 0,
+    action: String? = null,
 ): NotificationCompat.Builder {
-    val intent = Intent(this, MainActivity::class.java).apply {
+    // Android tells two pending intents apart by the code and the action, never by the extras.
+    val intent = Intent(action, null, this, MainActivity::class.java).apply {
         flags = FLAG_ACTIVITY_CLEAR_TOP
         extra?.let { putExtras(it) }
     }
@@ -78,23 +79,27 @@ internal fun Context.pushNotification(
     extras: Bundle? = null,
     bigText: String? = null,
     id: Int = Random.nextInt(),
+    tag: String? = null,
+    timeoutAfterMs: Long? = null,
 ): Int {
-    Logger.debug("Push notification requested: $title, $text", context = TAG)
+    // Not its text, which can name a contact.
+    Logger.debug("Push notification requested: '$title'", context = TAG)
 
     // Only check permission if running on Android 13+ (SDK 33+)
     val needsPermissionGrant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         requiresPermission(permission.POST_NOTIFICATIONS)
 
     if (!needsPermissionGrant) {
-        val builder = notificationBuilder(extras, requestCode = id)
+        val builder = notificationBuilder(extras, requestCode = id, action = tag)
             .setContentTitle(title)
             .setContentText(text)
             .apply {
                 bigText?.let {
                     setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
                 }
+                timeoutAfterMs?.let { setTimeoutAfter(it) }
             }
-        notificationManagerCompat.notify(id, builder.build())
+        notificationManagerCompat.notify(tag, id, builder.build())
         Logger.debug("Push notification posted with id: $id", context = TAG)
 
         return id

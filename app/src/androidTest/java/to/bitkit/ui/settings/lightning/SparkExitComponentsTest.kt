@@ -24,6 +24,7 @@ import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import to.bitkit.test.annotations.ComposeUi
+import to.bitkit.ui.components.ButtonPair
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.theme.AppThemeSurface
@@ -36,7 +37,7 @@ class SparkExitComponentsTest {
 
     @Test
     fun testButtonPairStacksWhenLabelsDoNotFitSideBySide() {
-        setContent(fontScale = 2f) { ButtonPair() }
+        setContent(fontScale = 2f) { TestButtons() }
 
         val cancel = composeTestRule.onNodeWithTag("Cancel").getUnclippedBoundsInRoot()
         val next = composeTestRule.onNodeWithTag("Continue").getUnclippedBoundsInRoot()
@@ -47,7 +48,7 @@ class SparkExitComponentsTest {
 
     @Test
     fun testButtonPairStaysStackedWhileContinueLoads() {
-        setContent(fontScale = 2f) { ButtonPair(isLoading = true) }
+        setContent(fontScale = 2f) { TestButtons(isLoading = true) }
 
         val cancel = composeTestRule.onNodeWithTag("Cancel").getUnclippedBoundsInRoot()
         val next = composeTestRule.onNodeWithTag("Continue").getUnclippedBoundsInRoot()
@@ -57,7 +58,7 @@ class SparkExitComponentsTest {
 
     @Test
     fun testButtonPairSitsSideBySideWhenLabelsFit() {
-        setContent(fontScale = 1f, width = 360.dp) { ButtonPair() }
+        setContent(fontScale = 1f, width = 360.dp) { TestButtons() }
 
         val cancel = composeTestRule.onNodeWithTag("Cancel").getUnclippedBoundsInRoot()
         val next = composeTestRule.onNodeWithTag("Continue").getUnclippedBoundsInRoot()
@@ -101,8 +102,8 @@ class SparkExitComponentsTest {
     }
 
     @Composable
-    private fun ButtonPair(isLoading: Boolean = false) {
-        SparkExitButtonPair(secondaryLabel = "Anuluj", primaryLabel = "Kontynuuj") {
+    private fun TestButtons(isLoading: Boolean = false) {
+        ButtonPair(secondaryLabel = "Anuluj", primaryLabel = "Kontynuuj") {
             SecondaryButton(text = "Anuluj", onClick = {}, testTag = "Cancel")
             PrimaryButton(
                 text = "Kontynuuj",

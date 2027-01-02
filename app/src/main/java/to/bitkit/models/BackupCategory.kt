@@ -2,6 +2,7 @@ package to.bitkit.models
 
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import to.bitkit.R
 
@@ -46,6 +47,10 @@ enum class BackupCategory(
         icon = R.drawable.ic_lightning,
         title = R.string.settings__backup__category_spark_exit,
     ),
+    PAYKIT_STORE(
+        icon = R.drawable.ic_timer_alt,
+        title = R.string.settings__backup__category_wallet,
+    ),
     // Descoped in v1, will return in v2:
     // PROFILE(
     //     icon = R.drawable.ic_user,
@@ -59,6 +64,9 @@ enum class BackupCategory(
 
     /** Whether Bitkit still uploads this category; [BLOCKTANK] is only restored from older backups. */
     val isUploaded: Boolean get() = this != BLOCKTANK
+
+    /** Whether the backup settings list it and date its last backup; [PAYKIT_STORE] shows only as part of [WALLET]. */
+    val isListed: Boolean get() = isUploaded && this != PAYKIT_STORE
 }
 
 /**
@@ -69,8 +77,9 @@ enum class BackupCategory(
  * merge copies another device on the same wallet stored
  * @property mergedDigest SHA-256 of that copy's bytes in hex, which tells it from another device's copy at the same
  * version; null when unknown
- * @property heldTagRowIds For [BackupCategory.METADATA], the tag rows a stored copy may still hold that no activity
- * backup started since covers, as [tagRowIds] lists them; null when unknown
+ * @property heldRowIds For [BackupCategory.METADATA], the tag rows a stored copy may still hold, as [tagRowIds] lists
+ * them, and the kept payment contacts dropped here, as [contactRowIds] does, that no activity backup started since
+ * covers; null when unknown
  */
 @Serializable
 data class BackupItemStatus(
@@ -79,7 +88,8 @@ data class BackupItemStatus(
     val required: Long = 0,
     val mergedVersion: Long = 0,
     val mergedDigest: String? = null,
-    val heldTagRowIds: Set<String>? = null,
+    @SerialName("heldTagRowIds")
+    val heldRowIds: Set<String>? = null,
 ) {
     val isRequired: Boolean get() = synced < required
 }

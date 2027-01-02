@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalTime::class)
-
 package to.bitkit.ui.screens.subscriptions
 
 import androidx.annotation.DrawableRes
@@ -11,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,20 +19,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,16 +59,22 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.airbnb.lottie.compose.LottieAnimation
 import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.rememberLottieComposition
-import com.synonym.paykit.PaymentRequestLifecycleState
+import com.synonym.paykit.Recurrence
+import com.synonym.paykit.RecurrenceUnit
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.ext.UiDateStyle
 import to.bitkit.ext.dateTimeFormatterOf
 import to.bitkit.ext.nowMillis
 import to.bitkit.models.NewTransactionSheetDetails
@@ -71,19 +82,19 @@ import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitBillingPeriod
 import to.bitkit.models.PaykitExchangeRate
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.repositories.MethodId
-import to.bitkit.repositories.PaykitPaymentRequest
-import to.bitkit.repositories.PaykitPaymentRequestDeliveryStatus
-import to.bitkit.repositories.PaykitPaymentRequestId
-import to.bitkit.repositories.PaykitRecurrenceUnit
-import to.bitkit.repositories.PaykitSubscription
-import to.bitkit.repositories.PaykitSubscriptionId
-import to.bitkit.repositories.canceledPaidThrough
 import to.bitkit.repositories.paykitRate
-import to.bitkit.repositories.runsUntilPaidThrough
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
+import to.bitkit.services.paykit.PaykitFirstPayment
+import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
+import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitSubscription
+import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.BodyM
@@ -95,10 +106,10 @@ import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.FillWidth
 import to.bitkit.ui.components.MoneyMSB
+import to.bitkit.ui.components.PaykitAmountCell
 import to.bitkit.ui.components.PaykitAmountDisplay
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
-import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.SwipeToConfirm
 import to.bitkit.ui.components.VerticalSpacer
@@ -108,10 +119,9 @@ import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.scaffold.rememberChromeHazeStyle
-import to.bitkit.ui.screens.paymentrequests.PaymentRequestCard
-import to.bitkit.ui.screens.paymentrequests.PaymentRequestsScreen
-import to.bitkit.ui.screens.paymentrequests.hasPaymentEvidence
-import to.bitkit.ui.screens.paymentrequests.paymentRequestDate
+import to.bitkit.ui.screens.paymentrequests.colors
+import to.bitkit.ui.screens.subscriptions.SubscriptionsViewModel.FirstPayment
+import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
 import to.bitkit.ui.screens.wallets.activity.components.CustomTabRowWithSpacing
 import to.bitkit.ui.screens.wallets.activity.components.TabItem
 import to.bitkit.ui.settingsViewModel
@@ -121,73 +131,69 @@ import to.bitkit.ui.sheets.TransactionConfetti
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.rememberSubscriptionNotificationsRequest
 import to.bitkit.ui.utils.removeAccentTags
+import to.bitkit.ui.utils.uiDateText
 import to.bitkit.ui.utils.withAccent
-import to.bitkit.utils.SubscriptionClockOffset
-import to.bitkit.viewmodels.AppViewModel
 import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
 import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
+import kotlin.time.Duration
 import kotlin.time.Instant
 
 @Composable
 fun SubscriptionsScreen(
-    appViewModel: AppViewModel,
+    viewModel: SubscriptionsViewModel,
     onBack: () -> Unit,
-    onRequestPayment: () -> Unit,
-    onAddContact: () -> Unit,
+    onDetails: (String) -> Unit,
+    onReview: (String) -> Unit,
     onCreateSubscription: () -> Unit,
-    onDetails: (PaykitSubscriptionId) -> Unit,
-    onPaymentRequestDetails: (PaykitPaymentRequestId) -> Unit,
+    onAllowance: (AllowanceRoute) -> Unit,
     showPayments: Boolean = false,
+    pendingPaymentRequestCount: Int = 0,
+    paymentsContent: @Composable (topPadding: Dp) -> Unit = {},
     allowancesViewModel: AllowancesViewModel = hiltViewModel(),
 ) {
-    val subscriptions by appViewModel.subscriptions.collectAsStateWithLifecycle()
-    val contacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
-    val pendingPaymentRequests by appViewModel.pendingPaymentRequests.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val now = rememberSubscriptionNow(uiState.subscriptions)
+    val contactList = contacts.toImmutableList()
     val showAllowances = settingsViewModel?.areAllowancesEnabled?.collectAsStateWithLifecycle()?.value == true
-    val now = rememberSubscriptionNow(subscriptions.toImmutableList())
+    val pausedCard = walletPausedCard()
+    val unreached = walletUnreached()
+    val isCutOff = isWalletCutOff()
 
     AllowanceAuthorizationHost(viewModel = allowancesViewModel) {
         SubscriptionsContent(
-            subscriptions = subscriptions.toImmutableList(),
-            contacts = contacts.toImmutableList(),
-            acceptedAt = appViewModel::subscriptionAcceptedAt,
+            uiState = uiState,
+            contacts = contactList,
             now = now,
             onBack = onBack,
             initialTab = if (showPayments) SubscriptionTab.Payments else SubscriptionTab.Overview,
             showAllowances = showAllowances,
-            pendingPaymentRequestCount = pendingPaymentRequests.size,
+            pendingPaymentRequestCount = pendingPaymentRequestCount,
+            walletPausedCard = pausedCard,
+            walletUnreached = unreached,
+            isWalletCutOff = isCutOff,
             onSubscription = { subscription ->
                 if (subscription.isPayer && subscription.isProposalVisible(now)) {
-                    appViewModel.showSheet(Sheet.Subscription(SubscriptionRoute.Review(subscription.id)))
+                    onReview(subscription.id)
                 } else {
                     onDetails(subscription.id)
                 }
             },
             onCreateSubscription = onCreateSubscription,
-            paymentsContent = { topPadding ->
-                val autoPaidRequestIds by allowancesViewModel.autoPaidRequestIds.collectAsStateWithLifecycle()
-                PaymentRequestsScreen(
-                    appViewModel = appViewModel,
-                    onBack = onBack,
-                    onRequestPayment = onRequestPayment,
-                    onAddContact = onAddContact,
-                    onDetails = onPaymentRequestDetails,
-                    showsNavigationBar = false,
-                    topPadding = topPadding,
-                    autoPaidRequestIds = autoPaidRequestIds,
-                )
-            },
+            paymentsContent = paymentsContent,
             allowancesContent = { topPadding ->
                 AllowancesScreen(
                     topPadding = topPadding,
-                    onClickAdd = { appViewModel.showSheet(Sheet.Allowance(AllowanceRoute.Set)) },
+                    onClickAdd = { onAllowance(AllowanceRoute.Set(listed = it)) },
                     onClickAllowance = {
                         val route = if (it.isAnswerable) AllowanceRoute.Review(it.id) else AllowanceRoute.Details(it.id)
-                        appViewModel.showSheet(Sheet.Allowance(route))
+                        onAllowance(route)
                     },
+                    walletPausedCard = pausedCard,
+                    walletUnreached = unreached,
+                    isWalletCutOff = isCutOff,
                     viewModel = allowancesViewModel,
                 )
             },
@@ -197,20 +203,23 @@ fun SubscriptionsScreen(
 
 @Composable
 internal fun SubscriptionsContent(
-    subscriptions: ImmutableList<PaykitSubscription>,
+    uiState: SubscriptionsUiState,
     contacts: ImmutableList<PubkyProfile>,
-    acceptedAt: (PaykitSubscriptionId) -> Instant?,
     now: Instant,
     onBack: () -> Unit,
-    initialTab: SubscriptionTab,
-    pendingPaymentRequestCount: Int,
-    showAllowances: Boolean = true,
     onSubscription: (PaykitSubscription) -> Unit,
     onCreateSubscription: () -> Unit,
-    paymentsContent: @Composable (topPadding: Dp) -> Unit,
+    initialTab: SubscriptionTab = SubscriptionTab.Overview,
+    showAllowances: Boolean = true,
+    pendingPaymentRequestCount: Int = 0,
+    walletPausedCard: (@Composable () -> Unit)? = null,
+    walletUnreached: (@Composable () -> Unit)? = null,
+    isWalletCutOff: Boolean = false,
+    paymentsContent: @Composable (topPadding: Dp) -> Unit = {},
     allowancesContent: @Composable (topPadding: Dp) -> Unit = {},
 ) {
-    val sections = subscriptionSections(subscriptions, acceptedAt, now)
+    val subscriptions = uiState.subscriptions
+    val sections = subscriptionSections(subscriptions, now)
     val hasVisibleSubscriptions = with(sections) {
         proposals.isNotEmpty() || active.isNotEmpty() || expired.isNotEmpty() || created.isNotEmpty()
     }
@@ -238,9 +247,19 @@ internal fun SubscriptionsContent(
                 paymentsContent(headerHeight)
             } else if (selectedTab == SubscriptionTab.Allowances) {
                 allowancesContent(headerHeight)
+            } else if ((!uiState.hasLoaded || isWalletCutOff) && !hasVisibleSubscriptions) {
+                // Whether there are subscriptions isn't known yet.
+                ListLoading(
+                    testTag = "SubscriptionsLoading",
+                    topPadding = headerHeight + 32.dp,
+                    walletPausedCard = walletPausedCard,
+                    walletUnreached = walletUnreached,
+                    modifier = Modifier.fillMaxSize()
+                )
             } else if (!hasVisibleSubscriptions) {
                 SubscriptionEmptyState(
-                    Modifier
+                    walletPausedCard = walletPausedCard,
+                    modifier = Modifier
                         .fillMaxSize()
                         .padding(top = headerHeight, bottom = footerHeight)
                 )
@@ -255,10 +274,11 @@ internal fun SubscriptionsContent(
                     verticalArrangement = Arrangement.spacedBy(32.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    walletPausedCard?.let { card -> item { card() } }
                     item {
                         SubscriptionMetrics(
                             monthlyCosts = subscriptionMonthlyCosts(subscriptions, now).toImmutableList(),
-                            activeCount = sections.active.size,
+                            activeCount = sections.active.count { !it.isUnavailable },
                             createdCount = sections.created.size,
                         )
                     }
@@ -327,21 +347,14 @@ internal fun SubscriptionsContent(
                     text = stringResource(R.string.subscriptions__create),
                     onClick = onCreateSubscription,
                     hazeState = hazeState,
-                    modifier = Modifier.padding(horizontal = 16.dp).testTag("SubscriptionCreate")
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .testTag("SubscriptionCreate")
                 )
                 VerticalSpacer(16.dp)
             }
         }
     }
-}
-
-internal fun subscriptionPayments(
-    subscription: PaykitSubscription,
-    history: List<PaykitPaymentRequest>,
-): List<PaykitPaymentRequest> = if (subscription.isCreatedByUser) {
-    subscription.receivedPaymentRequests()
-} else {
-    history.filter { it.belongsTo(subscription) && it.hasPaymentEvidence }
 }
 
 internal data class SubscriptionSections(
@@ -353,13 +366,13 @@ internal data class SubscriptionSections(
 
 internal fun subscriptionSections(
     subscriptions: List<PaykitSubscription>,
-    acceptedAt: (PaykitSubscriptionId) -> Instant?,
     now: Instant,
 ) = SubscriptionSections(
     proposals = subscriptions.filter { it.isPayer && it.isProposalVisible(now) },
-    active = subscriptions.filter { it.isPayer && it.runsUntilPaidThrough(now) },
+    active = subscriptions.filter { it.isPayer && it.runsUntilPaidThrough(now) && !it.isStopped(now) },
     expired = subscriptions.filter {
-        (it.isPayer && it.hasEnded(now) && acceptedAt(it.id) != null) || it.isCreatedAndLapsed(now)
+        it.isPayer && (it.hasEnded(now) && it.wasAccepted || it.isStopped(now)) ||
+            it.isCreatedAndLapsed(now) || it.wasNeverSent
     },
     created = subscriptions.filter { it.isCreatedVisible(now) && !it.isCreatedAndLapsed(now) },
 )
@@ -421,12 +434,16 @@ internal enum class SubscriptionTab : TabItem {
 }
 
 @Composable
-private fun SubscriptionEmptyState(modifier: Modifier = Modifier) {
+private fun SubscriptionEmptyState(
+    modifier: Modifier = Modifier,
+    walletPausedCard: (@Composable () -> Unit)? = null,
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 32.dp)
     ) {
+        walletPausedCard?.invoke()
         FillHeight()
         Image(
             painter = painterResource(R.drawable.subscription_intro_clock),
@@ -449,7 +466,9 @@ private fun SubscriptionMetrics(monthlyCosts: ImmutableList<PaykitAmount>, activ
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("SubscriptionMetrics")
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Caption13Up(text = stringResource(R.string.subscriptions__monthly_cost), color = Colors.White64)
@@ -492,22 +511,42 @@ private fun SubscriptionMetrics(monthlyCosts: ImmutableList<PaykitAmount>, activ
 
 @Composable
 fun SubscriptionDetailScreen(
-    appViewModel: AppViewModel,
-    id: PaykitSubscriptionId,
+    viewModel: SubscriptionsViewModel,
+    id: String,
     onBack: () -> Unit,
+    onMoreInfo: (String) -> Unit,
+    onCancel: (String) -> Unit,
 ) {
-    val subscriptions by appViewModel.subscriptions.collectAsStateWithLifecycle()
-    val contacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
-    val receipts by appViewModel.paykitUsdtPayments.receipts.collectAsStateWithLifecycle()
-    val paymentHistory by appViewModel.paymentRequestHistory.collectAsStateWithLifecycle()
-    val subscription = subscriptions.firstOrNull { it.id == id }
-    val now = rememberSubscriptionNow(listOfNotNull(subscription).toImmutableList())
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val subscription = uiState.subscriptions.firstOrNull { it.id == id }
+    SubscriptionDetailContent(
+        subscription = subscription,
+        contacts = contacts.toImmutableList(),
+        now = rememberSubscriptionNow(listOfNotNull(subscription).toImmutableList()),
+        onBack = onBack,
+        onMoreInfo = onMoreInfo,
+        onCancel = onCancel,
+        hasLoaded = uiState.hasLoaded,
+    )
+}
 
+@Composable
+internal fun SubscriptionDetailContent(
+    subscription: PaykitSubscription?,
+    contacts: ImmutableList<PubkyProfile>,
+    now: Instant,
+    onBack: () -> Unit,
+    onMoreInfo: (String) -> Unit,
+    onCancel: (String) -> Unit,
+    hasLoaded: Boolean = true,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Colors.Black)
             .navigationBarsPadding()
+            .testTag("SubscriptionDetail")
     ) {
         AppTopBar(
             titleText = subscription?.note ?: stringResource(R.string.subscriptions__subscription),
@@ -515,6 +554,14 @@ fun SubscriptionDetailScreen(
             actions = { DrawerNavIcon() },
         )
         if (subscription == null) {
+            if (!hasLoaded) {
+                ListLoading(
+                    testTag = "SubscriptionDetailLoading",
+                    topPadding = 0.dp,
+                    modifier = Modifier.weight(1f)
+                )
+                return@Column
+            }
             FillHeight()
             BodyM(
                 text = stringResource(R.string.subscriptions__unavailable),
@@ -534,7 +581,7 @@ fun SubscriptionDetailScreen(
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Caption13Up(text = subscription.cadenceText(), color = Colors.White64)
+                    Caption13Up(text = subscription.recurrence.cadenceText(), color = Colors.White64)
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         PaykitAmountDisplay(subscription.amount, modifier = Modifier.weight(1f))
                         SubscriptionAvatar(
@@ -545,31 +592,92 @@ fun SubscriptionDetailScreen(
                     }
                 }
             }
+            if (subscription.isHeldAfterRestore) {
+                item { HeldAfterRestoreText() }
+            }
             item { SubscriptionDetailsGrid(subscription, now) }
-            val payments = subscriptionPayments(subscription, paymentHistory)
+            val payments = subscription.payments()
             if (payments.isNotEmpty()) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Caption13Up(text = stringResource(R.string.subscriptions__payments), color = Colors.White64)
                         payments.forEach { payment ->
-                            PaymentRequestCard(
-                                request = payment,
-                                receipt = receipts.lastOrNull { it.matches(payment) },
-                                contact = contacts.contactFor(subscription),
-                                title = subscription.note?.takeIf(String::isNotBlank)
-                                    ?: stringResource(R.string.subscriptions__subscription),
-                                compactSubtitle = paymentRequestDate(payment),
-                                isOutgoingPayment = !subscription.isCreatedByUser,
-                                showSignedAmount = subscription.isCreatedByUser,
-                                showBitcoinSymbol = false,
-                            )
+                            SubscriptionPaymentCard(subscription, payment)
                         }
                     }
                 }
             }
         }
-        SubscriptionDetailFooter(subscription, appViewModel, now)
+        SubscriptionDetailFooter(subscription, now, onMoreInfo = onMoreInfo, onCancel = onCancel)
     }
+}
+
+/** The paid periods as the detail lists them: the latest first. */
+internal fun PaykitSubscription.payments(): List<PaykitBillingPeriod> =
+    (if (isCreatedByUser) submittedPeriods else paidPeriods).sortedByDescending { it.startsAt }
+
+@Composable
+private fun SubscriptionPaymentCard(subscription: PaykitSubscription, period: PaykitBillingPeriod) {
+    val colors = subscription.railOf(period).colors(isPaid = period in subscription.paidPeriods)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .background(Colors.Gray6)
+            .padding(16.dp)
+            .testTag("SubscriptionPayment-${period.startsAt.toEpochMilliseconds()}")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier
+                .weight(1f)
+                .width(IntrinsicSize.Max)
+                .align(Alignment.CenterVertically)
+        ) {
+            CircularIcon(
+                icon = painterResource(if (subscription.isPayer) R.drawable.ic_sent else R.drawable.ic_received),
+                iconColor = colors.icon,
+                backgroundColor = colors.background,
+                size = 40.dp,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                BodyMSB(
+                    text = subscription.note ?: stringResource(R.string.subscriptions__subscription),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                BodyS(
+                    text = uiDateText(period.startsAt.epochSeconds.toULong(), UiDateStyle.DATE),
+                    color = Colors.White64,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        PaykitAmountCell(
+            amount = subscription.amount,
+            prefix = if (subscription.isPayer) "-" else "+",
+            showBitcoinSymbol = false,
+            // The payer reported it, and this wallet hasn't found the payment yet.
+            status = stringResource(R.string.wallet__payment_request_pending)
+                .takeIf { period !in subscription.paidPeriods },
+            maxAmountLines = 1,
+            statusModifier = Modifier.width(IntrinsicSize.Max),
+        )
+    }
+}
+
+/** Shown while the user can still answer a subscription a restore put on hold: a cancel may be missing here. */
+@Composable
+private fun HeldAfterRestoreText() {
+    BodyM(
+        text = stringResource(R.string.wallet__payment_request_held_after_restore),
+        color = Colors.White64,
+        modifier = Modifier.testTag("SubscriptionHeldAfterRestore")
+    )
 }
 
 @Composable
@@ -584,7 +692,7 @@ private fun SubscriptionDetailsGrid(subscription: PaykitSubscription, now: Insta
             )
             SubscriptionDetailCell(
                 stringResource(R.string.subscriptions__frequency),
-                subscription.frequencyValue(),
+                frequencyText(subscription.recurrence),
                 R.drawable.ic_arrows_clockwise,
                 Modifier.weight(1f),
             )
@@ -594,7 +702,9 @@ private fun SubscriptionDetailsGrid(subscription: PaykitSubscription, now: Insta
                 stringResource(R.string.subscriptions__status),
                 stringResource(subscription.statusRes(now)),
                 R.drawable.ic_check,
-                Modifier.weight(1f),
+                Modifier
+                    .weight(1f)
+                    .testTag("SubscriptionStatus"),
             )
             if (subscription.shouldShowTiming(now)) {
                 SubscriptionDetailCell(
@@ -611,7 +721,7 @@ private fun SubscriptionDetailsGrid(subscription: PaykitSubscription, now: Insta
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 SubscriptionDetailCell(
                     stringResource(R.string.subscriptions__subscribers),
-                    if (subscription.lifecycleState == PaymentRequestLifecycleState.ACTIVE_RECURRING) "1" else "0",
+                    if (subscription.state == PaykitSubscription.State.ACTIVE) "1" else "0",
                     R.drawable.ic_users,
                     Modifier.weight(1f),
                 )
@@ -656,11 +766,12 @@ private fun SubscriptionDetailCell(
 @Composable
 private fun SubscriptionDetailFooter(
     subscription: PaykitSubscription,
-    appViewModel: AppViewModel,
     now: Instant,
+    onMoreInfo: (String) -> Unit,
+    onCancel: (String) -> Unit,
 ) {
     val hasMoreInfo = subscription.metadata.description != null || subscription.metadata.benefits.isNotEmpty()
-    val canCancel = subscription.canCancel(now) && subscription.recurrence.endsAt == null
+    val canCancel = subscription.canCancel(now)
     if (!hasMoreInfo && !canCancel) return
     Row(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -669,8 +780,10 @@ private fun SubscriptionDetailFooter(
         if (hasMoreInfo && !subscription.isCreatedByUser) {
             SecondaryButton(
                 text = stringResource(R.string.subscriptions__more_info),
-                onClick = { appViewModel.showSheet(Sheet.Subscription(SubscriptionRoute.Details(subscription.id))) },
-                modifier = Modifier.weight(1f)
+                onClick = { onMoreInfo(subscription.id) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("SubscriptionMoreInfo")
             )
         }
         if (canCancel) {
@@ -678,8 +791,10 @@ private fun SubscriptionDetailFooter(
                 text = stringResource(
                     if (subscription.isCreatedByUser) R.string.common__delete else R.string.subscriptions__cancel
                 ),
-                onClick = { appViewModel.showSheet(Sheet.Subscription(SubscriptionRoute.Cancel(subscription.id))) },
-                modifier = Modifier.weight(1f),
+                onClick = { onCancel(subscription.id) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("SubscriptionCancel"),
                 icon = {
                     Icon(
                         painter = painterResource(
@@ -700,115 +815,291 @@ private const val CLOCK_ROTATION_DEGREES = 15f
 private val CLOCK_OFFSET_X = (-7).dp
 
 @Composable
-fun SubscriptionSheet(appViewModel: AppViewModel, initialRoute: SubscriptionRoute) {
+fun SubscriptionSheet(
+    viewModel: SubscriptionsViewModel,
+    initialRoute: SubscriptionRoute,
+    onClose: () -> Unit,
+    onPay: (PaykitFirstPayment) -> Unit,
+    isClosing: () -> Boolean = { false },
+    requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
+) {
     var route by remember(initialRoute) { mutableStateOf(initialRoute) }
     var previousRoute by remember(initialRoute) { mutableStateOf<SubscriptionRoute?>(null) }
-    var isProcessing by remember(initialRoute) { mutableStateOf(false) }
-    val subscriptions by appViewModel.subscriptions.collectAsStateWithLifecycle()
-    val isAccepting by appViewModel.isAcceptingSubscription.collectAsStateWithLifecycle()
-    val subscription = subscriptions.firstOrNull { it.id == route.id }
-    val contacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
+    // The answer given in this sheet, which can be closed meanwhile: it then goes on without it.
+    var isAnswering by remember(initialRoute) { mutableStateOf(false) }
+    // It closes already: closing it again would close the next sheet.
+    var isLeaving by remember(initialRoute) { mutableStateOf(false) }
+    // A swipe that did nothing goes back, so the next one is a whole one again.
+    var failures by remember(initialRoute) { mutableIntStateOf(0) }
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val underWay by viewModel.underWay.collectAsStateWithLifecycle()
+    val firstPayment by viewModel.firstPayment.collectAsStateWithLifecycle()
+    val subject = Subject.Subscription(initialRoute.id)
+    // Until its answer is here, and then until it is clear what becomes of the first payment. As it is right now.
+    val isLoading = { isAnswering || viewModel.firstPayment.value != null }
+    // Also one from a sheet closed before this one.
+    val isWorking = isLoading() || firstPayment != null || isLeaving || subject in underWay
+    val subscription = uiState.subscriptions.firstOrNull { it.id == route.id }
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val now = rememberSubscriptionNow(listOfNotNull(subscription).toImmutableList())
-    val requestNotifications = rememberSubscriptionNotificationsRequest()
-
-    LaunchedEffect(route, subscription, isProcessing) {
-        val proposalIsUnavailable = route is SubscriptionRoute.Review &&
-            subscription?.isProposalVisible(now) != true
-        if (!isProcessing && proposalIsUnavailable) {
-            appViewModel.hideSheet()
+    // In the sheet's scope, as a step leaves when the subscription is gone before its call returns.
+    val scope = rememberCoroutineScope()
+    val leave = {
+        if (!isLeaving) {
+            isLeaving = true
+            onClose()
         }
     }
+    val isShown = { isShown(scope, isLeaving, isClosing()) }
+    val onAccepted: (PaykitFirstPayment?) -> Unit = { due ->
+        val success = SubscriptionRoute.Success(initialRoute.id)
+        // The payment of a sheet that gave up, or that the user closes already, opens later, to be reviewed. Asked
+        // right now, as the sheet can close before this is drawn again.
+        if (!isShown() || success.isGone(viewModel.uiState.value, Clock.System.now())) {
+            leave()
+        } else if (due != null && viewModel.openFirstPayment(subject)) {
+            onPay(due)
+        } else {
+            route = success
+        }
+    }
+
+    LaunchedEffect(route, subscription, isLoading(), uiState.hasLoaded, now) {
+        if (route.isGone(uiState, now, isLoading())) leave()
+    }
+    FirstPaymentLeft(viewModel, onLeft = { onAccepted(null) }, onSignedOut = leave)
+    LaunchedEffect(viewModel, initialRoute) {
+        viewModel.awaitDone(initialRoute) {
+            // An acceptance made in this sheet says itself what comes next.
+            route is SubscriptionRoute.Cancel || !isLoading() && route !is SubscriptionRoute.Success
+        }
+        leave()
+    }
+    CloseUnanswered(
+        viewModel = viewModel,
+        route = route,
+        isLoading = isLoading,
+        onClose = {
+            viewModel.tellUnconfirmed(it, isShown)
+            leave()
+        },
+    )
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .sheetHeight()
             .gradientBackground(startColor = Colors.Gray6, endColor = Colors.Black)
+            .testTag("SubscriptionSheet")
     ) {
+        if (route is SubscriptionRoute.Success) {
+            // The acceptance went out, also while the list doesn't have it.
+            SubscriptionSuccess(onClose = leave, paymentType = null)
+            return@Box
+        }
         if (subscription == null) {
-            Column(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 16.dp)) {
-                SheetTopBar(titleText = stringResource(R.string.subscriptions__subscription))
-                FillHeight()
-                BodyM(stringResource(R.string.subscriptions__unavailable), color = Colors.White64)
-                FillHeight()
-                PrimaryButton(text = stringResource(R.string.common__close), onClick = appViewModel::hideSheet)
-                VerticalSpacer(16.dp)
-            }
-        } else {
-            when (route) {
-                is SubscriptionRoute.Review -> SubscriptionReview(
+            if (uiState.hasLoaded && !isWorking) SubscriptionUnavailable(onClose = onClose)
+            return@Box
+        }
+        when (route) {
+            is SubscriptionRoute.Review -> key(failures) {
+                SubscriptionReview(
                     subscription = subscription,
                     now = now,
                     contact = contacts.contactFor(subscription),
                     onDetails = {
-                        if (!isAccepting) {
+                        if (!isWorking) {
                             previousRoute = route
                             route = SubscriptionRoute.Details(subscription.id)
                         }
                     },
                     onSubscribe = {
                         requestNotifications()
-                        isProcessing = true
-                        appViewModel.acceptSubscriptionAndStartPayment(subscription).fold(
-                            onSuccess = { startedPayment ->
-                                if (startedPayment) {
-                                    true
-                                } else {
-                                    route = SubscriptionRoute.Success(subscription.id)
-                                    isProcessing = false
-                                    true
+                        isAnswering = true
+                        scope.launch {
+                            val result = viewModel.subscribe(subscription, isShown)
+                            result?.onSuccess { acceptance ->
+                                when (acceptance) {
+                                    // Nothing says yet that the subscription runs, so its proposal stays in the list.
+                                    PaykitSubscriptionAcceptance.Kept -> leave()
+
+                                    is PaykitSubscriptionAcceptance.Sent -> onAccepted(acceptance.due)
                                 }
-                            },
-                            onFailure = {
-                                isProcessing = false
-                                false
-                            },
-                        )
-                    },
-                )
-                is SubscriptionRoute.Success -> SubscriptionSuccess(
-                    onClose = appViewModel::hideSheet,
-                    paymentType = null,
-                )
-                is SubscriptionRoute.Details -> SubscriptionMoreInfo(
-                    subscription = subscription,
-                    contact = contacts.contactFor(subscription),
-                    onBack = {
-                        if (previousRoute != null) {
-                            route = requireNotNull(previousRoute)
-                            previousRoute = null
-                        } else {
-                            appViewModel.hideSheet()
+                            }?.onFailure {
+                                if (it is PaykitRequestsError.Unavailable || it is PaykitRequestsError.Expired) leave()
+                            }
+                            if (result?.isSuccess != true && !isLeaving) failures++
+                            isAnswering = false
                         }
                     },
+                    isWorking = isWorking,
                 )
-                is SubscriptionRoute.Cancel -> SubscriptionCancel(
+            }
+            is SubscriptionRoute.Success -> Unit
+            is SubscriptionRoute.Details -> SubscriptionMoreInfo(
+                subscription = subscription,
+                contact = contacts.contactFor(subscription),
+                onBack = {
+                    previousRoute?.let { route = it } ?: onClose()
+                    previousRoute = null
+                },
+            )
+            is SubscriptionRoute.Cancel -> key(failures) {
+                SubscriptionCancel(
                     subscription = subscription,
                     contact = contacts.contactFor(subscription),
                     onDetails = {
-                        previousRoute = route
-                        route = SubscriptionRoute.Details(subscription.id)
+                        if (!isWorking) {
+                            previousRoute = route
+                            route = SubscriptionRoute.Details(subscription.id)
+                        }
                     },
                     onCancel = {
-                        appViewModel.cancelSubscription(subscription.id)
-                            .onSuccess { appViewModel.hideSheet() }
-                            .isSuccess
+                        isAnswering = true
+                        scope.launch {
+                            // It closes as soon as the call went through.
+                            val result = viewModel.cancel(subscription, isShown)
+                            result?.onFailure { if (it is PaykitRequestsError.Unavailable) leave() }
+                            if (result?.isSuccess != true && !isLeaving) failures++
+                            isAnswering = false
+                        }
                     },
+                    isWorking = isWorking,
                 )
             }
         }
     }
 }
 
-private val SubscriptionRoute.id: PaykitSubscriptionId
-    get() = when (this) {
-        is SubscriptionRoute.Review -> id
-        is SubscriptionRoute.Success -> id
-        is SubscriptionRoute.Details -> id
-        is SubscriptionRoute.Cancel -> id
+/**
+ * Whether [list] tells that what a sheet at this route shows is over, so that it closes. While the review [isLoading],
+ * a proposal gone from the list can be the one accepted there.
+ */
+internal fun SubscriptionRoute.isGone(
+    list: SubscriptionsUiState,
+    now: Instant,
+    isLoading: Boolean = false,
+): Boolean {
+    val subscription = list.subscriptions.firstOrNull { it.id == id }
+    return when (this) {
+        is SubscriptionRoute.Review ->
+            list.hasLoaded && !isLoading && subscription?.isProposalVisible(now) != true
+        // Its payee can cancel it before the user sees that screen, as while the system asks for notifications. Its
+        // fixed end can come before the list was read.
+        is SubscriptionRoute.Success -> subscription?.hasEnded(now) == true
+        is SubscriptionRoute.Details, is SubscriptionRoute.Cancel -> false
     }
+}
 
-/** Keeps the Review & Subscribe layout on screen while the first payment of an accepted subscription is sent. */
+/** Whether the user still sees the sheet that [scope] is of. */
+internal fun isShown(scope: CoroutineScope, isLeaving: Boolean, isClosing: Boolean) =
+    scope.isActive && !isLeaving && !isClosing
+
+/**
+ * Waits until the action a sheet at [route] was opened for went through, and that [closes] the sheet. Another action on
+ * the same subscription can still end late, and leaves it open.
+ */
+private suspend fun SubscriptionsViewModel.awaitDone(route: SubscriptionRoute, closes: () -> Boolean) {
+    val action = when (route) {
+        is SubscriptionRoute.Review -> Action.ACCEPT
+        is SubscriptionRoute.Cancel -> Action.END
+        else -> awaitCancellation()
+    }
+    wentThrough.first { it == Done(action, Subject.Subscription(route.id)) && closes() }
+}
+
+/**
+ * Says once the first payment is given up, with [onSignedOut] when the user signed out since the swipe, else with
+ * [onLeft]. It is given up too when the sheet that was swiped goes, as with a recreated activity.
+ */
+@Composable
+private fun FirstPaymentLeft(viewModel: SubscriptionsViewModel, onLeft: () -> Unit, onSignedOut: () -> Unit) {
+    val firstPayment by viewModel.firstPayment.collectAsStateWithLifecycle()
+    LaunchedEffect(firstPayment) {
+        if (firstPayment != FirstPayment.LEFT) return@LaunchedEffect
+        if (viewModel.isSignedInAsSwiped()) onLeft() else onSignedOut()
+    }
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.onSheetGone() }
+    }
+}
+
+/**
+ * Closes the sheet at [route] when it takes too long: its own answer and the first payment after it, for as long as it
+ * [isLoading], or an answer from a sheet closed before it. The swipe that accepts pays too, so it isn't given up while
+ * it gets on, see [SubscriptionsViewModel.timeLeft]. Once Paykit accepted, only the first payment is given up instead.
+ */
+@Composable
+private fun CloseUnanswered(
+    viewModel: SubscriptionsViewModel,
+    route: SubscriptionRoute,
+    isLoading: () -> Boolean,
+    onClose: suspend (Subject) -> Unit,
+) {
+    val subject = Subject.Subscription(route.id)
+    val underWay by viewModel.underWay.collectAsStateWithLifecycle()
+    val isAwaited = isLoading() || subject in underWay
+    CloseUnanswered(
+        awaited = subject.takeIf {
+            (route is SubscriptionRoute.Review || route is SubscriptionRoute.Cancel) && isAwaited
+        },
+        isUnderWay = { isLoading() || it in viewModel.underWay.value },
+        onClose = {
+            if (route is SubscriptionRoute.Review && viewModel.isAccepted(it)) {
+                viewModel.leaveFirstPayment()
+            } else {
+                onClose(it)
+            }
+        },
+        timeLeft = { if (route is SubscriptionRoute.Review) viewModel.timeLeft(it) else Duration.ZERO },
+    )
+}
+
+/**
+ * Closes a sheet that shows [awaited] as under way for as long as [after]: Paykit's call takes 40 seconds and more
+ * while its server doesn't answer. The call goes on, and the list shows what it is about as it is. What got on
+ * meanwhile has some [timeLeft] then. It is asked and not observed, as nothing is while the app is in the background.
+ */
+@Composable
+internal fun CloseUnanswered(
+    awaited: Subject?,
+    isUnderWay: (Subject) -> Boolean,
+    onClose: suspend (Subject) -> Unit,
+    after: Duration = ANSWER_WAIT,
+    timeLeft: (Subject) -> Duration = { Duration.ZERO },
+) {
+    val close by rememberUpdatedState(onClose)
+    val remaining by rememberUpdatedState(timeLeft)
+    LaunchedEffect(awaited) {
+        if (awaited == null) return@LaunchedEffect
+        var left = after
+        while (left.isPositive()) {
+            delay(left)
+            left = remaining(awaited)
+        }
+        // The answer can have come just now.
+        if (isUnderWay(awaited)) close(awaited)
+    }
+}
+
+@Composable
+private fun SubscriptionUnavailable(onClose: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp)
+    ) {
+        SheetTopBar(titleText = stringResource(R.string.subscriptions__subscription))
+        FillHeight()
+        BodyM(text = stringResource(R.string.subscriptions__unavailable), color = Colors.White64)
+        FillHeight()
+        PrimaryButton(text = stringResource(R.string.common__close), onClick = onClose)
+        VerticalSpacer(16.dp)
+    }
+}
+
+/** Keeps the review of an accepted subscription on screen while its first payment is sent. */
 @Composable
 fun SubscriptionFirstPaymentProgress(
     subscription: PaykitSubscription,
@@ -820,7 +1111,7 @@ fun SubscriptionFirstPaymentProgress(
         contact = contact,
         now = rememberSubscriptionNow(persistentListOf(subscription)),
         onDetails = null,
-        onSubscribe = { true },
+        onSubscribe = {},
         isPaying = true,
         modifier = modifier
     )
@@ -832,12 +1123,11 @@ internal fun SubscriptionReview(
     contact: PubkyProfile,
     now: Instant,
     onDetails: (() -> Unit)?,
-    onSubscribe: suspend () -> Boolean,
+    onSubscribe: () -> Unit,
     modifier: Modifier = Modifier,
+    isWorking: Boolean = false,
     isPaying: Boolean = false,
 ) {
-    var loading by remember { mutableStateOf(isPaying) }
-    val scope = rememberCoroutineScope()
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -852,21 +1142,28 @@ internal fun SubscriptionReview(
         }
         PaykitAmountDisplay(subscription.amount)
         VerticalSpacer(24.dp)
-        SubscriptionPaymentMethods(
-            title = stringResource(R.string.subscriptions__payment_methods),
-            endpoints = subscription.acceptedPaymentEndpointIdentifiers.toImmutableList(),
-        )
-        VerticalSpacer(24.dp)
+        // Empty when the payee takes every way to pay, so there are none to name.
+        if (subscription.acceptedEndpointIdentifiers.isNotEmpty()) {
+            SubscriptionPaymentMethods(
+                title = stringResource(R.string.subscriptions__payment_methods),
+                endpoints = subscription.acceptedEndpointIdentifiers.toImmutableList(),
+            )
+            VerticalSpacer(24.dp)
+        }
         SubscriptionProviderCard(subscription, contact, onClick = onDetails, showAsCard = true)
-        if (!subscription.recurrence.unit.isSupported) {
+        if (!subscription.isRecurrenceSupported) {
             VerticalSpacer(16.dp)
             BodyM(text = stringResource(R.string.subscriptions__unsupported_description), color = Colors.White64)
-        } else if (subscription.acceptedPaymentEndpointIdentifiers.isEmpty()) {
+        } else if (!subscription.isAmountSupported) {
             VerticalSpacer(16.dp)
             BodyM(
                 text = stringResource(R.string.subscriptions__unsupported_payment_description),
                 color = Colors.White64,
             )
+        }
+        if (subscription.isHeldAfterRestore) {
+            VerticalSpacer(16.dp)
+            HeldAfterRestoreText()
         }
         FillHeight()
         Image(
@@ -883,22 +1180,14 @@ internal fun SubscriptionReview(
                 }
         )
         FillHeight()
-        if (loading || subscription.isProposalActionable(now)) {
+        if (isWorking || isPaying || subscription.isProposalActionable(now)) {
             SwipeToConfirm(
                 text = stringResource(R.string.subscriptions__swipe_to_subscribe),
-                color = if (subscription.acceptedPaymentEndpointIdentifiers == listOf(MethodId.UsdtArbitrum.rawValue)) {
-                    Colors.Usdt
-                } else {
-                    Colors.Brand
-                },
-                loading = loading,
+                color = if (subscription.takesOnlyUsdt) Colors.Usdt else Colors.Brand,
+                loading = isWorking || isPaying,
                 confirmed = isPaying,
-                onConfirm = {
-                    loading = true
-                    scope.launch {
-                        if (!onSubscribe()) loading = false
-                    }
-                },
+                onConfirm = onSubscribe,
+                modifier = Modifier.testTag("SubscriptionSubscribeSwipe")
             )
         }
         VerticalSpacer(16.dp)
@@ -1036,10 +1325,9 @@ private fun SubscriptionCancel(
     subscription: PaykitSubscription,
     contact: PubkyProfile,
     onDetails: () -> Unit,
-    onCancel: suspend () -> Boolean,
+    onCancel: () -> Unit,
+    isWorking: Boolean,
 ) {
-    var loading by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1065,7 +1353,7 @@ private fun SubscriptionCancel(
         SubscriptionProviderCard(
             subscription = subscription,
             contact = contact,
-            subtitle = subscription.rowSubtitle(SubscriptionClockOffset.subscriptionNow()),
+            subtitle = subscription.rowSubtitle(Clock.System.now()),
             onClick = onDetails,
         )
         FillHeight()
@@ -1088,13 +1376,9 @@ private fun SubscriptionCancel(
                 }
             ),
             color = Colors.Brand,
-            loading = loading,
-            onConfirm = {
-                loading = true
-                scope.launch {
-                    if (!onCancel()) loading = false
-                }
-            },
+            loading = isWorking,
+            onConfirm = onCancel,
+            modifier = Modifier.testTag("SubscriptionCancelSwipe")
         )
         VerticalSpacer(16.dp)
     }
@@ -1104,54 +1388,47 @@ internal fun List<PubkyProfile>.contactFor(subscription: PaykitSubscription): Pu
     firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, subscription.counterparty) }
         ?: PubkyProfile.placeholder(subscription.counterparty)
 
+/** "Per month" for one unit, "Every 3 months" for more. */
 @Composable
-private fun PaykitSubscription.cadenceText(): String = when (recurrence.unit) {
-    PaykitRecurrenceUnit.Day -> if (recurrence.every == 1) {
-        stringResource(R.string.subscriptions__per_day)
-    } else {
-        stringResource(R.string.subscriptions__every_days, recurrence.every)
+private fun Recurrence.cadenceText(): String {
+    val isSingle = every == 1uL
+    val res = when (unit) {
+        RecurrenceUnit.DAY -> if (isSingle) R.string.subscriptions__per_day else R.string.subscriptions__every_days
+        RecurrenceUnit.WEEK -> if (isSingle) R.string.subscriptions__per_week else R.string.subscriptions__every_weeks
+        RecurrenceUnit.MONTH ->
+            if (isSingle) R.string.subscriptions__per_month else R.string.subscriptions__every_months
+
+        RecurrenceUnit.YEAR -> if (isSingle) R.string.subscriptions__per_year else R.string.subscriptions__every_years
+        RecurrenceUnit.MINUTE, RecurrenceUnit.HOUR ->
+            return stringResource(R.string.subscriptions__unsupported_frequency)
     }
-    PaykitRecurrenceUnit.Week -> if (recurrence.every == 1) {
-        stringResource(R.string.subscriptions__per_week)
-    } else {
-        stringResource(R.string.subscriptions__every_weeks, recurrence.every)
-    }
-    PaykitRecurrenceUnit.Month -> if (recurrence.every == 1) {
-        stringResource(R.string.subscriptions__per_month)
-    } else {
-        stringResource(R.string.subscriptions__every_months, recurrence.every)
-    }
-    PaykitRecurrenceUnit.Year -> if (recurrence.every == 1) {
-        stringResource(R.string.subscriptions__per_year)
-    } else {
-        stringResource(R.string.subscriptions__every_years, recurrence.every)
-    }
-    PaykitRecurrenceUnit.Minute, PaykitRecurrenceUnit.Hour ->
-        stringResource(R.string.subscriptions__unsupported_frequency)
+    if (isSingle) return stringResource(res)
+    return stringResource(res, every.coerceAtMost(Int.MAX_VALUE.toULong()).toInt())
 }
 
+/** "Monthly" for one unit, "Every 3 months" for more. */
 @Composable
-private fun PaykitSubscription.frequencyValue(): String {
-    if (recurrence.every != 1) return cadenceText()
+internal fun frequencyText(recurrence: Recurrence): String {
+    if (recurrence.every != 1uL) return recurrence.cadenceText()
     return when (recurrence.unit) {
-        PaykitRecurrenceUnit.Day -> stringResource(R.string.subscriptions__daily)
-        PaykitRecurrenceUnit.Week -> stringResource(R.string.subscriptions__weekly)
-        PaykitRecurrenceUnit.Month -> stringResource(R.string.subscriptions__monthly)
-        PaykitRecurrenceUnit.Year -> stringResource(R.string.subscriptions__yearly)
-        PaykitRecurrenceUnit.Minute, PaykitRecurrenceUnit.Hour ->
+        RecurrenceUnit.DAY -> stringResource(R.string.subscriptions__daily)
+        RecurrenceUnit.WEEK -> stringResource(R.string.subscriptions__weekly)
+        RecurrenceUnit.MONTH -> stringResource(R.string.subscriptions__monthly)
+        RecurrenceUnit.YEAR -> stringResource(R.string.subscriptions__yearly)
+        RecurrenceUnit.MINUTE, RecurrenceUnit.HOUR ->
             stringResource(R.string.subscriptions__unsupported_frequency)
     }
 }
 
 @Composable
 internal fun PaykitSubscription.subscriptionFrequencyText(): String {
-    if (recurrence.every != 1) return cadenceText()
+    if (recurrence.every != 1uL) return recurrence.cadenceText()
     return when (recurrence.unit) {
-        PaykitRecurrenceUnit.Day -> stringResource(R.string.subscriptions__daily_subscription)
-        PaykitRecurrenceUnit.Week -> stringResource(R.string.subscriptions__weekly_subscription)
-        PaykitRecurrenceUnit.Month -> stringResource(R.string.subscriptions__monthly_subscription)
-        PaykitRecurrenceUnit.Year -> stringResource(R.string.subscriptions__yearly_subscription)
-        PaykitRecurrenceUnit.Minute, PaykitRecurrenceUnit.Hour ->
+        RecurrenceUnit.DAY -> stringResource(R.string.subscriptions__daily_subscription)
+        RecurrenceUnit.WEEK -> stringResource(R.string.subscriptions__weekly_subscription)
+        RecurrenceUnit.MONTH -> stringResource(R.string.subscriptions__monthly_subscription)
+        RecurrenceUnit.YEAR -> stringResource(R.string.subscriptions__yearly_subscription)
+        RecurrenceUnit.MINUTE, RecurrenceUnit.HOUR ->
             stringResource(R.string.subscriptions__unsupported_frequency)
     }
 }
@@ -1165,24 +1442,30 @@ private fun PaykitSubscription.rowSubtitle(now: Instant): String {
 
 /** The string and date behind the row subtitle, or null when it shows the frequency. */
 internal fun PaykitSubscription.rowSubtitleSpec(now: Instant): Pair<Int, Instant?>? = when {
-    isProposalVisible(now) || !recurrence.unit.isSupported -> null
+    hasFailed && isProposalVisible(now) -> R.string.wallet__payment_request_status_unavailable to null
+    isProposalVisible(now) -> null
+    isCancelUnrecorded -> R.string.subscriptions__pending to null
+    !isRecurrenceSupported -> null
+    wasNeverSent -> R.string.settings__support__title_unsuccess to null
     runsUntilPaidThrough(now) -> when {
-        recurrence.endsAt != null || !isActive(now) -> R.string.subscriptions__expires_date to expiryDate()
-        else -> recurrence.nextPeriodAfter(now)?.startsAt?.let { R.string.subscriptions__renews_date to it }
+        isUnavailable -> R.string.wallet__payment_request_status_unavailable to null
+        endsAt != null || !isActive(now) -> R.string.subscriptions__expires_date to expiryDate()
+        else -> nextPeriodAfter(now)?.startsAt?.let { R.string.subscriptions__renews_date to it }
     }
-    else -> recurrence.endsAt?.let { R.string.subscriptions__expires_date to (canceledPaidThrough() ?: it) }
+    else -> endsAt?.let { R.string.subscriptions__expires_date to (canceledPaidThrough() ?: it) }
         ?: (R.string.subscriptions__expired to null)
 }
 
 @Composable
 private fun PaykitSubscription.createdRowSubtitle(now: Instant): String? {
-    if (!isCreatedByUser) return null
+    // One that failed isn't on its way, so [rowSubtitleSpec] says how it stands.
+    if (!isCreatedByUser || hasFailed) return null
     return when {
         isProposalVisible(now) -> stringResource(
-            if (deliveryStatus == PaykitPaymentRequestDeliveryStatus.Sent) {
-                R.string.subscriptions__proposal_sent_status
-            } else {
-                R.string.subscriptions__proposal_queued_status
+            when {
+                isDelivered -> R.string.subscriptions__proposal_sent_status
+                isWithPaykit -> R.string.subscriptions__proposal_queued_status
+                else -> R.string.wallet__payment_request_sending
             }
         )
         isActive(now) -> stringResource(
@@ -1198,28 +1481,39 @@ private fun PaykitSubscription.createdRowSubtitle(now: Instant): String? {
 }
 
 internal fun PaykitSubscription.shouldShowTiming(now: Instant): Boolean =
-    isActive(now) || expiryDate() != null
+    if (isUnavailable) endsAt != null else isActive(now) || expiryDate() != null && !isCancelUnrecorded
 
 internal fun PaykitSubscription.expiryDate(): Instant? =
-    canceledPaidThrough() ?: recurrence.endsAt ?: paidPeriods.maxOfOrNull { it.endsAt }
+    canceledPaidThrough() ?: endsAt ?: paidPeriods.maxOfOrNull { it.endsAt }
 
-/** A canceled subscription the user created, past its last paid period: listed as expired, not as created. */
+/** One Paykit pays nothing of doesn't run, unless it is canceled and still paid for: listed as expired. */
+private fun PaykitSubscription.isStopped(now: Instant): Boolean =
+    isUnavailable && canceledPaidThrough()?.let { it > now } != true
+
+/**
+ * A canceled subscription the user created with a payment, confirmed or not, past its last confirmed period: listed as
+ * expired, not as created.
+ */
 private fun PaykitSubscription.isCreatedAndLapsed(now: Instant): Boolean =
-    isCreatedByUser && canceledPaidThrough()?.let { it <= now } == true
+    isCreatedByUser && state == PaykitSubscription.State.CANCELED && !runsUntilPaidThrough(now) &&
+        (paidPeriods + submittedPeriods).isNotEmpty()
 
 /** Shown as expired: it no longer runs, whether canceled, rejected or lapsed. */
 internal fun PaykitSubscription.hasEnded(now: Instant): Boolean = isExpired(now) && !runsUntilPaidThrough(now)
 
 @StringRes
 internal fun PaykitSubscription.statusRes(now: Instant): Int = when {
-    isProposalVisible(now) -> R.string.subscriptions__pending
+    hasFailed && isProposalVisible(now) -> R.string.wallet__payment_request_status_unavailable
+    isProposalVisible(now) || isCancelUnrecorded -> R.string.subscriptions__pending
+    wasNeverSent -> R.string.settings__support__title_unsuccess
+    isUnavailable && runsUntilPaidThrough(now) -> R.string.wallet__payment_request_status_unavailable
     runsUntilPaidThrough(now) -> R.string.subscriptions__active
     else -> R.string.subscriptions__expired
 }
 
 @StringRes
 internal fun PaykitSubscription.timingTitleRes(now: Instant): Int = when {
-    isActive(now) && recurrence.endsAt == null -> R.string.subscriptions__renews
+    isActive(now) && endsAt == null -> R.string.subscriptions__renews
     runsUntilPaidThrough(now) -> R.string.subscriptions__expires
     else -> R.string.subscriptions__expired
 }
@@ -1227,7 +1521,7 @@ internal fun PaykitSubscription.timingTitleRes(now: Instant): Int = when {
 @Composable
 private fun PaykitSubscription.renewalText(now: Instant): String {
     val date = if (isActive(now)) {
-        recurrence.endsAt ?: recurrence.nextPeriodAfter(now)?.startsAt
+        endsAt ?: nextPeriodAfter(now)?.startsAt
     } else {
         expiryDate()
     }
@@ -1236,27 +1530,23 @@ private fun PaykitSubscription.renewalText(now: Instant): String {
 
 @Composable
 private fun rememberSubscriptionNow(subscriptions: ImmutableList<PaykitSubscription>): Instant {
-    var now by remember(subscriptions) { mutableStateOf(SubscriptionClockOffset.subscriptionNow()) }
+    var now by remember(subscriptions) { mutableStateOf(Clock.System.now()) }
     LaunchedEffect(subscriptions, now) {
-        val nextTransition = nextSubscriptionTransition(subscriptions, now, Clock.System.now())
+        val nextTransition = nextSubscriptionTransition(subscriptions, now)
             ?: return@LaunchedEffect
         delay(nextTransition - now)
-        now = SubscriptionClockOffset.subscriptionNow()
+        now = Clock.System.now()
     }
     return now
 }
 
-internal fun nextSubscriptionTransition(
-    subscriptions: List<PaykitSubscription>,
-    now: Instant,
-    acceptedAt: Instant = now,
-): Instant? {
+internal fun nextSubscriptionTransition(subscriptions: List<PaykitSubscription>, now: Instant): Instant? {
     val activeSubscriptions = subscriptions.filter { it.isActive(now) }
     val dates = subscriptions.flatMap {
-        listOf(it.recurrence.startsAt, it.proposalExpiresAt, it.recurrence.endsAt)
+        listOf(it.startsAt, it.proposalExpiresAt, it.endsAt)
     }.filterNotNull().toMutableList()
-    dates += activeSubscriptions.mapNotNull { it.recurrence.nextPeriodAfter(now)?.startsAt }
-    dates += subscriptions.mapNotNull { it.paymentDueOnAcceptance(now, acceptedAt)?.billingPeriod?.endsAt }
+    dates += activeSubscriptions.mapNotNull { it.nextPeriodAfter(now)?.startsAt }
+    dates += subscriptions.filter { it.isProposalVisible(now) }.mapNotNull { it.periodAt(now)?.endsAt }
     dates += subscriptions.mapNotNull { it.canceledPaidThrough() }
     return dates.filter { it > now }.minOrNull()
 }
@@ -1289,22 +1579,22 @@ internal fun subscriptionMonthlyCosts(
     subscriptions: List<PaykitSubscription>,
     now: Instant,
 ): List<PaykitAmount> {
-    val active = subscriptions.filter { it.isPayer && it.runsUntilPaidThrough(now) }
+    val active = subscriptions.filter { it.isPayer && !it.isUnavailable && it.runsUntilPaidThrough(now) }
     val assets = active.map { it.amount.asset }.distinct().ifEmpty { listOf(PaykitAsset.BTC) }
     return assets.sortedBy { it.code }.map { asset ->
         val total = active.filter { it.amount.asset == asset }.fold(BigDecimal.ZERO) { total, subscription ->
             val annualPeriods = when (subscription.recurrence.unit) {
-                PaykitRecurrenceUnit.Minute -> 525_600L
-                PaykitRecurrenceUnit.Hour -> 8_760L
-                PaykitRecurrenceUnit.Day -> 365L
-                PaykitRecurrenceUnit.Week -> 52L
-                PaykitRecurrenceUnit.Month -> 12L
-                PaykitRecurrenceUnit.Year -> 1L
+                RecurrenceUnit.MINUTE -> 525_600L
+                RecurrenceUnit.HOUR -> 8_760L
+                RecurrenceUnit.DAY -> 365L
+                RecurrenceUnit.WEEK -> 52L
+                RecurrenceUnit.MONTH -> 12L
+                RecurrenceUnit.YEAR -> 1L
             }
-            val denominator = subscription.recurrence.every.toLong() * 12
+            val denominator = BigDecimal(subscription.recurrence.every.toString()).multiply(BigDecimal.valueOf(12))
             val monthlyCost = BigDecimal(subscription.amount.atomic.toString())
                 .multiply(BigDecimal.valueOf(annualPeriods))
-                .divide(BigDecimal.valueOf(denominator), MathContext.DECIMAL128)
+                .divide(denominator, MathContext.DECIMAL128)
                 .setScale(0, RoundingMode.HALF_UP)
             total.add(monthlyCost)
         }

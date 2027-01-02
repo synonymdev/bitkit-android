@@ -80,6 +80,7 @@ the other three rely on, and `passphrase-settings-remove.xml` removes it again.
 | `transfer-to-spending-node-warmup.xml` | Transfer started during app/node warm-up; verifies loading recovers into the sign screen |
 | `send-onchain.xml` | Normal Send flow funded by Trezor: source selection, guarded preparation, device signing, broadcast, success, and activity |
 | `send-from-wallet-detail.xml` | Send opened from the detail screen: address Continue without a sync wait, Amount on the cached estimate, AVAILABLE follows the exact maximum into the review, Back keeps the recipient; stops before paying |
+| `send-code-paid-over-lightning.xml` | Code with an address and an invoice already paid over Lightning, entered in the hardware wallet's own Send: Already Paid dialog, back to an empty address, and another code goes to the review; stops before paying |
 | `scan-onchain-amount-over-spendable.xml` | Scanned on-chain amount the Trezor balance covers but not after fees: Insufficient Savings toast instead of a locked Amount screen |
 | `jade-connect-sign.xml` | Jade emulator: Hardware suggestion → Found (PIN hint) → Paired, receive-address verification, send signed with Jade |
 | `jade-uninitialized.xml` | Jade emulator with no wallet: Found shows the not-set-up message |

@@ -3,6 +3,7 @@ package to.bitkit.ui
 import android.app.Activity
 import android.content.Context
 import app.cash.turbine.test
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -47,6 +48,7 @@ import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.hasPendingWalletRestore
+import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.of
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BalanceState
@@ -70,6 +72,7 @@ import to.bitkit.security.WipeState
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
+import to.bitkit.services.paykit.PaykitWalletStarter
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleSparkRepo
@@ -99,13 +102,14 @@ class WalletViewModelTest : BaseUnitTest() {
     private val backupRepo = mock<BackupRepo>()
     private val blocktankRepo = mock<BlocktankRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
     private val migrationService = mock<MigrationService>()
     private val connectivityRepo = mock<ConnectivityRepo>()
     private val wipeCoordinator = mock<WipeCoordinator>()
-    private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
     private val sparkRepo = idleSparkRepo()
 
     private val lightningState = MutableStateFlow(LightningState())
+    private val paykitWalletStarter = mock<PaykitWalletStarter>()
     private val walletState = MutableStateFlow(WalletState())
     private val balanceState = MutableStateFlow(BalanceState())
     private val isRecoveryMode = MutableStateFlow(false)
@@ -161,11 +165,42 @@ class WalletViewModelTest : BaseUnitTest() {
         migrationService = migrationService,
         connectivityRepo = connectivityRepo,
         connectionRecovery = connectionRecovery,
-        wipeCoordinator = wipeCoordinator,
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+        wipeCoordinator = wipeCoordinator,
+        paykitWalletStarter = paykitWalletStarter,
         nodeServiceFgState = nodeServiceFgState,
         sparkRepo = sparkRepo,
     )
+
+    @Test
+    fun `the send limit follows each channel that is usable again before the first sync`() = test {
+        fun running(usableSats: List<ULong> = emptyList()) = LightningState(
+            nodeLifecycleState = NodeLifecycleState.Running,
+            channels = listOf(0uL, 500uL, 50_000uL).map {
+                createChannelDetails().copy(isUsable = it in usableSats, nextOutboundHtlcLimitMsat = it * 1_000u)
+            }.toImmutableList(),
+        )
+        lightningState.value = running()
+        val following = launch { sut.followUsableChannels() }
+        verify(walletRepo, never()).refreshMaxSendLightning()
+
+        lightningState.value = running(listOf(500uL))
+        verify(walletRepo).refreshMaxSendLightning()
+        lightningState.value = running(listOf(500uL, 50_000uL))
+        verify(walletRepo, times(2)).refreshMaxSendLightning()
+
+        // Found before Send opened: it refreshes the limit as it opens.
+        following.cancel()
+        val reopened = launch { sut.followUsableChannels() }
+        verify(walletRepo, times(3)).refreshMaxSendLightning()
+
+        // Its peer may be back soon, maybe with nothing left to send.
+        lightningState.value = running()
+        verify(walletRepo, times(3)).refreshMaxSendLightning()
+        lightningState.value = running(listOf(0uL))
+        verify(walletRepo, times(4)).refreshMaxSendLightning()
+        reopened.cancel()
+    }
 
     @Test
     fun `clear cleanup state resumes deferred rn migration`() = test {
@@ -380,6 +415,293 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `start asks the paykit wallet to retry an open that failed`() = test {
+        sut.start()
+
+        verify(paykitWalletStarter).onForeground()
+    }
+
+    @Test
+    fun `start should call refreshBip21 when restore state is idle`() = test {
+        // Create fresh mocks for this test
+        val testWalletRepo: WalletRepo = mock()
+        val testLightningRepo: LightningRepo = mock()
+
+        // Create a wallet state with walletExists = true
+        val testWalletState = MutableStateFlow(WalletState(walletExists = true))
+
+        // Set up mocks BEFORE creating SUT
+        whenever(testWalletRepo.walletState).thenReturn(testWalletState)
+        whenever(testWalletRepo.balanceState).thenReturn(balanceState)
+        whenever(testWalletRepo.walletExists()).thenReturn(true)
+        whenever(testLightningRepo.lightningState).thenReturn(lightningState)
+        whenever(testLightningRepo.isRecoveryMode).thenReturn(isRecoveryMode)
+        whenever(
+            testLightningRepo.start(
+                any(),
+                anyOrNull(),
+                any(),
+                anyOrNull(),
+                anyOrNull(),
+                anyOrNull(),
+                anyOrNull(),
+                any(),
+                any(),
+                anyOrNull(),
+            ),
+        ).thenReturn(Result.success(Unit))
+
+        val testSut = WalletViewModel(
+            context = context,
+            bgDispatcher = testDispatcher,
+            walletRepo = testWalletRepo,
+            lightningRepo = testLightningRepo,
+            settingsStore = settingsStore,
+            backupRepo = backupRepo,
+            blocktankRepo = blocktankRepo,
+            pubkyRepo = pubkyRepo,
+            migrationService = migrationService,
+            connectivityRepo = connectivityRepo,
+            connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
+            paykitWalletStarter = paykitWalletStarter,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
+            sparkRepo = sparkRepo,
+        )
+
+        assertEquals(RestoreState.Initial, testSut.restoreState.value)
+        assertEquals(true, testSut.walletExists)
+
+        testSut.start()
+        advanceUntilIdle()
+
+        verify(testLightningRepo).start(
+            any(),
+            anyOrNull(),
+            any(),
+            anyOrNull(),
+            anyOrNull(),
+            anyOrNull(),
+            anyOrNull(),
+            any(),
+            any(),
+            anyOrNull(),
+        )
+        verify(testWalletRepo).refreshBip21()
+    }
+
+    @Test
+    fun `foreground start cancels deferred stop while startup is active`() = test {
+        val testWalletRepo: WalletRepo = mock()
+        val testLightningRepo: LightningRepo = mock()
+        val testWalletState = MutableStateFlow(WalletState(walletExists = true))
+
+        whenever(testWalletRepo.walletState).thenReturn(testWalletState)
+        whenever(testWalletRepo.balanceState).thenReturn(balanceState)
+        whenever(testWalletRepo.walletExists()).thenReturn(true)
+        whenever(testLightningRepo.lightningState).thenReturn(lightningState)
+        whenever(testLightningRepo.isRecoveryMode).thenReturn(isRecoveryMode)
+
+        val startEntered = CompletableDeferred<Unit>()
+        val finishStart = CompletableDeferred<Unit>()
+        whenever(
+            testLightningRepo.start(
+                any(),
+                anyOrNull(),
+                any(),
+                anyOrNull(),
+                anyOrNull(),
+                anyOrNull(),
+                anyOrNull(),
+                any(),
+                any(),
+                anyOrNull(),
+            ),
+        ).doSuspendableAnswer {
+            startEntered.complete(Unit)
+            finishStart.await()
+            Result.success(Unit)
+        }
+
+        val testSut = WalletViewModel(
+            context = context,
+            bgDispatcher = testDispatcher,
+            walletRepo = testWalletRepo,
+            lightningRepo = testLightningRepo,
+            settingsStore = settingsStore,
+            backupRepo = backupRepo,
+            blocktankRepo = blocktankRepo,
+            pubkyRepo = pubkyRepo,
+            migrationService = migrationService,
+            connectivityRepo = connectivityRepo,
+            connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
+            paykitWalletStarter = paykitWalletStarter,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
+            sparkRepo = sparkRepo,
+        )
+
+        testSut.start()
+        startEntered.await()
+        testSut.stop()
+        testSut.start()
+
+        verify(testLightningRepo).stopDebounced()
+        verify(testLightningRepo, times(2)).cancelPendingStop()
+
+        finishStart.complete(Unit)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `start should skip refreshBip21 when restore is in progress`() = test {
+        // Create fresh mocks for this test
+        val testWalletRepo: WalletRepo = mock()
+        val testLightningRepo: LightningRepo = mock()
+
+        // Create wallet state with walletExists = true so start() doesn't return early
+        val testWalletState = MutableStateFlow(WalletState(walletExists = true))
+
+        // Set up mocks BEFORE creating SUT
+        whenever(testWalletRepo.walletState).thenReturn(testWalletState)
+        whenever(testWalletRepo.balanceState).thenReturn(balanceState)
+        whenever(testWalletRepo.walletExists()).thenReturn(true)
+        whenever(testWalletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.success(Unit))
+        whenever(testLightningRepo.lightningState).thenReturn(lightningState)
+        whenever(testLightningRepo.isRecoveryMode).thenReturn(isRecoveryMode)
+        whenever(
+            testLightningRepo.start(
+                any(),
+                anyOrNull(),
+                any(),
+                anyOrNull(),
+                anyOrNull(),
+                anyOrNull(),
+                anyOrNull(),
+                any(),
+                any(),
+                anyOrNull(),
+            ),
+        ).thenReturn(Result.success(Unit))
+
+        val testSut = WalletViewModel(
+            context = context,
+            bgDispatcher = testDispatcher,
+            walletRepo = testWalletRepo,
+            lightningRepo = testLightningRepo,
+            settingsStore = settingsStore,
+            backupRepo = backupRepo,
+            blocktankRepo = blocktankRepo,
+            pubkyRepo = pubkyRepo,
+            migrationService = migrationService,
+            connectivityRepo = connectivityRepo,
+            connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
+            paykitWalletStarter = paykitWalletStarter,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
+            sparkRepo = sparkRepo,
+        )
+
+        // Trigger restore to put state in non-idle
+        testSut.restoreWallet("mnemonic", null)
+        assertEquals(RestoreState.InProgress.Wallet, testSut.restoreState.value)
+
+        testSut.start()
+        advanceUntilIdle()
+
+        verify(testWalletRepo, never()).refreshBip21()
+    }
+
+    @Test
+    fun `start waits out an rn remote restore instead of opening the node`() = test {
+        val testWalletRepo: WalletRepo = mock()
+        val testLightningRepo: LightningRepo = mock()
+        val testWalletState = MutableStateFlow(WalletState(walletExists = true))
+
+        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(true))
+        whenever(testWalletRepo.walletState).thenReturn(testWalletState)
+        whenever(testWalletRepo.balanceState).thenReturn(balanceState)
+        whenever(testWalletRepo.walletExists()).thenReturn(true)
+        whenever(testWalletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.success(Unit))
+        whenever(testLightningRepo.lightningState).thenReturn(lightningState)
+        whenever(testLightningRepo.isRecoveryMode).thenReturn(isRecoveryMode)
+        stubSuccessfulNodeStart(testLightningRepo)
+
+        val testSut = WalletViewModel(
+            context = context,
+            bgDispatcher = testDispatcher,
+            walletRepo = testWalletRepo,
+            lightningRepo = testLightningRepo,
+            settingsStore = settingsStore,
+            backupRepo = backupRepo,
+            blocktankRepo = blocktankRepo,
+            pubkyRepo = pubkyRepo,
+            migrationService = migrationService,
+            connectivityRepo = connectivityRepo,
+            connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
+            paykitWalletStarter = paykitWalletStarter,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
+            sparkRepo = sparkRepo,
+        )
+
+        testSut.restoreWallet("mnemonic", null)
+        testSut.start()
+        advanceTimeBy(31.seconds)
+
+        verifyNodeNotStarted(testLightningRepo)
+
+        testSut.onRestoreContinue()
+        advanceUntilIdle()
+
+        verifyNodeStarted(testLightningRepo)
+    }
+
+    @Test
+    fun `rn local migration start holds the channel migration lock until consumption`() = test {
+        advanceUntilIdle()
+        val pending = PendingChannelMigration(channelManager = byteArrayOf(1), channelMonitors = listOf(byteArrayOf(2)))
+        whenever(migrationService.isMigrationChecked()).thenReturn(false)
+        whenever(migrationService.hasRNWalletData()).thenReturn(true)
+        whenever(migrationService.peekPendingChannelMigration()).thenReturn(pending)
+        whenever(walletRepo.walletExists()).thenReturn(true)
+        stubSuccessfulNodeStart(lightningRepo)
+
+        WalletViewModel(
+            context = context,
+            bgDispatcher = testDispatcher,
+            walletRepo = walletRepo,
+            lightningRepo = lightningRepo,
+            settingsStore = settingsStore,
+            backupRepo = backupRepo,
+            blocktankRepo = blocktankRepo,
+            pubkyRepo = pubkyRepo,
+            migrationService = migrationService,
+            connectivityRepo = connectivityRepo,
+            connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
+            paykitWalletStarter = paykitWalletStarter,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
+            sparkRepo = sparkRepo,
+        )
+        advanceUntilIdle()
+
+        // The migration's own start; the one after it on screen is skipped by the repo for a running node.
+        verifyBlocking(lightningRepo, atLeastOnce()) { startAny() }
+        inOrder(migrationService) {
+            verify(migrationService).lockChannelMigration()
+            verify(migrationService).peekPendingChannelMigration()
+            verify(migrationService).consumePendingChannelMigration()
+            verify(migrationService).unlockChannelMigration()
+        }
+    }
+
+    @Test
     fun `setInitNodeLifecycleState should call lightningRepo`() = test {
         sut.setInitNodeLifecycleState()
         verify(lightningRepo).setInitNodeLifecycleState()
@@ -444,8 +766,9 @@ class WalletViewModelTest : BaseUnitTest() {
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
-            wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            wipeCoordinator = wipeCoordinator,
+            paykitWalletStarter = paykitWalletStarter,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
@@ -475,8 +798,9 @@ class WalletViewModelTest : BaseUnitTest() {
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
-            wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            wipeCoordinator = wipeCoordinator,
+            paykitWalletStarter = paykitWalletStarter,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
@@ -1243,6 +1567,25 @@ class WalletViewModelTest : BaseUnitTest() {
         verifyNodeStarts(2)
     }
 
+    @Test
+    fun `spark's balance stops being current as the app comes back while a start runs`() = test {
+        stubWalletExists()
+        val startEntered = CompletableDeferred<Unit>()
+        whenever(lightningRepo.startAny()).doSuspendableAnswer {
+            startEntered.complete(Unit)
+            awaitCancellation()
+        }
+        sut.start()
+        startEntered.await()
+        sut.stop()
+        clearInvocations(sparkRepo)
+
+        sut.start()
+
+        verify(sparkRepo).expectSync()
+        verifyNodeStarts(1)
+    }
+
     // The network is up, so nothing else would start the node until the next foreground
     @Test
     fun `a foreground start asked for during a start that fails runs after it`() = test {
@@ -1970,244 +2313,6 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `start should call refreshBip21 when restore state is idle`() = test {
-        // Create fresh mocks for this test
-        val testWalletRepo: WalletRepo = mock()
-        val testLightningRepo: LightningRepo = mock()
-
-        // Create a wallet state with walletExists = true
-        val testWalletState = MutableStateFlow(WalletState(walletExists = true))
-
-        // Set up mocks BEFORE creating SUT
-        whenever(testWalletRepo.walletState).thenReturn(testWalletState)
-        whenever(testWalletRepo.balanceState).thenReturn(balanceState)
-        whenever(testWalletRepo.walletExists()).thenReturn(true)
-        whenever(testLightningRepo.lightningState).thenReturn(lightningState)
-        whenever(testLightningRepo.isRecoveryMode).thenReturn(isRecoveryMode)
-        whenever(
-            testLightningRepo.start(
-                any(),
-                anyOrNull(),
-                any(),
-                anyOrNull(),
-                anyOrNull(),
-                anyOrNull(),
-                anyOrNull(),
-                any(),
-                any(),
-                anyOrNull(),
-            ),
-        ).thenReturn(Result.success(Unit))
-
-        val testSut = WalletViewModel(
-            context = context,
-            bgDispatcher = testDispatcher,
-            walletRepo = testWalletRepo,
-            lightningRepo = testLightningRepo,
-            settingsStore = settingsStore,
-            backupRepo = backupRepo,
-            blocktankRepo = blocktankRepo,
-            pubkyRepo = pubkyRepo,
-            migrationService = migrationService,
-            connectivityRepo = connectivityRepo,
-            connectionRecovery = connectionRecovery,
-            wipeCoordinator = wipeCoordinator,
-            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
-            nodeServiceFgState = nodeServiceFgState,
-            sparkRepo = sparkRepo,
-        )
-
-        assertEquals(RestoreState.Initial, testSut.restoreState.value)
-        assertEquals(true, testSut.walletExists)
-
-        testSut.start()
-        advanceUntilIdle()
-
-        verify(testLightningRepo).start(
-            any(),
-            anyOrNull(),
-            any(),
-            anyOrNull(),
-            anyOrNull(),
-            anyOrNull(),
-            anyOrNull(),
-            any(),
-            any(),
-            anyOrNull(),
-        )
-        verify(testWalletRepo).refreshBip21()
-    }
-
-    // Regression: a start that short-circuits on the isStarting guard never reaches
-    // LightningRepo.start, so it must cancel a deferred stop itself or the node stops while foregrounded
-    @Test
-    fun `foreground start cancels deferred stop while startup is active`() = test {
-        val testWalletRepo: WalletRepo = mock()
-        val testLightningRepo: LightningRepo = mock()
-        val testWalletState = MutableStateFlow(WalletState(walletExists = true))
-
-        whenever(testWalletRepo.walletState).thenReturn(testWalletState)
-        whenever(testWalletRepo.balanceState).thenReturn(balanceState)
-        whenever(testWalletRepo.walletExists()).thenReturn(true)
-        whenever(testLightningRepo.lightningState).thenReturn(lightningState)
-        whenever(testLightningRepo.isRecoveryMode).thenReturn(isRecoveryMode)
-
-        val startEntered = CompletableDeferred<Unit>()
-        val finishStart = CompletableDeferred<Unit>()
-        whenever(
-            testLightningRepo.start(
-                any(),
-                anyOrNull(),
-                any(),
-                anyOrNull(),
-                anyOrNull(),
-                anyOrNull(),
-                anyOrNull(),
-                any(),
-                any(),
-                anyOrNull(),
-            ),
-        ).doSuspendableAnswer {
-            startEntered.complete(Unit)
-            finishStart.await()
-            Result.success(Unit)
-        }
-
-        val testSut = WalletViewModel(
-            context = context,
-            bgDispatcher = testDispatcher,
-            walletRepo = testWalletRepo,
-            lightningRepo = testLightningRepo,
-            settingsStore = settingsStore,
-            backupRepo = backupRepo,
-            blocktankRepo = blocktankRepo,
-            pubkyRepo = pubkyRepo,
-            migrationService = migrationService,
-            connectivityRepo = connectivityRepo,
-            connectionRecovery = connectionRecovery,
-            wipeCoordinator = wipeCoordinator,
-            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
-            nodeServiceFgState = nodeServiceFgState,
-            sparkRepo = sparkRepo,
-        )
-
-        testSut.start()
-        startEntered.await()
-        testSut.stop()
-        testSut.start()
-
-        verify(testLightningRepo).stopDebounced()
-        verify(testLightningRepo, times(2)).cancelPendingStop()
-
-        finishStart.complete(Unit)
-        advanceUntilIdle()
-    }
-
-    @Test
-    fun `start should skip refreshBip21 when restore is in progress`() = test {
-        // Create fresh mocks for this test
-        val testWalletRepo: WalletRepo = mock()
-        val testLightningRepo: LightningRepo = mock()
-
-        // Create wallet state with walletExists = true so start() doesn't return early
-        val testWalletState = MutableStateFlow(WalletState(walletExists = true))
-
-        // Set up mocks BEFORE creating SUT
-        whenever(testWalletRepo.walletState).thenReturn(testWalletState)
-        whenever(testWalletRepo.balanceState).thenReturn(balanceState)
-        whenever(testWalletRepo.walletExists()).thenReturn(true)
-        whenever(testWalletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.success(Unit))
-        whenever(testLightningRepo.lightningState).thenReturn(lightningState)
-        whenever(testLightningRepo.isRecoveryMode).thenReturn(isRecoveryMode)
-        whenever(
-            testLightningRepo.start(
-                any(),
-                anyOrNull(),
-                any(),
-                anyOrNull(),
-                anyOrNull(),
-                anyOrNull(),
-                anyOrNull(),
-                any(),
-                any(),
-                anyOrNull(),
-            ),
-        ).thenReturn(Result.success(Unit))
-
-        val testSut = WalletViewModel(
-            context = context,
-            bgDispatcher = testDispatcher,
-            walletRepo = testWalletRepo,
-            lightningRepo = testLightningRepo,
-            settingsStore = settingsStore,
-            backupRepo = backupRepo,
-            blocktankRepo = blocktankRepo,
-            pubkyRepo = pubkyRepo,
-            migrationService = migrationService,
-            connectivityRepo = connectivityRepo,
-            connectionRecovery = connectionRecovery,
-            wipeCoordinator = wipeCoordinator,
-            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
-            nodeServiceFgState = nodeServiceFgState,
-            sparkRepo = sparkRepo,
-        )
-
-        // Trigger restore to put state in non-idle
-        testSut.restoreWallet("mnemonic", null)
-        assertEquals(RestoreState.InProgress.Wallet, testSut.restoreState.value)
-
-        testSut.start()
-        advanceUntilIdle()
-
-        verify(testWalletRepo, never()).refreshBip21()
-    }
-
-    @Test
-    fun `start waits out an rn remote restore instead of opening the node`() = test {
-        val testWalletRepo: WalletRepo = mock()
-        val testLightningRepo: LightningRepo = mock()
-        val testWalletState = MutableStateFlow(WalletState(walletExists = true))
-
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(true))
-        whenever(testWalletRepo.walletState).thenReturn(testWalletState)
-        whenever(testWalletRepo.balanceState).thenReturn(balanceState)
-        whenever(testWalletRepo.walletExists()).thenReturn(true)
-        whenever(testWalletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.success(Unit))
-        whenever(testLightningRepo.lightningState).thenReturn(lightningState)
-        whenever(testLightningRepo.isRecoveryMode).thenReturn(isRecoveryMode)
-        stubSuccessfulNodeStart(testLightningRepo)
-
-        val testSut = WalletViewModel(
-            context = context,
-            bgDispatcher = testDispatcher,
-            walletRepo = testWalletRepo,
-            lightningRepo = testLightningRepo,
-            settingsStore = settingsStore,
-            backupRepo = backupRepo,
-            blocktankRepo = blocktankRepo,
-            pubkyRepo = pubkyRepo,
-            migrationService = migrationService,
-            connectivityRepo = connectivityRepo,
-            connectionRecovery = connectionRecovery,
-            wipeCoordinator = wipeCoordinator,
-            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
-            nodeServiceFgState = nodeServiceFgState,
-            sparkRepo = sparkRepo,
-        )
-
-        testSut.restoreWallet("mnemonic", null)
-        testSut.start()
-        advanceTimeBy(31.seconds)
-
-        verifyNodeNotStarted(testLightningRepo)
-
-        testSut.onRestoreContinue()
-        advanceUntilIdle()
-
-        verifyNodeStarted(testLightningRepo)
-    }
-
-    @Test
     fun `restore retry rebuilds the node with the pending channel file`() = test {
         val pending = PendingChannelMigration(channelManager = byteArrayOf(1), channelMonitors = listOf(byteArrayOf(2)))
         whenever(migrationService.peekPendingChannelMigration()).thenReturn(pending)
@@ -2262,223 +2367,11 @@ class WalletViewModelTest : BaseUnitTest() {
         verify(migrationService).unlockChannelMigration()
     }
 
-    @Test
-    fun `rn local migration start holds the channel migration lock until consumption`() = test {
-        advanceUntilIdle()
-        val pending = PendingChannelMigration(channelManager = byteArrayOf(1), channelMonitors = listOf(byteArrayOf(2)))
-        whenever(migrationService.isMigrationChecked()).thenReturn(false)
-        whenever(migrationService.hasRNWalletData()).thenReturn(true)
-        whenever(migrationService.peekPendingChannelMigration()).thenReturn(pending)
-        whenever(walletRepo.walletExists()).thenReturn(true)
-        stubSuccessfulNodeStart(lightningRepo)
-
-        WalletViewModel(
-            context = context,
-            bgDispatcher = testDispatcher,
-            walletRepo = walletRepo,
-            lightningRepo = lightningRepo,
-            settingsStore = settingsStore,
-            backupRepo = backupRepo,
-            blocktankRepo = blocktankRepo,
-            pubkyRepo = pubkyRepo,
-            migrationService = migrationService,
-            connectivityRepo = connectivityRepo,
-            connectionRecovery = connectionRecovery,
-            wipeCoordinator = wipeCoordinator,
-            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
-            nodeServiceFgState = nodeServiceFgState,
-            sparkRepo = sparkRepo,
-        )
-        advanceUntilIdle()
-
-        // The migration's own start; the one after it on screen is skipped by the repo for a running node.
-        verifyBlocking(lightningRepo, atLeastOnce()) { startAny() }
-        inOrder(migrationService) {
-            verify(migrationService).lockChannelMigration()
-            verify(migrationService).peekPendingChannelMigration()
-            verify(migrationService).consumePendingChannelMigration()
-            verify(migrationService).unlockChannelMigration()
-        }
-    }
-
     private suspend fun stubRnMigration() {
         whenever(migrationService.isMigrationChecked()).thenReturn(false)
         whenever(migrationService.hasRNWalletData()).thenReturn(true)
         stubWalletExists()
         stubSuccessfulNodeStart(lightningRepo)
-    }
-
-    private fun migratingViewModel() = WalletViewModel(
-        context = context,
-        bgDispatcher = testDispatcher,
-        walletRepo = walletRepo,
-        lightningRepo = lightningRepo,
-        settingsStore = settingsStore,
-        backupRepo = backupRepo,
-        blocktankRepo = blocktankRepo,
-        pubkyRepo = pubkyRepo,
-        migrationService = migrationService,
-        connectivityRepo = connectivityRepo,
-        connectionRecovery = connectionRecovery,
-        wipeCoordinator = wipeCoordinator,
-        pubkySwapsRouteRepo = pubkySwapsRouteRepo,
-        nodeServiceFgState = nodeServiceFgState,
-        sparkRepo = sparkRepo,
-    )
-
-    // The migration loader hides the wallet screen, so that screen's foreground cannot start the node
-    @Test
-    fun `rn local migration start left off screen runs on the loader's next foreground`() = test {
-        stubRnMigration()
-        App.currentActivity?.onActivityStopped(activity)
-
-        val viewModel = migratingViewModel()
-        advanceUntilIdle()
-        verifyNodeNotStarted(lightningRepo)
-
-        App.currentActivity?.onActivityStarted(activity)
-        viewModel.startAfterMigration()
-        advanceUntilIdle()
-
-        verifyNodeStarts(1)
-    }
-
-    @Test
-    fun `rn local migration start left off screen twice runs on the loader's foreground after`() = test {
-        stubRnMigration()
-        App.currentActivity?.onActivityStopped(activity)
-        val viewModel = migratingViewModel()
-        advanceUntilIdle()
-        var prepared = 0
-        whenever(migrationService.peekPendingChannelMigration()).thenAnswer {
-            if (++prepared == 1) App.currentActivity?.onActivityStopped(activity)
-            null
-        }
-
-        App.currentActivity?.onActivityStarted(activity)
-        viewModel.startAfterMigration()
-        advanceUntilIdle()
-        verifyNodeNotStarted(lightningRepo)
-
-        App.currentActivity?.onActivityStarted(activity)
-        viewModel.startAfterMigration()
-        advanceUntilIdle()
-
-        verifyNodeStarts(1)
-    }
-
-    @Test
-    fun `the loader's foreground starts nothing while the rn local migration runs`() = test {
-        stubRnMigration()
-        val finishMigration = CompletableDeferred<Unit>()
-        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
-
-        val viewModel = migratingViewModel()
-        advanceUntilIdle()
-        viewModel.startAfterMigration()
-        advanceUntilIdle()
-
-        verifyNodeNotStarted(lightningRepo)
-        verify(lightningRepo, never()).cancelPendingStop()
-
-        finishMigration.complete(Unit)
-        advanceUntilIdle()
-
-        // The migration's own start, then the one after it on screen, which the repo skips for a running node.
-        verifyNodeStarts(2)
-    }
-
-    // The loader hides the wallet screen, so the loader's own background requests the stop
-    @Test
-    fun `rn local migration start yields to the loader's background stop and runs on its next foreground`() = test {
-        stubRnMigration()
-        val finishMigration = CompletableDeferred<Unit>()
-        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
-        val viewModel = migratingViewModel()
-        var prepared = 0
-        whenever(migrationService.peekPendingChannelMigration()).thenAnswer {
-            if (++prepared == 1) {
-                App.currentActivity?.onActivityStopped(activity)
-                viewModel.stop()
-            }
-            null
-        }
-
-        finishMigration.complete(Unit)
-        advanceUntilIdle()
-
-        verifyNodeNotStarted(lightningRepo)
-        verify(lightningRepo).stopDebounced()
-
-        App.currentActivity?.onActivityStarted(activity)
-        viewModel.startAfterMigration()
-        advanceUntilIdle()
-
-        verifyNodeStarts(1)
-    }
-
-    // The stop the loader's background deferred would otherwise fire on screen and stop the running node
-    @Test
-    fun `the loader's foreground cancels its background stop when the node is running`() = test {
-        stubRnMigration()
-        val viewModel = migratingViewModel()
-        advanceUntilIdle()
-        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
-
-        viewModel.stop()
-        viewModel.startAfterMigration()
-        advanceUntilIdle()
-
-        inOrder(lightningRepo) {
-            verify(lightningRepo).stopDebounced()
-            verify(lightningRepo).cancelPendingStop()
-        }
-        verify(lightningRepo, never()).stop()
-    }
-
-    // That foreground comes before the migration's start ends, so it cannot cancel the stop itself
-    @Test
-    fun `rn local migration start that succeeds cancels a loader stop requested while it ran`() = test {
-        stubRnMigration()
-        val finishMigration = CompletableDeferred<Unit>()
-        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
-        val viewModel = migratingViewModel()
-        var starts = 0
-        whenever(lightningRepo.startAny()).doSuspendableAnswer {
-            // Only the migration's own start: a later one would ask for the next and never end.
-            if (starts++ == 0) {
-                viewModel.stop()
-                viewModel.startAfterMigration()
-            }
-            lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
-            Result.success(Unit)
-        }
-
-        finishMigration.complete(Unit)
-        advanceUntilIdle()
-
-        inOrder(lightningRepo) {
-            verify(lightningRepo).stopDebounced()
-            verify(lightningRepo).cancelPendingStop()
-        }
-        verify(lightningRepo, never()).stop()
-    }
-
-    // The loader's foreground can come before the migration's start ends, and no other follows it
-    @Test
-    fun `rn local migration start that yields as the app returns to the screen runs again`() = test {
-        stubRnMigration()
-        App.currentActivity?.onActivityStopped(activity)
-        var unlocks = 0
-        whenever(migrationService.unlockChannelMigration()).thenAnswer {
-            if (unlocks++ == 0) App.currentActivity?.onActivityStarted(activity)
-            Unit
-        }
-
-        migratingViewModel()
-        advanceUntilIdle()
-
-        verifyNodeStarts(1)
     }
 
     private suspend fun stubSuccessfulNodeStart(repo: LightningRepo) {
@@ -2498,11 +2391,8 @@ class WalletViewModelTest : BaseUnitTest() {
         ).thenReturn(Result.success(Unit))
     }
 
-    private suspend fun verifyNodeNotStarted(repo: LightningRepo) {
-        verify(
-            repo,
-            never(),
-        ).start(
+    private suspend fun verifyNodeStarted(repo: LightningRepo) {
+        verify(repo).start(
             any(),
             anyOrNull(),
             any(),
@@ -2516,8 +2406,11 @@ class WalletViewModelTest : BaseUnitTest() {
         )
     }
 
-    private suspend fun verifyNodeStarted(repo: LightningRepo) {
-        verify(repo).start(
+    private suspend fun verifyNodeNotStarted(repo: LightningRepo) {
+        verify(
+            repo,
+            never(),
+        ).start(
             any(),
             anyOrNull(),
             any(),
@@ -2980,5 +2873,179 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertTrue(proceeded)
         assertEquals(null, recoveryKeychain.loadString(WalletConnectionRecovery.KEY, 0))
+    }
+
+    private fun migratingViewModel() = WalletViewModel(
+        context = context,
+        bgDispatcher = testDispatcher,
+        walletRepo = walletRepo,
+        lightningRepo = lightningRepo,
+        settingsStore = settingsStore,
+        backupRepo = backupRepo,
+        blocktankRepo = blocktankRepo,
+        pubkyRepo = pubkyRepo,
+        migrationService = migrationService,
+        connectivityRepo = connectivityRepo,
+        connectionRecovery = connectionRecovery,
+        pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+        wipeCoordinator = wipeCoordinator,
+        paykitWalletStarter = paykitWalletStarter,
+        nodeServiceFgState = nodeServiceFgState,
+        sparkRepo = sparkRepo,
+    )
+
+    // The migration loader hides the wallet screen, so that screen's foreground cannot start the node
+    @Test
+    fun `rn local migration start left off screen runs on the loader's next foreground`() = test {
+        stubRnMigration()
+        App.currentActivity?.onActivityStopped(activity)
+
+        val viewModel = migratingViewModel()
+        advanceUntilIdle()
+        verifyNodeNotStarted(lightningRepo)
+
+        App.currentActivity?.onActivityStarted(activity)
+        viewModel.startAfterMigration()
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
+    @Test
+    fun `rn local migration start left off screen twice runs on the loader's foreground after`() = test {
+        stubRnMigration()
+        App.currentActivity?.onActivityStopped(activity)
+        val viewModel = migratingViewModel()
+        advanceUntilIdle()
+        var prepared = 0
+        whenever(migrationService.peekPendingChannelMigration()).thenAnswer {
+            if (++prepared == 1) App.currentActivity?.onActivityStopped(activity)
+            null
+        }
+
+        App.currentActivity?.onActivityStarted(activity)
+        viewModel.startAfterMigration()
+        advanceUntilIdle()
+        verifyNodeNotStarted(lightningRepo)
+
+        App.currentActivity?.onActivityStarted(activity)
+        viewModel.startAfterMigration()
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
+    @Test
+    fun `the loader's foreground starts nothing while the rn local migration runs`() = test {
+        stubRnMigration()
+        val finishMigration = CompletableDeferred<Unit>()
+        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
+
+        val viewModel = migratingViewModel()
+        advanceUntilIdle()
+        viewModel.startAfterMigration()
+        advanceUntilIdle()
+
+        verifyNodeNotStarted(lightningRepo)
+        verify(lightningRepo, never()).cancelPendingStop()
+
+        finishMigration.complete(Unit)
+        advanceUntilIdle()
+
+        // The migration's own start, then the one after it on screen, which the repo skips for a running node.
+        verifyNodeStarts(2)
+    }
+
+    // The loader hides the wallet screen, so the loader's own background requests the stop
+    @Test
+    fun `rn local migration start yields to the loader's background stop and runs on its next foreground`() = test {
+        stubRnMigration()
+        val finishMigration = CompletableDeferred<Unit>()
+        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
+        val viewModel = migratingViewModel()
+        var prepared = 0
+        whenever(migrationService.peekPendingChannelMigration()).thenAnswer {
+            if (++prepared == 1) {
+                App.currentActivity?.onActivityStopped(activity)
+                viewModel.stop()
+            }
+            null
+        }
+
+        finishMigration.complete(Unit)
+        advanceUntilIdle()
+
+        verifyNodeNotStarted(lightningRepo)
+        verify(lightningRepo).stopDebounced()
+
+        App.currentActivity?.onActivityStarted(activity)
+        viewModel.startAfterMigration()
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
+    // The stop the loader's background deferred would otherwise fire on screen and stop the running node
+    @Test
+    fun `the loader's foreground cancels its background stop when the node is running`() = test {
+        stubRnMigration()
+        val viewModel = migratingViewModel()
+        advanceUntilIdle()
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+
+        viewModel.stop()
+        viewModel.startAfterMigration()
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).stopDebounced()
+            verify(lightningRepo).cancelPendingStop()
+        }
+        verify(lightningRepo, never()).stop()
+    }
+
+    // That foreground comes before the migration's start ends, so it cannot cancel the stop itself
+    @Test
+    fun `rn local migration start that succeeds cancels a loader stop requested while it ran`() = test {
+        stubRnMigration()
+        val finishMigration = CompletableDeferred<Unit>()
+        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
+        val viewModel = migratingViewModel()
+        var starts = 0
+        whenever(lightningRepo.startAny()).doSuspendableAnswer {
+            // Only the migration's own start: a later one would ask for the next and never end.
+            if (starts++ == 0) {
+                viewModel.stop()
+                viewModel.startAfterMigration()
+            }
+            lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+            Result.success(Unit)
+        }
+
+        finishMigration.complete(Unit)
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).stopDebounced()
+            verify(lightningRepo).cancelPendingStop()
+        }
+        verify(lightningRepo, never()).stop()
+    }
+
+    // The loader's foreground can come before the migration's start ends, and no other follows it
+    @Test
+    fun `rn local migration start that yields as the app returns to the screen runs again`() = test {
+        stubRnMigration()
+        App.currentActivity?.onActivityStopped(activity)
+        var unlocks = 0
+        whenever(migrationService.unlockChannelMigration()).thenAnswer {
+            if (unlocks++ == 0) App.currentActivity?.onActivityStarted(activity)
+            Unit
+        }
+
+        migratingViewModel()
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
     }
 }

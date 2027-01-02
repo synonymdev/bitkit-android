@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,15 +42,17 @@ import com.synonym.bitkitcore.usdtFormatAmount
 import to.bitkit.R
 import to.bitkit.env.Env
 import to.bitkit.ext.UiDateStyle
+import to.bitkit.ext.contactForUsdtTransfer
 import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.uiDateStyleFor
-import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.CrossChainTransferRecord
 import to.bitkit.repositories.CrossChainTransferRecordStatus
 import to.bitkit.repositories.isFailedOrRefunded
 import to.bitkit.repositories.toUsdtUnits
 import to.bitkit.repositories.usdtToken
+import to.bitkit.services.paykit.PaykitReceiptStatus
+import to.bitkit.ui.activityListViewModel
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.ActivitySubtitleWithReceipt
 import to.bitkit.ui.components.BodyMSB
@@ -61,15 +62,16 @@ import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.HorizontalSpacer
 import to.bitkit.ui.components.LargeRow
+import to.bitkit.ui.components.PaykitPaymentCheckNote
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.usdtOverviewAmount
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
+import to.bitkit.ui.screens.paymentrequests.contactFor
 import to.bitkit.ui.screens.wallets.activity.components.ActivityRowSurface
 import to.bitkit.ui.screens.wallets.activity.components.AmountViewContent
 import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
-import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.UiConstants
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.theme.Colors
@@ -79,25 +81,18 @@ import java.math.RoundingMode
 
 @Composable
 internal fun UsdtActivityRow(transfer: UsdtTransfer, hideBalance: Boolean, onClick: () -> Unit) {
-    val contactName = paykitContactName(transfer.id)
-    val appViewModel = appViewModel
-    val receiptStatuses by appViewModel?.paykitReceiptStatuses?.collectAsStateWithLifecycle() ?: remember {
-        mutableStateOf(emptyMap())
-    }
-    val receiptStatus = receiptStatuses[transfer.id.lowercase()].takeIf { transfer.isIncoming }
     ActivityRowSurface(onClick = onClick, modifier = Modifier.testTag("UsdtActivity-" + transfer.id)) {
         UsdtActivityIcon(transfer)
         HorizontalSpacer(16.dp)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
-            BodyMSB(contactName ?: stringResource(transfer.titleResource), maxLines = 1)
+            BodyMSB(paykitContactName(transfer.id) ?: stringResource(transfer.titleResource), maxLines = 1)
             ActivitySubtitleWithReceipt(
                 subtitle = if (transfer.status == UsdtTransferStatus.BRIDGING) {
                     stringResource(R.string.usdt__to_network).replace("{network}", transfer.destination.label)
                 } else {
                     uiDateText(transfer.timestamp, uiDateStyleFor(transfer.timestamp))
                 },
-                receiptStatus = receiptStatus,
-                onRetryClick = { appViewModel?.retryPaykitReceipt(transfer.id) },
+                receiptStatus = paykitReceiptStatus(transfer),
             )
         }
         HorizontalSpacer(16.dp)
@@ -108,6 +103,30 @@ internal fun UsdtActivityRow(transfer: UsdtTransfer, hideBalance: Boolean, onCli
             hideBalance = hideBalance
         )
     }
+}
+
+/** The name of the contact a USDT transfer paid through Paykit went to, while Paykit payments are on. */
+@Composable
+private fun paykitContactName(transferId: String): String? {
+    val listViewModel = activityListViewModel ?: return null
+    val usdtContacts by listViewModel.usdtContacts.collectAsStateWithLifecycle()
+    val contacts by listViewModel.contacts.collectAsStateWithLifecycle()
+    val key = usdtContacts.contactForUsdtTransfer(transferId)
+    return key?.let { contacts.contactFor(it).name }
+}
+
+@Composable
+private fun paykitReceiptStatus(transfer: UsdtTransfer): PaykitReceiptStatus? {
+    val listViewModel = activityListViewModel ?: return null
+    val statuses by listViewModel.receiptStatuses.collectAsStateWithLifecycle()
+    return statuses[transfer.id.lowercase()].takeIf { transfer.isIncoming }
+}
+
+@Composable
+private fun needsPaykitPaymentCheck(transferId: String): Boolean {
+    val listViewModel = activityListViewModel ?: return false
+    val checks by listViewModel.paykitPaymentChecks.collectAsStateWithLifecycle()
+    return checks.any { it.isFor(transferId) }
 }
 
 @Composable
@@ -125,15 +144,15 @@ internal fun UsdtActivityDetail(
     transfer: UsdtTransfer,
     hideBalance: Boolean,
     walletAddress: String,
+    containerColor: Color = Colors.Black,
     onBack: () -> Unit,
 ) {
-    val contactName = paykitContactName(transfer.id)
     val app = appViewModel
     val canOpenDeposits = transfer.isIncoming && Env.usdtDepositsUrl != null
     var showDetails by rememberSaveable(transfer.id) { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     LaunchedEffect(transfer.id, showDetails) { scrollState.scrollTo(0) }
-    Column(modifier = Modifier.fillMaxSize().background(Colors.Black).navigationBarsPadding()) {
+    Column(modifier = Modifier.fillMaxSize().background(containerColor).navigationBarsPadding()) {
         AppTopBar(
             titleText = stringResource(
                 transfer.detailTitleResource
@@ -160,11 +179,6 @@ internal fun UsdtActivityDetail(
                 if (canOpenDeposits) UsdtTransactionDetails(transfer)
             } else {
                 UsdtActivitySummary(transfer, hideBalance)
-                if (contactName != null) {
-                    UsdtDetailField(
-                        caption = stringResource(R.string.wallet__payment_request_contact)
-                    ) { BodySSB(contactName, style = UsdtDetailStyles.Body) }
-                }
             }
             PrimaryButton(
                 text = stringResource(
@@ -385,6 +399,12 @@ private fun UsdtActivitySummary(transfer: UsdtTransfer, hideBalance: Boolean) {
             modifier = Modifier.weight(1f)
         )
     }
+    paykitContactName(transfer.id)?.let {
+        UsdtDetailField(caption = stringResource(R.string.wallet__activity_contact)) {
+            BodySSB(it, modifier = Modifier.testTag("UsdtActivityContact"))
+        }
+    }
+    if (needsPaykitPaymentCheck(transfer.id)) PaykitPaymentCheckNote()
 }
 
 @Composable
@@ -462,21 +482,6 @@ internal val UsdtTransfer.activityAmount: ULong get() {
     if (status == UsdtTransferStatus.FAILED || status == UsdtTransferStatus.REPLACED) return fee ?: 0u
     val fee = fee ?: return amount
     return if (ULong.MAX_VALUE - amount < fee) ULong.MAX_VALUE else amount + fee
-}
-
-@Composable
-private fun paykitContactName(transferId: String): String? {
-    val settings = settingsViewModel ?: return null
-    val isPaykitEnabled by settings.isPaykitEnabled.collectAsStateWithLifecycle()
-    if (!isPaykitEnabled) return null
-    val app = appViewModel ?: return null
-    val attempts by app.paykitUsdtPayments.attempts.collectAsStateWithLifecycle()
-    val receipts by app.paykitUsdtPayments.receipts.collectAsStateWithLifecycle()
-    val contacts by app.pubkyContacts.collectAsStateWithLifecycle()
-    val key = attempts.firstOrNull { it.quoteId == transferId }?.contact
-        ?: receipts.firstOrNull { it.transferId == transferId }?.requestId?.counterparty ?: return null
-    return contacts.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, key) }?.name
-        ?: PubkyPublicKeyFormat.display(key)
 }
 
 @Composable

@@ -27,10 +27,15 @@ class NativeReleaseConfigTest {
     @Test
     fun `release build resolves Paykit symbol archive`() {
         val buildFile = repoRoot.resolve("app/build.gradle.kts").readText()
+        val symbolsScript = repoRoot.resolve("scripts/create-native-debug-symbols.sh").readText()
 
         assertTrue(
             buildFile.contains("nativeDebugSymbols(libs.paykit.nativeDebugSymbolsArtifact())"),
             "Release builds must resolve the Paykit native debug symbols classifier.",
+        )
+        assertTrue(
+            symbolsScript.contains("libpaykit.so"),
+            "Release native debug symbols archive must require libpaykit.so.",
         )
     }
 

@@ -1,0 +1,22 @@
+<journey name="signin unreadable app request">
+  <description>
+    Verifies that a grant sign-in link carrying a Pubky Dispatch app request Bitkit can't read is refused as an invalid
+    request, instead of opening the authorization sheet as an ordinary sign-in. Precondition: an unlocked regtest wallet
+    with a locally managed Pubky identity. The links are local-only dummy requests and nothing is authorized; never tap
+    Authorize. BASE is
+    pubkyauth://signin_grant?caps=/pub/locks.app/:rw&amp;relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox%2F&amp;secret=e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s&amp;cid=locks.test&amp;cpk=5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo.
+    Android opens each link with
+    adb shell "am start -a android.intent.action.VIEW -d '&lt;link&gt;' to.bitkit.dev" and reads toasts from a
+    screenshot; iOS opens the same query through bitkit://pubky-auth/signin and its toast carries the id
+    PubkyAuthInvalidRequestToast.
+  </description>
+  <actions>
+    <action>Open BASE</action>
+    <action>Verify the authorize button (id "PubkyAuthAuthorize") is visible</action>
+    <action>Tap Cancel</action>
+    <action>Open BASE&amp;x-pubky-dispatch-request=e30</action>
+    <action>Verify the invalid request toast is shown and the authorize button (id "PubkyAuthAuthorize") is not visible</action>
+    <action>Wait 5 seconds, then open BASE&amp;x-pubky-dispatch-claim=pubky-dispatch.v1.approval</action>
+    <action>Verify the invalid request toast is shown and the authorize button (id "PubkyAuthAuthorize") is not visible</action>
+  </actions>
+</journey>

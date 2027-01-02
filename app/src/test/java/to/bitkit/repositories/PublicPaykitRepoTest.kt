@@ -3,34 +3,35 @@ package to.bitkit.repositories
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.Scanner
-import com.synonym.paykit.EndpointSyncChange
-import com.synonym.paykit.EndpointSyncReport
-import com.synonym.paykit.IdentityStatus
-import com.synonym.paykit.PaykitAppCapabilities
-import com.synonym.paykit.PaykitAppRegistry
-import com.synonym.paykit.PaykitSdk
-import com.synonym.paykit.PubkyIdentityCapability
-import com.synonym.paykit.PublicationStatus
-import kotlinx.coroutines.CancellationException
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.PublicEndpoint
+import com.synonym.paykit.PublicationState
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletNotice
+import com.synonym.paykit.WalletNoticeKind
+import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import org.junit.After
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
+import org.lightningdevkit.ldknode.Event
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.argumentCaptor
-import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -38,78 +39,124 @@ import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
-import org.mockito.kotlin.verifyBlocking
-import org.mockito.kotlin.verifyNoInteractions
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.PubkyStore
+import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.UsdtPreference
+import to.bitkit.env.Env
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
+import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.CoreService
-import to.bitkit.services.PaykitPublicContactPaymentResolution
-import to.bitkit.services.PaykitResolvedPaymentEndpoint
-import to.bitkit.services.PaykitSdkOperationLock.Priority
-import to.bitkit.services.PaykitSdkService
-import to.bitkit.services.PublicEndpointSync
+import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitUsdtLiveRail
+import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
-import kotlin.time.ExperimentalTime
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
-@OptIn(ExperimentalTime::class)
 class PublicPaykitRepoTest : BaseUnitTest() {
     companion object {
-        private const val NOW_MILLIS = 1_000L
-        private const val PUBLIC_BOLT11_EXPIRY_SECONDS = 86_400u
-        private const val PUBLIC_BOLT11 = "lnbcrt1public"
+        private const val INVOICE = "lnbcrt1public"
+        private const val NEW_INVOICE = "lnbcrt1replacement"
+        private const val ADDRESS = "bcrt1qpublicaddress"
+        private const val NEW_ADDRESS = "bcrt1qrotatedaddress"
+        private val PAYMENT_HASH = byteArrayOf(1, 2, 3)
+        private val IDENTITY_BYTES = ByteArray(32) { 1 }
+        private val IDENTITY = checkNotNull(PubkyPublicKeyFormat.fromBytes(IDENTITY_BYTES))
+        private const val USDT_ADDRESS = "0x00000000000000000000000000000000000000aa"
+        private val ONCHAIN = checkNotNull(PaykitBitcoin.onchainIdentifier(ADDRESS))
     }
 
-    private val pubkyRepo = mock<PubkyRepo>()
-    private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
+    private var now = Instant.fromEpochSeconds(1_800_000_000)
+    private val clock = object : Clock {
+        override fun now() = now
+    }
+    private val settings = MutableStateFlow(
+        SettingsData(
+            sharesPublicPaykitEndpoints = true,
+            publicPaykitUsdtEnabled = false,
+        ),
+    )
+    private val nodeEvents = MutableSharedFlow<Event>()
+    private val settingsStore = mock<SettingsStore>()
     private val lightningRepo = mock<LightningRepo>()
     private val coreService = mock<CoreService>()
-    private val paykitSdkService = mock<PaykitSdkService>()
-    private val settingsStore = mock<SettingsStore>()
-    private val clock = mock<Clock>()
-    private val usdtRepo = mock<UsdtRepo> {
-        on { state }.thenReturn(MutableStateFlow(UsdtWalletState()))
-    }
+    private val usdtRepo = mock<UsdtRepo>()
+    private val reservations = mock<PrivatePaykitAddressReservationRepo>()
+    private val pubkyData = MutableStateFlow(PubkyStoreData(legacyPaykitEndpointsRemoved = setOf(IDENTITY)))
+    private val pubkyStore = mock<PubkyStore>()
+    private val pubkyRepo = mock<PubkyRepo>()
+    private val usdtRail = mock<PaykitUsdtLiveRail>()
+    private val wallet = mock<NativeWallet>()
+    private val backupRepo = mock<BackupRepo>()
+    private var held = listOf<PublicEndpoint>()
+    private val isSetupPending = MutableStateFlow(false)
+    private val deletedProfile = MutableStateFlow<String?>(null)
+    private val isProfileUnread = MutableStateFlow(false)
+    private val isWiping = MutableStateFlow(false)
 
-    private val publicKey = MutableStateFlow<String?>("pubkyself")
-    private val isRestoringSession = MutableStateFlow(false)
-    private val settingsFlow = MutableStateFlow(SettingsData())
-
-    private lateinit var sut: PublicPaykitRepo
+    private val sut = PublicPaykitRepo(
+        ioDispatcher = testDispatcher,
+        settingsStore = settingsStore,
+        lightningRepo = lightningRepo,
+        coreService = coreService,
+        usdtRepo = usdtRepo,
+        usdtRail = Lazy { usdtRail },
+        addressReservationRepo = reservations,
+        pubkyStore = pubkyStore,
+        pubkyRepo = Lazy { pubkyRepo },
+        backupRepo = Lazy { backupRepo },
+        clock = clock,
+    )
 
     @Before
-    fun setUp() = test {
-        sut = createRepo()
-        settingsFlow.value = SettingsData(sharesPublicPaykitEndpoints = true, publicPaykitUsdtEnabled = false)
-        publicKey.value = "pubkyself"
-        isRestoringSession.value = false
-
-        whenever(pubkyRepo.publicKey).thenReturn(publicKey)
-        whenever(lightningRepo.needsSparkInvoice(any(), any())).thenReturn(false)
-        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("pubkyself", 0L))
-        whenever(pubkyRepo.isCurrent(any())).thenReturn(true)
-        whenever(pubkyRepo.isRestoringSession).thenReturn(isRestoringSession)
-        whenever(settingsStore.data).thenReturn(settingsFlow)
-        whenever(settingsStore.isPaykitEnabled).thenReturn(MutableStateFlow(true))
-        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(NOW_MILLIS))
-        whenever(paykitSdkService.syncPublicEndpointsWithEpoch(any(), any(), anyOrNull())).thenReturn(syncReport())
-        whenever { addressReservationRepo.currentOrRotatedPublicAddress(any()) }.thenReturn(Result.success("bc1ptest"))
-        doSuspendableAnswer {
-            it.getArgument<suspend (Boolean) -> Unit>(2)(true)
-        }.whenever(addressReservationRepo).withPublicAddressMatch(any(), any(), any())
-        whenever { settingsStore.update(any()) }.thenAnswer {
-            val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
-            settingsFlow.value = transform(settingsFlow.value)
-        }
+    fun setUp() {
         PublicPaykitRepo.lightningRouteHintsValidator = { true }
+        whenever(settingsStore.data).thenReturn(settings)
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(flowOf(true))
+        whenever(pubkyStore.data).thenReturn(pubkyData)
+        whenever(settingsStore.isPubkyProfileMissing).thenReturn(
+            combine(isSetupPending, isProfileUnread, deletedProfile) { isPending, isUnread, deleted ->
+                isPending || isUnread || deleted != null
+            },
+        )
+        whenever(backupRepo.isWiping).thenReturn(isWiping)
+        whenever { settingsStore.update(any()) }.thenAnswer {
+            settings.update(it.getArgument<(SettingsData) -> SettingsData>(0))
+        }
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
+        )
+        whenever(lightningRepo.nodeEvents).thenReturn(nodeEvents)
+        whenever(lightningRepo.canReceive()).thenReturn(true)
+        whenever { lightningRepo.needsSparkInvoice(any(), any()) }.thenReturn(false)
+        whenever { lightningRepo.isSparkInvoice(any(), any()) }.thenReturn(false)
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
+            .thenReturn(Result.success(INVOICE), Result.success(NEW_INVOICE))
+        whenever { coreService.decode(any()) }.thenAnswer { Scanner.Lightning(invoice(it.getArgument(0))) }
+        whenever(usdtRepo.state).thenReturn(MutableStateFlow(UsdtWalletState()))
+        whenever { reservations.currentOrRotatedPublicAddress(any()) }.thenReturn(Result.success(ADDRESS))
+        whenever { wallet.identity() }.thenReturn(IDENTITY_BYTES)
+        whenever { wallet.ownPublicEndpoints() }.thenAnswer { held }
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer {
+            held = it.getArgument(0)
+            PublicationState.Published
+        }
     }
 
     @After
@@ -118,1146 +165,1080 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `implicit private capability is resolved by the SDK while explicit overrides are preserved`() = test {
-        for (enabled in listOf(false, true)) {
-            settingsFlow.value = settingsFlow.value.copy(sharesPrivatePaykitEndpoints = enabled)
-            sut.syncPaykitApp().getOrThrow()
-        }
-        verifyBlocking(paykitSdkService, times(2)) { syncPaykitApp(isNull(), eq(Priority.Ordered)) }
-        sut.syncPaykitApp(privateSharingEnabled = false).getOrThrow()
-        verifyBlocking(paykitSdkService) { syncPaykitApp(false, Priority.Ordered) }
-    }
+    fun `publishes the invoice and the reserved address with bare payloads and no deadline`() = test {
+        sut.syncIfOwed(wallet)
 
-    @Test
-    fun `automatic registry refresh preserves a completed private sharing toggle`() = test {
-        val observed = mutableListOf<List<Boolean>>()
-        for (initiallyEnabled in listOf(false, true)) {
-            settingsFlow.value = settingsFlow.value.copy(sharesPrivatePaykitEndpoints = initiallyEnabled)
-            val sdk = mock<PaykitSdk>()
-            val published = mutableListOf<Boolean>()
-            whenever(sdk.identityStatus())
-                .thenReturn(IdentityStatus("pubkyself", PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
-            whenever(sdk.publishPaykitApp(any(), any())).thenAnswer {
-                published += it.getArgument<PaykitAppCapabilities>(1).privatePayments
-                mock<PaykitAppRegistry>()
-            }
-            val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = settingsStore) { sdk }
-            val repo = createRepo(paykitSdkService = service)
-            val validationEntered = CompletableDeferred<Unit>()
-            val resumeValidation = CompletableDeferred<Unit>()
-            var firstValidation = true
-            val refresh = async {
-                repo.syncPaykitApp(canSync = {
-                    if (firstValidation) {
-                        firstValidation = false
-                        validationEntered.complete(Unit)
-                        resumeValidation.await()
-                    }
-                    true
-                }).getOrThrow()
-            }
-            validationEntered.await()
-            settingsFlow.value = settingsFlow.value.copy(sharesPrivatePaykitEndpoints = !initiallyEnabled)
-            service.syncPaykitApp(privatePaymentsEnabled = !initiallyEnabled)
-            resumeValidation.complete(Unit)
-            refresh.await()
-            observed += published.toList()
-        }
-        assertEquals(listOf(listOf(true, true), listOf(false, false)), observed)
-    }
-
-    @Test
-    fun `zero contact registry failures retry the private capability without publishing endpoints`() = test {
-        val privateRepo = mock<PrivatePaykitRepo>()
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("pubkyself", 0L))
-        whenever(pubkyRepo.isCurrent(any())).thenReturn(true)
-        whenever(privateRepo.hasPrivatePaymentAccess()).thenReturn(true)
-        whenever(privateRepo.isProfileDeletionInProgress).thenReturn(MutableStateFlow(false))
-        whenever(privateRepo.enableSharingAndPrepareSavedContacts(any<() -> Collection<String>>(), any()))
-            .thenReturn(Result.success(Unit))
-        whenever(privateRepo.disableSharingAndPruneUnsavedContactState(any<Collection<String>>(), any()))
-            .thenReturn(Result.success(Unit))
-        val sharing = ContactPaymentSettingsRepo(settingsStore, sut, privateRepo, pubkyRepo, testDispatcher)
-        var registryAvailable = false
-        whenever(paykitSdkService.syncPaykitApp(anyOrNull(), any())).doSuspendableAnswer {
-            if (!registryAvailable) throw AppError("registry unavailable")
-            Unit
-        }
-        whenever(paykitSdkService.syncPaykitApp(anyOrNull(), any(), any())).doSuspendableAnswer {
-            val admission = it.getArgument<suspend () -> Boolean>(2)
-            if (!admission()) return@doSuspendableAnswer false
-            if (!registryAvailable) throw AppError("registry unavailable")
-            true
-        }
-        for (privateEnabled in listOf(false, true)) {
-            registryAvailable = false
-            settingsFlow.value = SettingsData(sharesPrivatePaykitEndpoints = privateEnabled)
-
-            assertTrue(sharing.setEnabled(privateEnabled).isFailure)
-            assertTrue(settingsFlow.value.publicPaykitCleanupPending)
-            assertFalse(settingsFlow.value.sharesPublicPaykitEndpoints)
-            assertEquals(privateEnabled, settingsFlow.value.sharesPrivatePaykitEndpoints)
-
-            registryAvailable = true
-            clearInvocations(paykitSdkService)
-            val signIn = checkNotNull(pubkyRepo.currentSignIn())
-            sut.syncPublishedEndpoints(false, Priority.Ordered) { pubkyRepo.isCurrent(signIn) }.getOrThrow()
-
-            verifyBlocking(paykitSdkService) {
-                syncPaykitApp(isNull(), eq(Priority.Ordered), any())
-            }
-            verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(eq(emptyList()), any(), anyOrNull()) }
-            assertFalse(settingsFlow.value.publicPaykitCleanupPending)
-            assertFalse(settingsFlow.value.sharesPublicPaykitEndpoints)
-        }
-        verifyNoInteractions(addressReservationRepo, lightningRepo)
-    }
-
-    @Test
-    fun `syncCurrentPublishedEndpoints configures SDK public endpoints`() = test {
-        stubPublicInvoice("lnbc1public", byteArrayOf(1, 2, 3))
-
-        val result = sut.syncCurrentPublishedEndpoints()
-
-        assertTrue(result.isSuccess)
-        assertEquals("lnbc1public", settingsFlow.value.publicPaykitBolt11)
-        assertEquals("010203", settingsFlow.value.publicPaykitBolt11PaymentHash)
-
-        val captor = argumentCaptor<List<Endpoint>>()
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
+        val offer = listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE), PublicEndpoint(ONCHAIN, ADDRESS))
+        verify(wallet).setPublicEndpoints(eq(offer), isNull())
+        verify(reservations).currentOrRotatedPublicAddress(IDENTITY)
+        assertEquals(INVOICE, settings.value.publicPaykitBolt11)
+        assertEquals(PAYMENT_HASH.toHex(), settings.value.publicPaykitBolt11PaymentHash)
         assertEquals(
-            listOf(MethodId.Bolt11, MethodId.P2tr),
-            captor.firstValue.map { it.methodId },
+            now.toEpochMilliseconds() + 24.hours.inWholeMilliseconds,
+            settings.value.publicPaykitBolt11ExpiresAtMillis,
         )
     }
 
     @Test
-    fun `busy publication admission retains paid invalidation for foreground retry`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitOnchainEnabled = false,
-            publicPaykitUsdtEnabled = false,
-            publicPaykitBolt11 = "lnbc1paid",
-            publicPaykitBolt11PaymentHash = "010203",
-            publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
-        )
-        stubPublicInvoice("lnbc1replacement", byteArrayOf(4, 5, 6))
-        var admissionAttempted = false
-        sut.refreshPublishedBolt11ForPayment("010203", admitPublication = {
-            admissionAttempted = true
-            assertEquals("", settingsFlow.value.publicPaykitBolt11)
-            assertTrue(settingsFlow.value.publicPaykitCleanupPending)
-        }).getOrThrow()
+    fun `publishes only the payment options the settings share`() = test {
+        settings.update { it.copy(publicPaykitLightningEnabled = false) }
 
-        assertTrue(admissionAttempted)
-        verifyNoInteractions(paykitSdkService, addressReservationRepo)
-        verifyBlocking(lightningRepo, never()) { createInvoice(null, "", PUBLIC_BOLT11_EXPIRY_SECONDS) }
-        sut.syncCurrentPublishedEndpoints().getOrThrow()
-        assertEquals("lnbc1replacement", settingsFlow.value.publicPaykitBolt11)
-        assertFalse(settingsFlow.value.publicPaykitCleanupPending)
+        sut.syncIfOwed(wallet)
+
+        verify(wallet).setPublicEndpoints(eq(listOf(PublicEndpoint(ONCHAIN, ADDRESS))), isNull())
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
     }
 
     @Test
-    fun `paid invalidation queued on IO cannot capture a replacement sign in`() = test {
-        var signIn = PubkySignIn("same-public-key", 0L)
-        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn }
-        whenever(pubkyRepo.isCurrent(any())).thenAnswer { it.getArgument<PubkySignIn>(0) == signIn }
-        val replacement = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitBolt11 = "lnbc1replacement",
-            publicPaykitBolt11PaymentHash = "same-hash",
-        )
-        settingsFlow.value = replacement
-        val repo = createRepo(ioDispatcher = StandardTestDispatcher(testScheduler))
-        val pending = async(start = CoroutineStart.UNDISPATCHED) {
-            repo.refreshPublishedBolt11ForPayment("same-hash", admitPublication = { it() })
-        }
-        signIn = PubkySignIn("same-public-key", 1L)
-        pending.await().getOrThrow()
+    fun `withdraws with an empty set when sharing is off`() = test {
+        held = listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
+        settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
 
-        assertEquals(replacement, settingsFlow.value)
-        verifyNoInteractions(paykitSdkService, addressReservationRepo)
+        sut.syncIfOwed(wallet)
+
+        verify(wallet).setPublicEndpoints(eq(emptyList()), isNull())
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
     }
 
     @Test
-    fun `paid invalidation checks the current hash at the persisted settings update`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitBolt11 = "lnbc1paid",
-            publicPaykitBolt11PaymentHash = "paid",
-        )
-        val newer = settingsFlow.value.copy(publicPaykitBolt11 = "lnbc1newer", publicPaykitBolt11PaymentHash = "newer")
-        whenever { settingsStore.update(any()) }.thenAnswer {
-            settingsFlow.value = it.getArgument<(SettingsData) -> SettingsData>(0)(newer)
-        }
-        sut.refreshPublishedBolt11ForPayment("paid", canPublish = { false }, admitPublication = { it() }).getOrThrow()
+    fun `a profile still being set up publishes nothing`() = test {
+        isSetupPending.value = true
 
-        assertEquals(newer, settingsFlow.value)
-        verifyNoInteractions(paykitSdkService, addressReservationRepo)
+        sut.syncIfOwed(wallet)
+
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+        assertTrue(held.isEmpty())
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
     }
 
     @Test
-    fun `deferred paid invoice replacement clears the cache before publication resumes`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitOnchainEnabled = false,
-            publicPaykitUsdtEnabled = false,
-            publicPaykitBolt11 = "lnbc1paid",
-            publicPaykitBolt11PaymentHash = "010203",
-            publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
-        )
-        stubPublicInvoice("lnbc1replacement", byteArrayOf(4, 5, 6))
+    fun `a profile found missing between two reads publishes nothing`() = test {
+        isSetupPending.value = true
+        // One edit changes both, so a read before it and one after it see neither.
+        whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(flowOf(false))
+        whenever(settingsStore.isPubkyProfileUnread).thenReturn(flowOf(false))
 
-        sut.refreshPublishedBolt11ForPayment(
-            "unrelated",
-            canPublish = { false },
-            admitPublication = { it() }
-        ).getOrThrow()
-        assertEquals("lnbc1paid", settingsFlow.value.publicPaykitBolt11)
-        sut.refreshPublishedBolt11ForPayment("010203", canPublish = { false }, admitPublication = { it() }).getOrThrow()
-        assertEquals("", settingsFlow.value.publicPaykitBolt11)
-        assertEquals("", settingsFlow.value.publicPaykitBolt11PaymentHash)
-        verifyNoInteractions(paykitSdkService)
+        sut.syncIfOwed(wallet)
 
-        sut.syncCurrentPublishedEndpoints().getOrThrow()
-        val endpoints = argumentCaptor<List<Endpoint>>()
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(endpoints.capture(), any(), anyOrNull()) }
-        assertEquals("lnbc1replacement", endpoints.firstValue.single().value)
-        assertEquals("040506", settingsFlow.value.publicPaykitBolt11PaymentHash)
+        assertTrue(held.isEmpty())
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
     }
 
     @Test
-    fun `paid invoice refresh leaves metadata intact when its receive session ends before clearing`() = test {
-        val invoiceSettings = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitBolt11 = "lnbc1paid",
-            publicPaykitBolt11PaymentHash = "010203",
-            publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
-        )
-        settingsFlow.value = invoiceSettings
-        var isReceiveSessionCurrent = true
-        whenever(settingsStore.update(any())).doSuspendableAnswer {
-            isReceiveSessionCurrent = false
-            settingsFlow.value = it.getArgument<(SettingsData) -> SettingsData>(0)(settingsFlow.value)
-        }
+    fun `a profile this wallet deleted withdraws what it published and publishes nothing`() = test {
+        sut.syncIfOwed(wallet)
+        deletedProfile.value = "pubky"
 
-        sut.refreshPublishedBolt11ForPayment(
-            "010203",
-            isStillCurrent = { isReceiveSessionCurrent },
-            admitPublication = { it() },
-        ).getOrThrow()
+        sut.syncIfOwed(wallet)
 
-        assertEquals(invoiceSettings, settingsFlow.value)
-        verifyNoInteractions(paykitSdkService)
+        verify(wallet).setPublicEndpoints(eq(emptyList()), isNull())
     }
 
     @Test
-    fun `paid public invoice replacement checks deletion after invoice preparation`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitOnchainEnabled = false,
-            publicPaykitUsdtEnabled = false,
-            publicPaykitBolt11 = "lnbc1paid",
-            publicPaykitBolt11PaymentHash = "010203",
-            publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
-        )
-        stubPublicInvoice("lnbc1replacement", byteArrayOf(4, 5, 6))
-        val invoiceStarted = CompletableDeferred<Unit>()
-        val resumeInvoice = CompletableDeferred<Unit>()
-        whenever(lightningRepo.createInvoice(null, "", PUBLIC_BOLT11_EXPIRY_SECONDS, true)).doSuspendableAnswer {
-            invoiceStarted.complete(Unit)
-            resumeInvoice.await()
-            Result.success("lnbc1replacement")
-        }
-        var deleting = false
-        val replacement = async {
-            sut.refreshPublishedBolt11ForPayment(
-                "010203",
-                canPublish = { !deleting },
-                admitPublication = { it() }
-            ).getOrThrow()
-        }
-        invoiceStarted.await()
-        assertEquals("", settingsFlow.value.publicPaykitBolt11PaymentHash)
-        deleting = true
-        resumeInvoice.complete(Unit)
-        replacement.await()
+    fun `nothing is shared before it is known whether there is a profile, and then at once`() = test {
+        isProfileUnread.value = true
+        val following = launch { sut.followSharing(wallet) }
+        sut.syncIfOwed(wallet)
+        assertEquals(emptyList(), held)
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
 
-        verifyBlocking(paykitSdkService, never()) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
-        assertTrue(settingsFlow.value.publicPaykitCleanupPending)
-        deleting = false
-        sut.syncCurrentPublishedEndpoints().getOrThrow()
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
-        assertFalse(settingsFlow.value.publicPaykitCleanupPending)
+        isProfileUnread.value = false
+        assertTrue(held.isNotEmpty())
+        following.cancel()
     }
 
     @Test
-    fun `public publication rechecks admission after identity lookup without cancelling admitted writes`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitLightningEnabled = false,
-            publicPaykitUsdtEnabled = false,
-        )
-        publicKey.value = null
-        val identityStarted = CompletableDeferred<Unit>()
-        val resumeIdentity = CompletableDeferred<Unit>()
-        whenever(pubkyRepo.currentPublicKey()).doSuspendableAnswer {
-            identityStarted.complete(Unit)
-            resumeIdentity.await()
-            Result.success("pubkyself")
-        }
-        var deleting = false
-        val preparation = async { sut.syncCurrentPublishedEndpoints(canPublish = { !deleting }) }
-        identityStarted.await()
-        deleting = true
-        resumeIdentity.complete(Unit)
-        preparation.await().getOrThrow()
-        verifyBlocking(paykitSdkService, never()) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
+    fun `a wipe under way publishes nothing`() = test {
+        isWiping.value = true
 
-        publicKey.value = "pubkyself"
-        deleting = false
-        val writeStarted = CompletableDeferred<Unit>()
-        val resumeWrite = CompletableDeferred<Unit>()
-        whenever(paykitSdkService.syncPublicEndpointsWithEpoch(any(), any(), anyOrNull())).doSuspendableAnswer {
-            writeStarted.complete(Unit)
-            resumeWrite.await()
-            syncReport()
-        }
-        val admittedWrite = async { sut.syncCurrentPublishedEndpoints(canPublish = { !deleting }) }
-        writeStarted.await()
-        deleting = true
-        resumeWrite.complete(Unit)
-        admittedWrite.await().getOrThrow()
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
+        sut.syncIfOwed(wallet)
+
+        verify(wallet, never()).setPublicEndpoints(any(), anyOrNull())
     }
 
     @Test
-    fun `paid public invoice replacement stays pending after failure until an admitted retry succeeds`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitLightningEnabled = false,
-            publicPaykitUsdtEnabled = false,
-            publicPaykitBolt11PaymentHash = "paid",
-        )
-        var offline = true
-        whenever(paykitSdkService.syncPublicEndpointsWithEpoch(any(), any(), anyOrNull())).thenAnswer {
-            if (offline) throw AppError("offline")
-            syncReport()
-        }
-        assertTrue(sut.refreshPublishedBolt11ForPayment("paid", admitPublication = { it() }).isFailure)
-        assertEquals("", settingsFlow.value.publicPaykitBolt11PaymentHash)
-        assertTrue(settingsFlow.value.publicPaykitCleanupPending)
+    fun `a profile deleted remotely withdraws at the next receive`() = test {
+        sut.syncIfOwed(wallet)
+        isSetupPending.value = true
 
-        sut.syncCurrentPublishedEndpoints(canPublish = { false }).getOrThrow()
-        assertTrue(settingsFlow.value.publicPaykitCleanupPending)
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
-        offline = false
-        sut.syncCurrentPublishedEndpoints().getOrThrow()
-        assertFalse(settingsFlow.value.publicPaykitCleanupPending)
-        verifyBlocking(paykitSdkService, times(2)) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
+        sut.syncIfOwed(wallet)
+
+        verify(wallet).setPublicEndpoints(eq(emptyList()), isNull())
     }
 
     @Test
-    fun `SDK admission skip keeps public invoice replacement pending`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitLightningEnabled = false,
-            publicPaykitUsdtEnabled = false,
-            publicPaykitCleanupPending = true,
-        )
-        lateinit var admission: suspend () -> Boolean
-        whenever(paykitSdkService.syncPublicEndpointsWithEpoch(any(), any(), anyOrNull())).thenAnswer {
-            admission = it.getArgument(1)
-            null
-        }
-        var canPublish = true
-        sut.syncCurrentPublishedEndpoints(canPublish = { canPublish }).getOrThrow()
+    fun `a withdrawn offer's invoice coming due runs no pass`() = test {
+        sut.syncIfOwed(wallet)
+        isSetupPending.value = true
+        sut.syncIfOwed(wallet)
+        now += 23.hours + 31.minutes
 
-        assertTrue(settingsFlow.value.publicPaykitCleanupPending)
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
-        assertTrue(admission())
-        canPublish = false
-        assertFalse(admission())
+        sut.syncIfOwed(wallet)
+
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
     }
 
     @Test
-    fun `admitted public publication cannot acknowledge a later paid invoice invalidation`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitOnchainEnabled = false,
-            publicPaykitUsdtEnabled = false,
-            publicPaykitBolt11 = "lnbc1paid",
-            publicPaykitBolt11PaymentHash = "010203",
-            publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
-        )
-        stubPublicInvoice("lnbc1paid", byteArrayOf(1, 2, 3))
-        val writeStarted = CompletableDeferred<Unit>()
-        val resumeWrite = CompletableDeferred<Unit>()
-        whenever(paykitSdkService.syncPublicEndpointsWithEpoch(any(), any(), anyOrNull())).doSuspendableAnswer {
-            writeStarted.complete(Unit)
-            resumeWrite.await()
-            syncReport()
-        }
-        val publication = async { sut.syncCurrentPublishedEndpoints() }
-        writeStarted.await()
-        sut.refreshPublishedBolt11ForPayment("010203", canPublish = { false }, admitPublication = { it() }).getOrThrow()
-        resumeWrite.complete(Unit)
-        publication.await().getOrThrow()
-
-        assertEquals("", settingsFlow.value.publicPaykitBolt11PaymentHash)
-        assertTrue(settingsFlow.value.publicPaykitCleanupPending)
-    }
-
-    @Test
-    fun `older publication after an acknowledged replacement keeps the replacement pending`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitOnchainEnabled = false,
-            publicPaykitUsdtEnabled = false,
-            publicPaykitBolt11 = "lnbc1paid",
-            publicPaykitBolt11PaymentHash = "010203",
-            publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
-        )
-        stubPublicInvoice("lnbc1replacement", byteArrayOf(4, 5, 6))
-        val appSyncStarted = CompletableDeferred<Unit>()
-        val resumeAppSync = CompletableDeferred<Unit>()
-        whenever(paykitSdkService.syncPaykitApp(anyOrNull(), any(), any())).doSuspendableAnswer {
-            appSyncStarted.complete(Unit)
-            resumeAppSync.await()
-            true
-        }
-        val older = async { sut.syncCurrentPublishedEndpoints() }
-        appSyncStarted.await()
-        sut.refreshPublishedBolt11ForPayment("010203", admitPublication = { it() }).getOrThrow()
-        assertEquals("lnbc1replacement", settingsFlow.value.publicPaykitBolt11)
-        assertFalse(settingsFlow.value.publicPaykitCleanupPending)
-        resumeAppSync.complete(Unit)
-        older.await().getOrThrow()
-
-        val endpoints = argumentCaptor<List<Endpoint>>()
-        verifyBlocking(paykitSdkService, times(2)) {
-            syncPublicEndpointsWithEpoch(endpoints.capture(), any(), anyOrNull())
-        }
-        assertEquals(listOf("lnbc1replacement", "lnbc1paid"), endpoints.allValues.map { it.single().value })
-        assertTrue(settingsFlow.value.publicPaykitCleanupPending)
-        sut.syncCurrentPublishedEndpoints().getOrThrow()
-        verifyBlocking(paykitSdkService, times(3)) {
-            syncPublicEndpointsWithEpoch(endpoints.capture(), any(), anyOrNull())
-        }
-        assertEquals("lnbc1replacement", endpoints.lastValue.single().value)
-        assertFalse(settingsFlow.value.publicPaykitCleanupPending)
-    }
-
-    @Test
-    fun `older onchain publication after an acknowledged rotation keeps the replacement pending`() = test {
-        for (cancelAfterAdmission in listOf(false, true)) {
-            clearInvocations(paykitSdkService)
-            settingsFlow.value = SettingsData(
-                sharesPublicPaykitEndpoints = true,
-                publicPaykitLightningEnabled = false,
-                publicPaykitOnchainEnabled = true,
-                publicPaykitUsdtEnabled = false,
-                publicPaykitCleanupPending = true,
-            )
-            var reservedAddress = "bc1qpublic"
-            doSuspendableAnswer {
-                Result.success(reservedAddress)
-            }.whenever(addressReservationRepo).currentOrRotatedPublicAddress(eq("pubkyself"))
-            doSuspendableAnswer {
-                it.getArgument<suspend (Boolean) -> Unit>(2)(it.getArgument<String>(1) == reservedAddress)
-            }.whenever(addressReservationRepo).withPublicAddressMatch(eq("pubkyself"), any(), any())
-            val appSyncStarted = CompletableDeferred<Unit>()
-            val resumeAppSync = CompletableDeferred<Unit>()
-            val writeStarted = CompletableDeferred<Unit>()
-            val resumeWrite = CompletableDeferred<Unit>()
-            var remoteAddress: String? = null
-            doSuspendableAnswer {
-                val address = it.getArgument<List<Endpoint>>(0).single().value
-                if (cancelAfterAdmission && address == "bc1qpublic") {
-                    withContext(NonCancellable) {
-                        writeStarted.complete(Unit)
-                        resumeWrite.await()
-                        remoteAddress = address
-                    }
-                    currentCoroutineContext().ensureActive()
-                } else {
-                    remoteAddress = address
-                }
-                syncReport()
-            }.whenever(paykitSdkService).syncPublicEndpointsWithEpoch(any(), any(), anyOrNull())
-            whenever(paykitSdkService.syncPaykitApp(anyOrNull(), any(), any())).doSuspendableAnswer {
-                if (!appSyncStarted.isCompleted) {
-                    appSyncStarted.complete(Unit)
-                    resumeAppSync.await()
-                }
-                true
-            }
-            val older = async { sut.syncCurrentPublishedEndpoints().getOrThrow() }
-            appSyncStarted.await()
-            reservedAddress = "bc1qrotated"
-            sut.syncCurrentPublishedEndpoints().getOrThrow()
-            assertFalse(settingsFlow.value.publicPaykitCleanupPending)
-            resumeAppSync.complete(Unit)
-            if (cancelAfterAdmission) {
-                writeStarted.await()
-                older.cancel()
-                resumeWrite.complete(Unit)
-                assertFailsWith<CancellationException> { older.await() }
-            } else {
-                older.await()
-            }
-
-            val endpoints = argumentCaptor<List<Endpoint>>()
-            verifyBlocking(paykitSdkService, times(2)) {
-                syncPublicEndpointsWithEpoch(endpoints.capture(), any(), anyOrNull())
-            }
-            assertEquals(listOf("bc1qrotated", "bc1qpublic"), endpoints.allValues.map { it.single().value })
-            assertTrue(endpoints.allValues.all { it.single().methodId == MethodId.P2wpkh })
-            assertEquals("bc1qpublic", remoteAddress)
-            assertTrue(settingsFlow.value.publicPaykitCleanupPending)
-            sut.syncCurrentPublishedEndpoints().getOrThrow()
-            verifyBlocking(paykitSdkService, times(3)) {
-                syncPublicEndpointsWithEpoch(endpoints.capture(), any(), anyOrNull())
-            }
-            assertEquals("bc1qrotated", endpoints.lastValue.single().value)
-            assertEquals("bc1qrotated", remoteAddress)
-            assertFalse(settingsFlow.value.publicPaykitCleanupPending)
-            verifyNoInteractions(lightningRepo, coreService)
-        }
-    }
-
-    @Test
-    fun `public address preparation and acknowledgement retain their original sign in`() = test {
-        for (boundary in listOf("reservation", "acknowledgement")) {
-            clearInvocations(paykitSdkService)
-            val original = PubkySignIn("pubkyself", 0L)
-            var signIn = original
-            whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn }
-            whenever(pubkyRepo.isCurrent(any())).thenAnswer { it.getArgument<PubkySignIn>(0) === signIn }
-            settingsFlow.value = SettingsData(
-                sharesPublicPaykitEndpoints = true,
-                publicPaykitLightningEnabled = false,
-                publicPaykitUsdtEnabled = false,
-            )
-            val entered = CompletableDeferred<Unit>()
-            val release = CompletableDeferred<Unit>()
-            var acknowledging = false
-            doSuspendableAnswer {
-                assertEquals(original.publicKey, it.getArgument<String>(0))
-                if (boundary == "reservation") {
-                    entered.complete(Unit)
-                    release.await()
-                }
-                Result.success("bc1qpublic")
-            }.whenever(addressReservationRepo).currentOrRotatedPublicAddress(any())
-            doSuspendableAnswer {
-                assertEquals(original.publicKey, it.getArgument<String>(0))
-                acknowledging = true
-                it.getArgument<suspend (Boolean) -> Unit>(2)(true)
-            }.whenever(addressReservationRepo).withPublicAddressMatch(any(), any(), any())
-            doSuspendableAnswer {
-                if (acknowledging) {
-                    entered.complete(Unit)
-                    release.await()
-                }
-                settingsFlow.value = it.getArgument<(SettingsData) -> SettingsData>(0)(settingsFlow.value)
-            }.whenever(settingsStore).update(any())
-            val publication = async { sut.syncCurrentPublishedEndpoints() }
-            entered.await()
-            signIn = PubkySignIn(if (boundary == "reservation") "replacement" else original.publicKey, 1L)
-            val replacement = settingsFlow.value.copy(
-                publicPaykitBolt11 = "replacement invoice",
-                publicPaykitCleanupPending = boundary == "acknowledgement",
-            )
-            settingsFlow.value = replacement
-            release.complete(Unit)
-            publication.await().getOrThrow()
-
-            assertEquals(replacement, settingsFlow.value, boundary)
-            verifyBlocking(paykitSdkService, times(if (boundary == "reservation") 0 else 1)) {
-                syncPublicEndpointsWithEpoch(any(), any(), anyOrNull())
-            }
-        }
-    }
-
-    @Test
-    fun `cancelled public address preparation restores repair after reservation delivery`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitLightningEnabled = false,
-            publicPaykitUsdtEnabled = false,
-            publicPaykitCleanupPending = true,
-        )
-        whenever(addressReservationRepo.currentOrRotatedPublicAddress(any())).doSuspendableAnswer {
-            settingsFlow.value = settingsFlow.value.copy(publicPaykitCleanupPending = false)
-            currentCoroutineContext().cancel()
-            Result.success("bc1qrotated")
-        }
-        val publication = async { sut.syncCurrentPublishedEndpoints() }
-
-        assertFailsWith<CancellationException> { publication.await() }
-        assertTrue(settingsFlow.value.publicPaykitCleanupPending)
-        verifyNoInteractions(paykitSdkService)
-    }
-
-    @Test
-    fun `automatic refresh reuses matching endpoints after setup acknowledgement`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitLightningEnabled = false,
-            publicPaykitUsdtEnabled = false,
-        )
-        val entered = CompletableDeferred<Unit>()
+    fun `a wipe begun while the invoice is made publishes nothing`() = test {
+        val making = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        doSuspendableAnswer {
-            if (!entered.isCompleted) {
-                entered.complete(Unit)
-                release.await()
-            }
-            it.getArgument<suspend (Boolean) -> Unit>(2)(true)
-        }.whenever(addressReservationRepo).withPublicAddressMatch(any(), any(), any())
-        val published = syncReport()
-        whenever(paykitSdkService.syncPublicEndpointsWithEpoch(any(), any(), anyOrNull())).thenReturn(published)
-        val first = async { sut.syncPublishedEndpoints(publish = true) }
-        entered.await()
-        val later = async { sut.syncCurrentPublishedEndpoints() }
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
+            making.complete(Unit)
+            release.await()
+            Result.success(INVOICE)
+        }
+        val pass = launch { sut.syncIfOwed(wallet) }
+        making.await()
 
-        assertFalse(later.isCompleted)
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
+        isWiping.value = true
         release.complete(Unit)
-        first.await().getOrThrow()
-        later.await().getOrThrow()
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(any(), any(), eq(published)) }
-        assertFalse(settingsFlow.value.publicPaykitCleanupPending)
-        sut.syncCurrentPublishedEndpoints().getOrThrow()
-        verifyBlocking(paykitSdkService, times(2)) { syncPublicEndpointsWithEpoch(any(), any(), isNull()) }
-        assertFalse(settingsFlow.value.publicPaykitCleanupPending)
+        pass.join()
+
+        assertEquals("", settings.value.publicPaykitBolt11)
+        verify(wallet, never()).setPublicEndpoints(any(), anyOrNull())
     }
 
     @Test
-    fun `overlapping refresh can reuse a paid invoice replacement after acknowledgement`() = test {
-        for (cancelBeforeAcknowledgement in listOf(false, true)) {
-            sut = createRepo()
-            clearInvocations(paykitSdkService)
-            settingsFlow.value = SettingsData(
-                sharesPublicPaykitEndpoints = true,
-                publicPaykitUsdtEnabled = false,
-                publicPaykitBolt11 = "lnbc1paid",
-                publicPaykitBolt11PaymentHash = "010203",
-                publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
-            )
-            stubPublicInvoice("lnbc1replacement", byteArrayOf(4, 5, 6))
-            val published = syncReport()
-            whenever(paykitSdkService.syncPublicEndpointsWithEpoch(any(), any(), anyOrNull())).thenReturn(published)
-            val entered = CompletableDeferred<Unit>()
-            val release = CompletableDeferred<Unit>()
-            doSuspendableAnswer {
-                if (entered.complete(Unit)) release.await()
-                it.getArgument<suspend (Boolean) -> Unit>(2)(true)
-            }.whenever(addressReservationRepo).withPublicAddressMatch(any(), any(), any())
+    fun `offers again only when something asked for it`() = test {
+        sut.syncIfOwed(wallet)
+        sut.syncIfOwed(wallet)
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
 
-            val paid = async { sut.refreshPublishedBolt11ForPayment("010203", admitPublication = { it() }) }
-            entered.await()
-            val refresh = async { sut.syncCurrentPublishedEndpoints() }
-            assertFalse(refresh.isCompleted)
-            if (cancelBeforeAcknowledgement) {
-                paid.cancelAndJoin()
-            } else {
-                release.complete(Unit)
-                paid.await().getOrThrow()
-            }
-            refresh.await().getOrThrow()
+        // Only Paykit knows whether the homeserver holds an unchanged offer.
+        sut.requestSync()
+        sut.syncIfOwed(wallet)
+        sut.syncIfOwed(wallet)
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
+    }
 
-            if (cancelBeforeAcknowledgement) {
-                verifyBlocking(paykitSdkService, times(2)) { syncPublicEndpointsWithEpoch(any(), any(), isNull()) }
-            } else {
-                verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(any(), any(), isNull()) }
-                verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(any(), any(), eq(published)) }
+    @Test
+    fun `reuses the cached invoice and replaces it within the refresh window`() = test {
+        sut.syncIfOwed(wallet)
+        now += 23.hours
+        sut.syncIfOwed(wallet)
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+
+        now += 31.minutes
+        sut.syncIfOwed(wallet)
+
+        verify(wallet).setPublicEndpoints(
+            eq(listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, NEW_INVOICE), PublicEndpoint(ONCHAIN, ADDRESS))),
+            isNull(),
+        )
+        assertEquals(NEW_INVOICE, settings.value.publicPaykitBolt11)
+    }
+
+    @Test
+    fun `replaces the published invoice once it is paid`() = test {
+        val job = launch { sut.watchReceipts() }
+        sut.syncIfOwed(wallet)
+        assertEquals(INVOICE, settings.value.publicPaykitBolt11)
+        nodeEvents.emit(mock<Event.PaymentReceived> { on { paymentHash } doReturn PAYMENT_HASH.toHex() })
+
+        assertEquals("", settings.value.publicPaykitBolt11)
+        sut.syncIfOwed(wallet)
+        assertEquals(NEW_INVOICE, settings.value.publicPaykitBolt11)
+        job.cancel()
+    }
+
+    @Test
+    fun `keeps the sync owed until the record is published`() = test {
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenReturn(PublicationState.AwaitingRecord)
+
+        sut.syncIfOwed(wallet)
+        sut.syncIfOwed(wallet)
+
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
+    }
+
+    @Test
+    fun `an edit refused until the signer renews the app stays owed until after a later receive`() = test {
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.RetryLater(failure("record_renewal_refused")) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Published
             }
-            assertEquals("lnbc1replacement", settingsFlow.value.publicPaykitBolt11)
-            assertFalse(settingsFlow.value.publicPaykitCleanupPending)
+
+        repeat(2) { sut.syncIfOwed(wallet) }
+
+        assertTrue(held.isNotEmpty())
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
+        verify(wallet, never()).receive()
+    }
+
+    @Test
+    fun `an edit refused while a record read is owed stays owed until after a later receive`() = test {
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.RetryLater(failure("record_read_owed")) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Published
+            }
+
+        sut.syncIfOwed(wallet)
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+        assertTrue(held.isEmpty())
+
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isNotEmpty())
+        verify(wallet, never()).receive()
+    }
+
+    @Test
+    fun `a notice whose withdrawal is refused while a record read is owed waits for a later receive`() = test {
+        whenever { wallet.removePublicEndpoint(any()) }
+            .thenAnswer { throw WalletException.RetryLater(failure("record_read_owed")) }
+            .thenReturn(PublicationState.Published)
+        val notice = notice(withdrawn = listOf(ONCHAIN))
+
+        assertFailsWith<WalletException.RetryLater> { sut.handleNotice(wallet, notice) }
+        verify(wallet, times(1)).removePublicEndpoint(ONCHAIN)
+        verify(wallet, never()).acknowledgeNotice(any())
+
+        assertTrue(sut.handleNotice(wallet, notice))
+        verify(wallet).acknowledgeNotice("notice-1")
+        verify(wallet, never()).receive()
+    }
+
+    @Test
+    fun `keeps a pending change without sending it again`() = test {
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.NeedsUser(failure("public_endpoint_change_pending")) }
+
+        sut.syncIfOwed(wallet)
+        sut.syncIfOwed(wallet)
+
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+        val pending = failure("public_endpoint_change_pending")
+        assertTrue(PublicPaykitRepo.isChangePending(WalletException.Recovery(pending)))
+        assertTrue(PublicPaykitRepo.isChangePending(WalletException.RetryLater(pending)))
+        assertFalse(PublicPaykitRepo.isChangePending(WalletException.NeedsUser(failure("not_now"))))
+    }
+
+    @Test
+    fun `a change Paykit reports unpublished is offered again`() = test {
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.NeedsUser(failure("public_endpoint_change_pending")) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Published
+            }
+        sut.syncIfOwed(wallet)
+
+        sut.handleNotice(wallet, notice(withdrawn = emptyList()))
+        sut.syncIfOwed(wallet)
+
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
+        assertTrue(held.isNotEmpty())
+    }
+
+    @Test
+    fun `a teardown withdraws although an earlier withdrawal still waits for its signing`() = test {
+        held = listOf(PublicEndpoint(ONCHAIN, ADDRESS))
+        settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.NeedsUser(failure("public_endpoint_change_pending")) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Published
+            }
+        sut.syncIfOwed(wallet)
+
+        sut.withdraw(wallet)
+
+        assertTrue(held.isEmpty())
+        assertTrue(sut.isTakenDown)
+    }
+
+    @Test
+    fun `an open after a pending change offers afresh`() = test {
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.NeedsUser(failure("public_endpoint_change_pending")) }
+        sut.syncIfOwed(wallet)
+
+        sut.resume()
+        sut.syncIfOwed(wallet)
+
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
+    }
+
+    @Test
+    fun `withdraws again what an unpublished change withdrew, then acknowledges`() = test {
+        val notice = notice(withdrawn = listOf(PaykitBitcoin.LIGHTNING_BOLT11, ONCHAIN))
+
+        assertTrue(sut.handleNotice(wallet, notice))
+
+        val order = inOrder(wallet)
+        order.verify(wallet).removePublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11)
+        order.verify(wallet).removePublicEndpoint(ONCHAIN)
+        order.verify(wallet).acknowledgeNotice("notice-1")
+    }
+
+    @Test
+    fun `leaves the notice unacknowledged when a withdrawal fails`() = test {
+        whenever { wallet.removePublicEndpoint(any()) }.thenAnswer {
+            throw WalletException.NeedsUser(failure("usage"))
         }
+
+        runSuspendCatching { sut.handleNotice(wallet, notice(withdrawn = listOf(ONCHAIN))) }
+
+        verify(wallet, never()).acknowledgeNotice(any())
     }
 
     @Test
-    fun `publication acknowledged after a separate endpoint change stays pending`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitLightningEnabled = false,
-            publicPaykitUsdtEnabled = false,
-        )
-        var epoch = 0L
-        whenever(paykitSdkService.publicEndpointSyncEpoch()).thenAnswer { epoch }
-        val acknowledgeEntered = CompletableDeferred<Unit>()
-        val releaseAcknowledgement = CompletableDeferred<Unit>()
-        doSuspendableAnswer {
-            acknowledgeEntered.complete(Unit)
-            releaseAcknowledgement.await()
-            it.getArgument<suspend (Boolean) -> Unit>(2)(true)
-        }.whenever(addressReservationRepo).withPublicAddressMatch(any(), any(), any())
+    fun `ignores other notices`() = test {
+        val notice = mock<WalletNotice> { on { kind } doReturn WalletNoticeKind.HELD_WITHOUT_PAY }
 
-        val publication = async { sut.syncCurrentPublishedEndpoints() }
-        acknowledgeEntered.await()
-        epoch = 2L
-        releaseAcknowledgement.complete(Unit)
-        publication.await().getOrThrow()
+        assertFalse(sut.handleNotice(wallet, notice))
 
-        assertTrue(settingsFlow.value.publicPaykitCleanupPending)
+        verify(wallet, never()).acknowledgeNotice(any())
     }
 
     @Test
-    fun `syncCurrentPublishedEndpoints waits only for session restoration and remains cancellable`() = test {
-        isRestoringSession.value = true
-        publicKey.value = null
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitLightningEnabled = false,
-            publicPaykitOnchainEnabled = true,
-        )
+    fun `publishing waits until the v0_1 endpoints are removed`() = test {
+        pubkyData.value = PubkyStoreData()
+        whenever { pubkyRepo.removeLegacyPaymentEndpointsFor(IDENTITY) }.thenReturn(false)
 
-        val cancelledPublication = async { sut.syncCurrentPublishedEndpoints() }
-        assertFalse(cancelledPublication.isCompleted)
-        cancelledPublication.cancelAndJoin()
-        assertTrue(cancelledPublication.isCancelled)
-        verifyNoInteractions(paykitSdkService)
+        sut.syncIfOwed(wallet)
+        verify(wallet, never()).setPublicEndpoints(any(), anyOrNull())
 
-        val publication = async { sut.syncCurrentPublishedEndpoints() }
-        assertFalse(publication.isCompleted)
-        verifyNoInteractions(paykitSdkService)
-        publicKey.value = "pubkyself"
-        isRestoringSession.value = false
-
-        publication.await().getOrThrow()
-        verifyBlocking(paykitSdkService) { syncPaykitApp(isNull(), eq(Priority.Background), any()) }
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
-        verifyBlocking(pubkyRepo, never()) { currentPublicKey() }
-        verifyBlocking(pubkyRepo, never()) { awaitInitialization() }
-        verifyBlocking(pubkyRepo, never()) { initialize() }
+        pubkyData.value = PubkyStoreData(legacyPaykitEndpointsRemoved = setOf(IDENTITY))
+        sut.syncIfOwed(wallet)
+        verify(wallet).setPublicEndpoints(any(), anyOrNull())
     }
 
     @Test
-    fun `syncPublishedEndpoints uses the reserved public onchain endpoint`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitUsdtEnabled = false,
-            publicPaykitLightningEnabled = false,
-            publicPaykitOnchainEnabled = true,
-        )
-        whenever { addressReservationRepo.currentOrRotatedPublicAddress(any()) }.thenReturn(Result.success("bc1qfresh"))
+    fun `an identity with no v0_1 removal recorded removes them and publishes`() = test {
+        pubkyData.value = PubkyStoreData()
+        whenever { pubkyRepo.removeLegacyPaymentEndpointsFor(IDENTITY) }.thenReturn(true)
 
-        val result = sut.syncPublishedEndpoints(publish = true)
+        sut.syncIfOwed(wallet)
 
-        assertTrue(result.isSuccess)
-        val captor = argumentCaptor<List<Endpoint>>()
-        verifyBlocking(addressReservationRepo) { currentOrRotatedPublicAddress("pubkyself") }
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
-        assertEquals(listOf(MethodId.P2wpkh), captor.firstValue.map { it.methodId })
-        assertEquals("bc1qfresh", captor.firstValue.single().value)
+        verify(wallet).setPublicEndpoints(any(), anyOrNull())
     }
 
     @Test
-    fun `syncPublishedEndpoints publishes a spark invoice without waiting for the node`() = test {
-        settingsFlow.value = settingsFlow.value.copy(publicPaykitOnchainEnabled = false)
-        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
+    fun `withdrawing does not wait for the v0_1 endpoints to be removed`() = test {
+        sut.syncIfOwed(wallet)
+        pubkyData.value = PubkyStoreData()
+        settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
 
-        val result = sut.syncPublishedEndpoints(publish = true)
+        sut.syncIfOwed(wallet)
 
-        assertTrue(result.isSuccess)
-        verifyBlocking(lightningRepo, never()) { executeWhenNodeRunning<Unit>(any(), any(), any()) }
-        val captor = argumentCaptor<List<Endpoint>>()
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
-        assertEquals(PUBLIC_BOLT11, captor.firstValue.first { it.methodId == MethodId.Bolt11 }.value)
+        verify(wallet).setPublicEndpoints(eq(emptyList()), anyOrNull())
+        verify(pubkyRepo, never()).removeLegacyPaymentEndpointsFor(any())
     }
 
     @Test
-    fun `syncPublishedEndpoints replaces a cached node invoice with a spark one while the node is down`() = test {
-        settingsFlow.value = settingsFlow.value.copy(
-            publicPaykitOnchainEnabled = false,
-            publicPaykitBolt11 = "lnbc1node",
-            publicPaykitBolt11PaymentHash = "010203",
-            publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
-        )
-        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(4, 5, 6))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
-        whenever(lightningRepo.needsSparkInvoice("lnbc1node", "010203")).thenReturn(true)
+    fun `a receipt naming the invoice's hash in upper case still replaces it`() = test {
+        val job = launch { sut.watchReceipts() }
+        sut.syncIfOwed(wallet)
+        nodeEvents.emit(mock<Event.PaymentReceived> { on { paymentHash } doReturn PAYMENT_HASH.toHex().uppercase() })
 
-        sut.syncPublishedEndpoints(publish = true).getOrThrow()
-
-        val captor = argumentCaptor<List<Endpoint>>()
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
-        assertEquals(PUBLIC_BOLT11, captor.firstValue.first { it.methodId == MethodId.Bolt11 }.value)
-        assertEquals(PUBLIC_BOLT11, settingsFlow.value.publicPaykitBolt11)
+        assertEquals("", settings.value.publicPaykitBolt11)
+        job.cancel()
     }
 
     @Test
-    fun `syncPublishedEndpoints keeps the cached invoice when its spark replacement fails`() = test {
-        settingsFlow.value = settingsFlow.value.copy(
-            publicPaykitOnchainEnabled = false,
-            publicPaykitBolt11 = "lnbc1node",
-            publicPaykitBolt11PaymentHash = "010203",
-            publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
-        )
-        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(4, 5, 6))
-        whenever(
-            lightningRepo.createInvoice(
-                amountSats = null,
-                description = "",
-                expirySeconds = PUBLIC_BOLT11_EXPIRY_SECONDS,
-                isContactEndpoint = true,
-            )
-        ).thenReturn(Result.failure(AppError("spark unavailable")))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
-        whenever(lightningRepo.needsSparkInvoice("lnbc1node", "010203")).thenReturn(true)
+    fun `a channel change drops the invoice and publishes a new one`() = test {
+        val job = launch { sut.watchReceipts() }
+        sut.syncIfOwed(wallet)
+        assertEquals(INVOICE, settings.value.publicPaykitBolt11)
+        nodeEvents.emit(mock<Event.ChannelReady>())
 
-        sut.syncPublishedEndpoints(publish = true).getOrThrow()
-
-        val captor = argumentCaptor<List<Endpoint>>()
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
-        assertEquals("lnbc1node", captor.firstValue.first { it.methodId == MethodId.Bolt11 }.value)
-        assertEquals("lnbc1node", settingsFlow.value.publicPaykitBolt11)
-        assertTrue(settingsFlow.value.publicPaykitCleanupPending, "The Spark replacement is retried")
-
-        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(4, 5, 6))
-        sut.syncPublishedEndpoints(publish = true).getOrThrow()
-
-        assertEquals(PUBLIC_BOLT11, settingsFlow.value.publicPaykitBolt11)
-        assertFalse(settingsFlow.value.publicPaykitCleanupPending, "A replacement that succeeds ends the retry")
+        assertEquals("", settings.value.publicPaykitBolt11)
+        sut.syncIfOwed(wallet)
+        assertEquals(NEW_INVOICE, settings.value.publicPaykitBolt11)
+        job.cancel()
     }
 
     @Test
-    fun `syncPublishedEndpoints waits for the node for the onchain address while spark can receive`() = test {
-        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
-        val nodeError = AppError("node not running")
-        whenever(lightningRepo.executeWhenNodeRunning<Unit>(any(), any(), any())).thenReturn(Result.failure(nodeError))
-
-        val result = sut.syncPublishedEndpoints(publish = true)
-
-        assertEquals(nodeError, result.exceptionOrNull())
-        verifyBlocking(paykitSdkService, never()) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
-    }
-
-    @Test
-    fun `syncPublishedEndpoints waits for the node when spark cannot receive`() = test {
-        settingsFlow.value = settingsFlow.value.copy(publicPaykitOnchainEnabled = false)
-        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(false)
-        val nodeError = AppError("node not running")
-        whenever(lightningRepo.executeWhenNodeRunning<Unit>(any(), any(), any())).thenReturn(Result.failure(nodeError))
-
-        val result = sut.syncPublishedEndpoints(publish = true)
-
-        assertEquals(nodeError, result.exceptionOrNull())
-        verifyBlocking(paykitSdkService, never()) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
-    }
-
-    @Test
-    fun `syncPublishedEndpoints does not publish endpoints when app registration fails`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitUsdtEnabled = false,
-            publicPaykitLightningEnabled = false,
-            publicPaykitOnchainEnabled = true,
-        )
-        val appError = RuntimeException("app registration failed")
-        whenever { paykitSdkService.syncPaykitApp(isNull(), eq(Priority.Ordered), any()) }
-            .thenThrow(appError)
-
-        val error = sut.syncPublishedEndpoints(publish = true).exceptionOrNull()
-
-        assertEquals(appError, error)
-        verifyBlocking(paykitSdkService, never()) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
-    }
-
-    @Test
-    fun `syncPublishedEndpoints remove clears SDK public endpoints and metadata`() = test {
-        for (priority in listOf(Priority.Ordered, Priority.Interactive)) {
-            clearInvocations(paykitSdkService)
-            settingsFlow.value = SettingsData(
-                publicPaykitUsdtEnabled = false,
-                publicPaykitBolt11 = "lnbc1old",
-                publicPaykitBolt11PaymentHash = "010203",
-                publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
-                publicPaykitCleanupPending = true,
-            )
-
-            val result = if (priority == Priority.Ordered) {
-                sut.syncPublishedEndpoints(publish = false)
-            } else {
-                sut.syncPublishedEndpoints(publish = false, appSyncPriority = priority)
-            }
-
-            assertTrue(result.isSuccess)
-            assertEquals("", settingsFlow.value.publicPaykitBolt11)
-            assertEquals(false, settingsFlow.value.publicPaykitCleanupPending)
-            inOrder(paykitSdkService) {
-                verify(paykitSdkService).syncPublicEndpointsWithEpoch(eq(emptyList()), any(), anyOrNull())
-                verify(paykitSdkService).syncPaykitApp(privatePaymentsEnabled = null, priority = priority)
-            }
-        }
-    }
-
-    @Test
-    fun `intentional public removal does not require the sharing preference to be disabled first`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitBolt11 = "lnbc1old",
-            publicPaykitCleanupPending = true,
-        )
-
-        sut.syncPublishedEndpoints(false).getOrThrow()
-
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(eq(emptyList()), any(), anyOrNull()) }
-        verifyBlocking(paykitSdkService) { syncPaykitApp(null, Priority.Ordered) }
-        assertTrue(settingsFlow.value.sharesPublicPaykitEndpoints)
-        assertEquals("", settingsFlow.value.publicPaykitBolt11)
-        assertFalse(settingsFlow.value.publicPaykitCleanupPending)
-    }
-
-    @Test
-    fun `syncPublishedEndpoints remove keeps cleanup pending when app capability update fails`() = test {
-        settingsFlow.value = SettingsData(publicPaykitCleanupPending = true)
-        val appError = RuntimeException("app registration failed")
-        whenever { paykitSdkService.syncPaykitApp(privatePaymentsEnabled = null, priority = Priority.Ordered) }
-            .thenThrow(appError)
-
-        val error = sut.syncPublishedEndpoints(publish = false).exceptionOrNull()
-
-        assertEquals(appError, error)
-        assertTrue(settingsFlow.value.publicPaykitCleanupPending)
-        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(eq(emptyList()), any(), anyOrNull()) }
-    }
-
-    @Test
-    fun `syncPublishedEndpoints remove preserves both cleanup failures`() = test {
-        val endpointError = RuntimeException("endpoint failed")
-        val appError = RuntimeException("app registration failed")
-        whenever {
-            paykitSdkService.syncPublicEndpointsWithEpoch(eq(emptyList()), any(), anyOrNull())
-        }.thenThrow(endpointError)
-        whenever { paykitSdkService.syncPaykitApp(privatePaymentsEnabled = null, priority = Priority.Interactive) }
-            .thenThrow(appError)
-
-        val error = sut.syncPublishedEndpoints(
-            publish = false,
-            appSyncPriority = Priority.Interactive,
-        ).exceptionOrNull()
-
-        assertEquals(endpointError, error)
-        assertEquals(listOf(appError), error?.suppressedExceptions)
-        inOrder(paykitSdkService) {
-            verify(paykitSdkService).syncPublicEndpointsWithEpoch(eq(emptyList()), any(), anyOrNull())
-            verify(paykitSdkService).syncPaykitApp(privatePaymentsEnabled = null, priority = Priority.Interactive)
-        }
-    }
-
-    @Test
-    fun `syncCurrentPublishedEndpoints returns publication failed when SDK sync fails`() = test {
-        whenever(paykitSdkService.syncPublicEndpointsWithEpoch(any(), any(), anyOrNull())).thenReturn(
-            syncReport(
-                failed = listOf(
-                    EndpointSyncChange(
-                        identifier = MethodId.P2tr.rawValue,
-                        status = PublicationStatus.PENDING_PUBLICATION,
-                        error = "failed",
-                    ),
-                ),
-            ),
-        )
-
-        val error = sut.syncCurrentPublishedEndpoints().exceptionOrNull()
-
-        assertEquals(PublicPaykitError.PublicationFailed, error)
-    }
-
-    @Test
-    fun `syncCurrentPublishedEndpoints returns NoSupportedEndpoint when endpoint is required`() = test {
-        settingsFlow.value = SettingsData(
-            sharesPublicPaykitEndpoints = true,
-            publicPaykitUsdtEnabled = false,
-            publicPaykitOnchainEnabled = false,
-        )
+    fun `the invoice joins the offer once the wallet can receive over lightning`() = test {
         whenever(lightningRepo.canReceive()).thenReturn(false)
+        sut.syncIfOwed(wallet)
+        assertTrue(held.none { it.identifier == PaykitBitcoin.LIGHTNING_BOLT11 })
 
-        val error = sut.syncCurrentPublishedEndpoints(requireEndpoint = true).exceptionOrNull()
+        whenever(lightningRepo.canReceive()).thenReturn(true)
+        sut.syncIfOwed(wallet)
 
-        assertEquals(PublicPaykitError.NoSupportedEndpoint, error)
-        verifyBlocking(paykitSdkService, never()) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
+        assertTrue(held.any { it.identifier == PaykitBitcoin.LIGHTNING_BOLT11 })
     }
 
     @Test
-    fun `beginPayment opens SDK resolved public endpoint`() = test {
-        whenever {
-            paykitSdkService.resolvePublicContactPayment("pubkycontact")
-        }.thenReturn(
-            resolution(
-                resolvedEndpoint(
-                    methodId = MethodId.Bolt11,
-                    value = PUBLIC_BOLT11,
-                ),
-            ),
-        )
-        whenever(coreService.decode(PUBLIC_BOLT11))
-            .thenReturn(Scanner.Lightning(lightningInvoice(PUBLIC_BOLT11, byteArrayOf(4, 5, 6))))
+    fun `an invoice a channel change overtook is made again, so lightning stays offered`() = test {
+        val job = launch { sut.watchReceipts() }
+        var calls = 0
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
+            if (++calls == 1) nodeEvents.emit(mock<Event.ChannelReady>())
+            Result.success(if (calls == 1) INVOICE else NEW_INVOICE)
+        }
 
-        val result = sut.beginPayment("pubkycontact").getOrThrow()
+        sut.syncIfOwed(wallet)
+
+        assertEquals(NEW_INVOICE, settings.value.publicPaykitBolt11)
+        assertTrue(held.contains(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, NEW_INVOICE)))
+        job.cancel()
+    }
+
+    @Test
+    fun `an invoice made before its route hints are known is made again at the next pass`() = test {
+        PublicPaykitRepo.lightningRouteHintsValidator = { false }
+        sut.syncIfOwed(wallet)
+        assertEquals("", settings.value.publicPaykitBolt11)
+        assertTrue(held.none { it.identifier == PaykitBitcoin.LIGHTNING_BOLT11 })
+
+        PublicPaykitRepo.lightningRouteHintsValidator = { true }
+        sut.syncIfOwed(wallet)
+
+        assertEquals(NEW_INVOICE, settings.value.publicPaykitBolt11)
+        assertTrue(held.contains(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, NEW_INVOICE)))
+    }
+
+    @Test
+    fun `an invoice spark made is offered without route hints, and made only once`() = test {
+        PublicPaykitRepo.lightningRouteHintsValidator = { false }
+        whenever { lightningRepo.isSparkInvoice(INVOICE, PAYMENT_HASH.toHex()) }.thenReturn(true)
+
+        sut.syncIfOwed(wallet)
+        sut.requestSync()
+        sut.syncIfOwed(wallet)
+
+        val offer = listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE), PublicEndpoint(ONCHAIN, ADDRESS))
+        verify(wallet, times(2)).setPublicEndpoints(eq(offer), isNull())
+        assertEquals(INVOICE, settings.value.publicPaykitBolt11)
+        verify(lightningRepo, times(1)).createInvoice(anyOrNull(), any(), any(), any())
+    }
+
+    @Test
+    fun `a cached invoice that lost its route hints is replaced`() = test {
+        sut.syncIfOwed(wallet)
+        PublicPaykitRepo.lightningRouteHintsValidator = { it != INVOICE }
+
+        sut.requestSync()
+        sut.syncIfOwed(wallet)
+
+        assertEquals(NEW_INVOICE, settings.value.publicPaykitBolt11)
+    }
+
+    @Test
+    fun `a cached invoice spark should receive is replaced, and kept when the replacement fails`() = test {
+        sut.syncIfOwed(wallet)
+        whenever { lightningRepo.needsSparkInvoice(any(), any()) }.thenReturn(true)
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
+            .thenReturn(Result.failure(AppError("spark down")), Result.success(NEW_INVOICE))
+
+        sut.requestSync()
+        sut.syncIfOwed(wallet)
+        assertEquals(INVOICE, settings.value.publicPaykitBolt11)
+        assertTrue(held.contains(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+
+        sut.syncIfOwed(wallet)
+        assertEquals(NEW_INVOICE, settings.value.publicPaykitBolt11)
+        assertTrue(held.contains(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, NEW_INVOICE)))
+    }
+
+    @Test
+    fun `a watch that starts drops an invoice that may have been paid unseen`() = test {
+        sut.syncIfOwed(wallet)
+        assertEquals(INVOICE, settings.value.publicPaykitBolt11)
+
+        val job = launch { sut.watchReceipts() }
+
+        assertEquals("", settings.value.publicPaykitBolt11)
+        sut.syncIfOwed(wallet)
+        assertEquals(NEW_INVOICE, settings.value.publicPaykitBolt11)
+        job.cancel()
+    }
+
+    @Test
+    fun `a spark-only wallet offers its invoice and keeps the published address`() = test {
+        held = listOf(PublicEndpoint(ONCHAIN, ADDRESS))
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)),
+        )
+
+        sut.syncIfOwed(wallet)
 
         assertEquals(
-            PublicPaykitPaymentResult.Opened(
-                PUBLIC_BOLT11,
-                endpoints = listOf(
-                    Endpoint(
-                        MethodId.Bolt11,
-                        PUBLIC_BOLT11,
-                        rawPayload = PublicPaykitRepo.serializePayload(PUBLIC_BOLT11),
-                        appId = "bitkit"
-                    )
-                )
-            ),
-            result
+            setOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE), PublicEndpoint(ONCHAIN, ADDRESS)),
+            held.toSet(),
         )
+        verify(reservations, never()).currentOrRotatedPublicAddress(any())
     }
 
     @Test
-    fun `beginPayment retains payable alternatives regardless of app order`() = test {
-        val unavailableInvoice = "lnbcrt1unavailable"
-        val endpoints = listOf(
-            resolvedEndpoint(MethodId.Bolt11, unavailableInvoice),
-            resolvedEndpoint(MethodId.Bolt11, PUBLIC_BOLT11).copy(appId = "another-wallet"),
+    fun `a withdrawal ends the pass under way instead of waiting for it`() = test {
+        held = listOf(PublicEndpoint(ONCHAIN, ADDRESS))
+        val making = CompletableDeferred<Unit>()
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
+            making.complete(Unit)
+            awaitCancellation()
+        }
+        val pass = launch { sut.syncIfOwed(wallet) }
+        making.await()
+
+        assertNotNull(withTimeoutOrNull(1.seconds) { sut.withdraw(wallet) })
+        pass.join()
+
+        assertTrue(held.isEmpty())
+        assertEquals("", settings.value.publicPaykitBolt11)
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a withdrawal waits for a pass that is still ending after its feed was stopped`() = test {
+        val publishing = CompletableDeferred<Unit>()
+        val ended = CompletableDeferred<Unit>()
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.doSuspendableAnswer {
+            if (publishing.complete(Unit)) withContext(NonCancellable) { ended.await() }
+            held = it.getArgument(0)
+            PublicationState.Published
+        }
+        val feed = launch { sut.syncIfOwed(wallet) }
+        publishing.await()
+        feed.cancel()
+        val withdrawal = launch { sut.withdraw(wallet) }
+        yield()
+        try {
+            verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+        } finally {
+            ended.complete(Unit)
+        }
+        withdrawal.join()
+
+        assertTrue(held.isEmpty())
+    }
+
+    @Test
+    fun `a withdrawal doesn't wait for a call the node is held up in`() = test {
+        held = listOf(PublicEndpoint(ONCHAIN, ADDRESS))
+        val calling = CompletableDeferred<Unit>()
+        val synced = CompletableDeferred<Unit>()
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
+            withContext(NonCancellable) {
+                calling.complete(Unit)
+                synced.await()
+            }
+            Result.success(INVOICE)
+        }
+        val pass = launch { sut.syncIfOwed(wallet) }
+        calling.await()
+
+        val withdrawn = withTimeoutOrNull(1.seconds) { sut.withdraw(wallet) }
+        synced.complete(Unit)
+        pass.join()
+
+        assertNotNull(withdrawn)
+        assertTrue(held.isEmpty())
+        assertEquals("", settings.value.publicPaykitBolt11)
+    }
+
+    @Test
+    fun `an option switched off or an invoice paid while the offer is made isn't published once more`() = test {
+        val lightning = PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+        val onchain = PublicEndpoint(ONCHAIN, ADDRESS)
+        val cases = listOf<Triple<String, (SettingsData) -> SettingsData, List<PublicEndpoint>>>(
+            Triple("on-chain off", { it.copy(publicPaykitOnchainEnabled = false) }, listOf(lightning)),
+            Triple("lightning off", { it.copy(publicPaykitLightningEnabled = false) }, listOf(onchain)),
+            Triple("sharing off", { it.copy(sharesPublicPaykitEndpoints = false) }, emptyList()),
+            Triple("invoice paid", { it.copy(publicPaykitBolt11 = "") }, listOf(onchain)),
         )
-        whenever(coreService.decode(unavailableInvoice)).thenThrow(IllegalArgumentException("Invalid invoice"))
-        whenever(coreService.decode(PUBLIC_BOLT11))
-            .thenReturn(Scanner.Lightning(lightningInvoice(PUBLIC_BOLT11, byteArrayOf(4, 5, 6))))
+        for ((name, change, expected) in cases) {
+            settings.value = SettingsData(sharesPublicPaykitEndpoints = true, publicPaykitUsdtEnabled = false)
+            whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
+                .thenReturn(Result.success(INVOICE))
+            whenever { reservations.currentOrRotatedPublicAddress(any()) }.doSuspendableAnswer {
+                settings.update(change)
+                Result.success(ADDRESS)
+            }
+            sut.requestSync()
 
-        for (ordered in listOf(endpoints, endpoints.reversed())) {
-            whenever { paykitSdkService.resolvePublicContactPayment("pubkycontact") }
-                .thenReturn(resolution(*ordered.toTypedArray()))
+            sut.syncIfOwed(wallet)
 
-            val result = sut.beginPayment("pubkycontact").getOrThrow()
-
-            assertEquals(
-                PublicPaykitPaymentResult.Opened(
-                    PUBLIC_BOLT11,
-                    endpoints = listOf(
-                        Endpoint(
-                            MethodId.Bolt11,
-                            PUBLIC_BOLT11,
-                            rawPayload = PublicPaykitRepo.serializePayload(PUBLIC_BOLT11),
-                            appId = "another-wallet"
-                        )
-                    )
-                ),
-                result
-            )
+            assertEquals(expected, held, name)
         }
     }
 
     @Test
-    fun `payment launch results have reason specific incoming request failures`() {
-        assertEquals(
-            null,
-            PublicPaykitPaymentResult.Opened(PUBLIC_BOLT11).incomingPaymentRequestFailureReason,
-        )
-        assertEquals(
-            IncomingPaykitPaymentRequestFailureReason.NoSupportedEndpoint,
-            PublicPaykitPaymentResult.NoEndpoint.incomingPaymentRequestFailureReason,
-        )
-        assertEquals(
-            IncomingPaykitPaymentRequestFailureReason.EndpointNotPayable,
-            PublicPaykitPaymentResult.NotOpened.incomingPaymentRequestFailureReason,
-        )
-        assertEquals(
-            IncomingPaykitPaymentRequestFailureReason.PaymentDetailsPending,
-            PublicPaykitPaymentResult.WaitingForUpdatedPaymentList.incomingPaymentRequestFailureReason,
-        )
-        assertEquals("presentation", IncomingPaykitPaymentRequestFailureReason.RequestExpired.category)
-        assertEquals("request_expired", IncomingPaykitPaymentRequestFailureReason.RequestExpired.logValue)
-    }
+    fun `a profile found missing while the offer is made publishes nothing`() = test {
+        whenever { reservations.currentOrRotatedPublicAddress(any()) }.doSuspendableAnswer {
+            isSetupPending.value = true
+            Result.success(ADDRESS)
+        }
 
-    private fun createRepo(
-        pubkyRepo: PubkyRepo = this.pubkyRepo,
-        lightningRepo: LightningRepo = this.lightningRepo,
-        coreService: CoreService = this.coreService,
-        paykitSdkService: PaykitSdkService = this.paykitSdkService,
-        settingsStore: SettingsStore = this.settingsStore,
-        clock: Clock = this.clock,
-        ioDispatcher: CoroutineDispatcher = testDispatcher,
-    ) = PublicPaykitRepo(
-        ioDispatcher = ioDispatcher,
-        pubkyRepo = pubkyRepo,
-        addressReservationRepo = addressReservationRepo,
-        lightningRepo = lightningRepo,
-        coreService = coreService,
-        usdtRepo = usdtRepo,
-        paykitSdkService = paykitSdkService,
-        settingsStore = settingsStore,
-        clock = clock,
-    )
+        sut.syncIfOwed(wallet)
 
-    @Test
-    fun `reservation failure prevents publication`() = test {
-        settingsFlow.value = settingsFlow.value.copy(publicPaykitLightningEnabled = false)
-        whenever(addressReservationRepo.currentOrRotatedPublicAddress(any()))
-            .thenReturn(Result.failure(AppError("reservation storage unavailable")))
-
-        assertTrue(sut.syncCurrentPublishedEndpoints().isFailure)
-        verifyNoInteractions(paykitSdkService)
+        assertTrue(held.isEmpty())
     }
 
     @Test
-    fun `explicit publication API cannot enable sharing by itself`() = test {
-        settingsFlow.value = SettingsData(sharesPrivatePaykitEndpoints = true)
-        sut.syncPublishedEndpoints(publish = true).getOrThrow()
-        verifyNoInteractions(addressReservationRepo, paykitSdkService)
-        assertFalse(settingsFlow.value.sharesPublicPaykitEndpoints)
-        assertTrue(settingsFlow.value.sharesPrivatePaykitEndpoints)
+    fun `an invoice spark made goes down once spark is exiting, with a new one in its place if there can be`() = test {
+        whenever { lightningRepo.isSparkInvoice(INVOICE, PAYMENT_HASH.toHex()) }.thenReturn(true)
+        sut.syncIfOwed(wallet)
+        assertTrue(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE) in held)
+
+        whenever(lightningRepo.isSparkExiting()).thenReturn(true)
+        sut.syncIfOwed(wallet)
+        assertTrue(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, NEW_INVOICE) in held)
+
+        whenever { lightningRepo.isSparkInvoice(eq(NEW_INVOICE), any()) }.thenReturn(true)
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
+            .thenReturn(Result.failure(AppError("no channel")))
+        sut.requestSync()
+        sut.syncIfOwed(wallet)
+        assertEquals(listOf(PublicEndpoint(ONCHAIN, ADDRESS)), held)
     }
 
-    private fun resolution(vararg endpoints: PaykitResolvedPaymentEndpoint) = PaykitPublicContactPaymentResolution(
-        payableEndpoints = endpoints.toList(),
-    )
+    @Test
+    fun `a withdrawal whose time ran out before it began still drops the invoice`() = test {
+        sut.syncIfOwed(wallet)
+        val published = held
+        val opened = CompletableDeferred<Unit>()
+        val teardown = launch {
+            withContext(NonCancellable) { opened.await() }
+            sut.withdraw(wallet)
+        }
+        yield()
+        teardown.cancel()
+        opened.complete(Unit)
+        teardown.join()
 
-    private fun resolvedEndpoint(
-        methodId: MethodId,
-        value: String,
-    ): PaykitResolvedPaymentEndpoint {
-        return PaykitResolvedPaymentEndpoint(
-            appId = "bitkit",
-            identifier = methodId.rawValue,
-            payload = PublicPaykitRepo.serializePayload(value),
+        assertEquals("", settings.value.publicPaykitBolt11)
+        assertEquals(published, held)
+        assertFalse(sut.isTakenDown)
+    }
+
+    @Test
+    fun `a withdrawal that gives up still stops publishing and drops the invoice`() = test {
+        sut.syncIfOwed(wallet)
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.doSuspendableAnswer { awaitCancellation() }
+
+        assertNull(withTimeoutOrNull(1.seconds) { sut.withdraw(wallet) })
+
+        assertEquals("", settings.value.publicPaykitBolt11)
+        assertFalse(sut.isTakenDown)
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer {
+            held = it.getArgument(0)
+            PublicationState.Published
+        }
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isEmpty())
+        assertTrue(sut.isTakenDown)
+    }
+
+    @Test
+    fun `nothing is offered while a backup restore runs`() = test {
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(true)
+
+        sut.syncIfOwed(wallet)
+
+        verify(wallet, never()).setPublicEndpoints(any(), anyOrNull())
+    }
+
+    @Test
+    fun `an address that cannot be checked stays and holds back neither a paid invoice nor usdt switched off`() = test {
+        val address = PublicEndpoint(ONCHAIN, ADDRESS)
+        held = listOf(
+            PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "lnbcrt1paid"),
+            address,
+            PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS),
         )
+        whenever { reservations.currentOrRotatedPublicAddress(any()) }
+            .thenReturn(Result.failure(AppError("node stopped")), Result.success(NEW_ADDRESS))
+
+        sut.syncIfOwed(wallet)
+        val invoice = PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+        assertEquals(listOf(invoice, address), held)
+
+        sut.syncIfOwed(wallet)
+        assertEquals(listOf(invoice, PublicEndpoint(ONCHAIN, NEW_ADDRESS)), held)
     }
 
-    private fun syncReport(
-        failed: List<EndpointSyncChange> = emptyList(),
-    ) = PublicEndpointSync(EndpointSyncReport(emptyList(), emptyList(), failed), epoch = 0L)
+    @Test
+    fun `a paid invoice goes down although no new one can be made, which the next pass tries again`() = test {
+        val address = PublicEndpoint(ONCHAIN, ADDRESS)
+        held = listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "lnbcrt1paid"), address)
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
+            .thenReturn(Result.failure(AppError("no channel")), Result.success(INVOICE))
 
-    private fun freshExpiryMillis() = NOW_MILLIS + 1.hours.inWholeMilliseconds
+        sut.syncIfOwed(wallet)
+        assertEquals(listOf(address), held)
 
-    private suspend fun stubPublicInvoice(
-        bolt11: String,
-        paymentHash: ByteArray,
-    ) {
-        whenever(lightningRepo.canReceive()).thenReturn(true)
-        whenever(
-            lightningRepo.createInvoice(
-                amountSats = null,
-                description = "",
-                expirySeconds = PUBLIC_BOLT11_EXPIRY_SECONDS,
-                isContactEndpoint = true,
+        sut.syncIfOwed(wallet)
+        assertEquals(listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE), address), held)
+    }
+
+    @Test
+    fun `an invoice about to expire stays up while no new one can be made, until it expired`() = test {
+        sut.syncIfOwed(wallet)
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
+            .thenReturn(Result.failure(AppError("no channel")))
+        whenever { reservations.currentOrRotatedPublicAddress(any()) }.thenReturn(Result.success(NEW_ADDRESS))
+
+        now += 23.hours + 31.minutes
+        sut.syncIfOwed(wallet)
+        val address = PublicEndpoint(ONCHAIN, NEW_ADDRESS)
+        assertEquals(listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE), address), held)
+
+        now += 30.minutes
+        sut.syncIfOwed(wallet)
+        assertEquals(listOf(address), held)
+    }
+
+    @Test
+    fun `an invoice paid while its replacement fails goes down`() = test {
+        val job = launch { sut.watchReceipts() }
+        sut.syncIfOwed(wallet)
+        val paid = mock<Event.PaymentReceived> { on { paymentHash } doReturn PAYMENT_HASH.toHex() }
+        whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
+            nodeEvents.emit(paid)
+            Result.failure(AppError("no channel"))
+        }
+
+        now += 23.hours + 31.minutes
+        sut.syncIfOwed(wallet)
+
+        assertEquals(listOf(PublicEndpoint(ONCHAIN, ADDRESS)), held)
+        job.cancel()
+    }
+
+    @Test
+    fun `an invoice that cannot be dropped from the settings holds back no other option`() = test {
+        val address = PublicEndpoint(ONCHAIN, ADDRESS)
+        val changes = listOf<Pair<String, () -> Unit>>(
+            "lightning switched off" to {
+                settings.update { it.copy(publicPaykitLightningEnabled = false) }
+            },
+            "nothing to receive with" to {
+                settings.update { it.copy(publicPaykitLightningEnabled = true) }
+                whenever(lightningRepo.canReceive()).thenReturn(false)
+            },
+        )
+        for ((name, change) in changes) {
+            settings.update { it.copy(publicPaykitBolt11 = INVOICE) }
+            held = listOf(
+                PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE),
+                address,
+                PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS),
             )
-        ).thenReturn(Result.success(bolt11))
-        whenever(coreService.decode(bolt11)).thenReturn(Scanner.Lightning(lightningInvoice(bolt11, paymentHash)))
+            change()
+            sut.requestSync()
+            whenever { settingsStore.update(any()) }.thenAnswer { throw AppError("disk full") }
+
+            sut.syncIfOwed(wallet)
+            assertEquals(listOf(address), held, name)
+
+            whenever { settingsStore.update(any()) }.thenAnswer {
+                settings.update(it.getArgument<(SettingsData) -> SettingsData>(0))
+            }
+            sut.syncIfOwed(wallet)
+            assertEquals("", settings.value.publicPaykitBolt11, name)
+        }
     }
 
-    private fun lightningInvoice(bolt11: String, paymentHash: ByteArray) = LightningInvoice(
+    @Test
+    fun `usdt switched off goes down while the node is stopped, and the rest stays`() = test {
+        sut.syncIfOwed(wallet)
+        val rest = held
+        held = rest + PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS)
+        whenever(lightningRepo.canReceive()).thenReturn(false)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)),
+        )
+
+        sut.syncIfOwed(wallet)
+
+        assertEquals(rest, held)
+        assertEquals(INVOICE, settings.value.publicPaykitBolt11)
+    }
+
+    @Test
+    fun `a paid invoice is replaced although a pass before failed to read the v0_1 removal`() = test {
+        val job = launch { sut.watchReceipts() }
+        sut.syncIfOwed(wallet)
+        nodeEvents.emit(mock<Event.PaymentReceived> { on { paymentHash } doReturn PAYMENT_HASH.toHex() })
+        whenever(pubkyStore.data).thenReturn(flow { throw AppError("unreadable") })
+        runSuspendCatching { sut.syncIfOwed(wallet) }
+
+        whenever(pubkyStore.data).thenReturn(pubkyData)
+        sut.syncIfOwed(wallet)
+
+        assertTrue(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, NEW_INVOICE) in held)
+        job.cancel()
+    }
+
+    @Test
+    fun `a pass that fails before it publishes leaves the change owed to the next one`() = test {
+        sut.syncIfOwed(wallet)
+        whenever { reservations.currentOrRotatedPublicAddress(any()) }.thenReturn(Result.success(NEW_ADDRESS))
+        whenever(lightningRepo.canReceive()).thenThrow(IllegalStateException("unreadable")).thenReturn(true)
+        sut.requestSync()
+        runSuspendCatching { sut.syncIfOwed(wallet) }
+
+        sut.syncIfOwed(wallet)
+
+        assertEquals(NEW_ADDRESS, held.single { PaykitBitcoin.isOnchain(it.identifier) }.payload)
+    }
+
+    @Test
+    fun `a usdt address that cannot be read is left out without holding back the others`() = test {
+        assumeTrue(Env.isUsdtEnabled)
+        settings.update { it.copy(usdtPreference = UsdtPreference.ENABLED, publicPaykitUsdtEnabled = true) }
+        whenever { usdtRail.ownAddress() }.thenAnswer { throw IllegalStateException("locked") }
+
+        sut.syncIfOwed(wallet)
+
+        val offer = listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE), PublicEndpoint(ONCHAIN, ADDRESS))
+        verify(wallet).setPublicEndpoints(eq(offer), isNull())
+    }
+
+    @Test
+    fun `turning usdt sharing on publishes again at the next receive`() = test {
+        assumeTrue(Env.isUsdtEnabled)
+        whenever { usdtRail.ownAddress() }.thenReturn(USDT_ADDRESS)
+        sut.syncIfOwed(wallet)
+
+        settings.update { it.copy(usdtPreference = UsdtPreference.ENABLED, publicPaykitUsdtEnabled = true) }
+        sut.syncIfOwed(wallet)
+
+        verify(wallet).setPublicEndpoints(
+            eq(
+                listOf(
+                    PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE),
+                    PublicEndpoint(ONCHAIN, ADDRESS),
+                    PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS),
+                ),
+            ),
+            isNull(),
+        )
+    }
+
+    @Test
+    fun `a profile being deleted publishes nothing, also once its wallet opens again`() = test {
+        sut.syncIfOwed(wallet)
+        whenever(pubkyRepo.isDeletingProfile()).thenReturn(true)
+        sut.withdraw(wallet)
+        assertTrue(held.isEmpty())
+
+        sut.resume()
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isEmpty())
+
+        // The deletion failed: the profile is still there.
+        whenever(pubkyRepo.isDeletingProfile()).thenReturn(false)
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isNotEmpty())
+    }
+
+    @Test
+    fun `a failed withdrawal still drops the invoice`() = test {
+        sut.syncIfOwed(wallet)
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer { throw AppError("homeserver down") }
+
+        assertFailsWith<AppError> { sut.withdraw(wallet) }
+
+        assertEquals("", settings.value.publicPaykitBolt11)
+    }
+
+    @Test
+    fun `a failed withdrawal is tried again at the next receive and publishes nothing else`() = test {
+        sut.syncIfOwed(wallet)
+        val published = held
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer { throw AppError("homeserver down") }
+        assertFailsWith<AppError> { sut.withdraw(wallet) }
+        assertEquals(published, held)
+
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer {
+            held = it.getArgument(0)
+            PublicationState.Published
+        }
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isEmpty())
+
+        sut.requestSync()
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isEmpty())
+        verify(wallet, times(2)).setPublicEndpoints(eq(emptyList()), isNull())
+    }
+
+    @Test
+    fun `a withdrawal signed before a restart goes out again until the homeserver holds it`() = test {
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenReturn(PublicationState.Owed("connect"), PublicationState.Owed("connect"), PublicationState.Published)
+
+        sut.withdraw(wallet)
+        assertFalse(sut.isTakenDown)
+        sut.withdraw(wallet)
+        assertFalse(sut.isTakenDown)
+        sut.syncIfOwed(wallet)
+        assertTrue(sut.isTakenDown)
+
+        verify(wallet, times(3)).setPublicEndpoints(eq(emptyList()), isNull())
+    }
+
+    @Test
+    fun `an offer of another phone that a read after the refused withdrawal brings goes down too`() = test {
+        sut.syncIfOwed(wallet)
+        var isReadOwed = true
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer {
+            if (isReadOwed) throw WalletException.RetryLater(failure("record_read_owed"))
+            held = it.getArgument(0)
+            PublicationState.Published
+        }
+
+        assertFailsWith<WalletException.RetryLater> { sut.withdraw(wallet) }
+        assertFalse(sut.isTakenDown)
+
+        isReadOwed = false
+        held = listOf(PublicEndpoint(ONCHAIN, NEW_ADDRESS))
+        sut.syncIfOwed(wallet)
+
+        assertTrue(held.isEmpty())
+        assertTrue(sut.isTakenDown)
+    }
+
+    @Test
+    fun `sharing turned off stays owed until the homeserver holds the withdrawal`() = test {
+        sut.syncIfOwed(wallet)
+        settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Owed("connect")
+            }
+            .thenReturn(PublicationState.Published)
+
+        sut.syncIfOwed(wallet)
+        sut.syncIfOwed(wallet)
+        sut.syncIfOwed(wallet)
+
+        verify(wallet, times(2)).setPublicEndpoints(eq(emptyList()), isNull())
+    }
+
+    @Test
+    fun `withdrawing takes every published endpoint down`() = test {
+        sut.syncIfOwed(wallet)
+
+        sut.withdraw(wallet)
+
+        verify(wallet).setPublicEndpoints(eq(emptyList()), isNull())
+        assertTrue(held.isEmpty())
+    }
+
+    @Test
+    fun `a sync after a withdrawal publishes nothing until the wallet opens again`() = test {
+        sut.syncIfOwed(wallet)
+        sut.withdraw(wallet)
+
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isEmpty())
+
+        sut.resume()
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isNotEmpty())
+    }
+
+    @Test
+    fun `a published usdt address stays while it cannot be read`() = test {
+        assumeTrue(Env.isUsdtEnabled)
+        settings.update { it.copy(usdtPreference = UsdtPreference.ENABLED, publicPaykitUsdtEnabled = true) }
+        whenever { usdtRail.ownAddress() }.thenReturn(USDT_ADDRESS)
+        sut.syncIfOwed(wallet)
+        val published = held
+
+        whenever { usdtRail.ownAddress() }.thenAnswer { throw IllegalStateException("locked") }
+        sut.requestSync()
+        sut.syncIfOwed(wallet)
+
+        assertEquals(published, held)
+    }
+
+    @Test
+    fun `a usdt address that cannot be read yet is tried again at the next receive`() = test {
+        assumeTrue(Env.isUsdtEnabled)
+        settings.update { it.copy(usdtPreference = UsdtPreference.ENABLED, publicPaykitUsdtEnabled = true) }
+        var isLocked = true
+        whenever { usdtRail.ownAddress() }.thenAnswer {
+            check(!isLocked) { "locked" }
+            USDT_ADDRESS
+        }
+        sut.syncIfOwed(wallet)
+
+        isLocked = false
+        sut.syncIfOwed(wallet)
+
+        assertTrue(PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS) in held)
+    }
+
+    @Test
+    fun `turning off monitoring for the address type publishes the rotated address`() = test {
+        settings.update { it.copy(selectedAddressType = "nativeSegwit", addressTypesToMonitor = listOf("taproot")) }
+        sut.syncIfOwed(wallet)
+        whenever { reservations.currentOrRotatedPublicAddress(any()) }.thenReturn(Result.success(NEW_ADDRESS))
+
+        settings.update { it.copy(addressTypesToMonitor = emptyList()) }
+        sut.syncIfOwed(wallet)
+
+        assertTrue(PublicEndpoint(checkNotNull(PaykitBitcoin.onchainIdentifier(NEW_ADDRESS)), NEW_ADDRESS) in held)
+    }
+
+    @Test
+    fun `a saved profile's endpoints go out at once, and a failed try is left to the next receive`() = test {
+        settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
+        isSetupPending.value = true
+        val following = launch { sut.followSharing(wallet) }
+        sut.syncIfOwed(wallet)
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.RetryLater(failure("offline")) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Published
+            }
+
+        isSetupPending.value = false
+        sut.enableForNewProfile()
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
+        assertEquals(emptyList(), held)
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isNotEmpty())
+
+        // Nor does it wait to withdraw, as after the profile was deleted on another phone.
+        isSetupPending.value = true
+        assertEquals(emptyList(), held)
+        following.cancel()
+    }
+
+    @Test
+    fun `turns public sharing on and asks for a sync`() = test {
+        settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
+        sut.syncIfOwed(wallet)
+
+        assertTrue(sut.setPublicEnabled(true).isSuccess)
+        sut.syncIfOwed(wallet)
+
+        assertTrue(settings.value.sharesPublicPaykitEndpoints)
+        assertTrue(settings.value.hasConfirmedPublicPaykitEndpoints)
+        assertTrue(held.isNotEmpty())
+    }
+
+    private fun failure(code: String) = mock<WalletFailure> { on { code() } doReturn code }
+
+    private fun notice(withdrawn: List<String>) = mock<WalletNotice> {
+        on { id } doReturn "notice-1"
+        on { kind } doReturn WalletNoticeKind.PUBLIC_ENDPOINT_CHANGE_NOT_PUBLISHED
+        on { endpointsWithdrawn } doReturn withdrawn
+        on { endpointsOffered } doReturn emptyList()
+        on { endpointsChanged } doReturn emptyList()
+    }
+
+    private fun invoice(bolt11: String) = LightningInvoice(
         bolt11 = bolt11,
-        paymentHash = paymentHash,
-        amountSatoshis = 0uL,
-        timestampSeconds = 0uL,
-        expirySeconds = PUBLIC_BOLT11_EXPIRY_SECONDS.toULong(),
+        paymentHash = if (bolt11 == INVOICE) PAYMENT_HASH else byteArrayOf(4, 5, 6),
+        amountSatoshis = 0u,
+        timestampSeconds = 0u,
+        expirySeconds = 86_400u,
         isExpired = false,
         description = "",
         networkType = NetworkType.REGTEST,

@@ -465,7 +465,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
     }
 
     @Test
-    fun `confirmed-only onchain receive confirmed outside the recent window returns Skip`() = test {
+    fun `confirmed-only onchain receive confirmed outside the recent window is stored and returns Skip`() = test {
         val details = TransactionDetails(amountSats = 5000L, inputs = emptyList(), outputs = emptyList())
         whenever(activityRepo.shouldShowReceivedSheet(any(), any())).thenReturn(true)
         val command = confirmedCommand(txid = "txidOld", details = details, age = 61.minutes)
@@ -473,7 +473,8 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
         val result = sut(command).getOrThrow()
 
         assertTrue(result is NotifyPaymentReceived.Result.Skip)
-        verify(activityRepo, never()).handleOnchainTransactionConfirmed(any(), any())
+        // The app learns the paid address, and with it the contact, only here while its screen is closed.
+        verify(activityRepo).handleOnchainTransactionConfirmed("txidOld", details)
         verify(activityRepo, never()).shouldShowReceivedSheet(any(), any())
     }
 
@@ -620,6 +621,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
         val result = sut(command).getOrThrow()
 
         assertEquals(NotifyPaymentReceived.Result.Skip, result)
+        verify(activityRepo, never()).handleOnchainTransactionConfirmed(any(), any())
         verify(activityRepo, never()).shouldShowReceivedSheet(any(), any())
     }
 

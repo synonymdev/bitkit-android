@@ -1,14 +1,13 @@
 package to.bitkit.usecases
 
+import android.content.Context
 import androidx.datastore.core.DataStoreFactory
 import androidx.datastore.core.Serializer
 import com.google.android.gms.tasks.Task
 import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import com.synonym.bitkitcore.AddressType
-import com.synonym.paykit.IdentityStatus
-import com.synonym.paykit.PaykitSdk
-import com.synonym.paykit.PubkyIdentityCapability
+import com.synonym.paykit.NativeWallet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -24,11 +23,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -43,11 +41,13 @@ import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.reset
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
+import to.bitkit.data.ContactPhotos
 import to.bitkit.data.PrivatePaykitReservationData
 import to.bitkit.data.PrivatePaykitReservationSerializer
 import to.bitkit.data.PrivatePaykitReservationStore
@@ -56,29 +56,23 @@ import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalSerializer
 import to.bitkit.data.ProfileRemovalState
 import to.bitkit.data.ProfileRemovalStore
-import to.bitkit.data.PubkyImageCacheEpoch
 import to.bitkit.data.PubkyStore
-import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.profileRemovalCorruptionHandler
-import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.WipeDrainTimeout
-import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
-import to.bitkit.repositories.PaykitUsdtPaymentRepo
+import to.bitkit.repositories.PaykitLegacyImport
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
-import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.QuickPayRepo
@@ -89,12 +83,14 @@ import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
-import to.bitkit.services.PaykitSdkService
-import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitRequestCheck
+import to.bitkit.services.paykit.PaykitRingSignIn
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.forEachCase
-import to.bitkit.test.noQueuedListRepo
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
+import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
@@ -106,16 +102,12 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
-import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 class WipeWalletUseCaseTest : BaseUnitTest() {
     private companion object {
-        val PAYKIT_SETUP_DURATION = 20.seconds
-        val PAYKIT_WIPE_BOUNDS = 30.seconds
         val REMOTE_CALL_DURATION = 1.minutes
     }
 
@@ -124,9 +116,9 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
     private val backupRepo = mock<BackupRepo>()
     private val keychain = mock<Keychain>()
+    private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
     private val coreService = mock<CoreService>()
     private val usdtRepo = mock<UsdtRepo>()
-    private val paykitUsdtPaymentRepo = mock<PaykitUsdtPaymentRepo>()
     private val db = mock<AppDb>()
     private val settingsStore = mock<SettingsStore>()
     private val connectionRecovery = connectionRecoveryFixture(settingsStore)
@@ -138,11 +130,10 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val hwWalletRepo = mock<HwWalletRepo>()
     private val lightningRepo = mock<LightningRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
-    private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
+    private val pubkyStore = mock<PubkyStore>()
+    private val contactPhotos = mock<ContactPhotos>()
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
-    private val contactPaymentSettingsRepo = mock<ContactPaymentSettingsRepo>()
-    private val profilePause = PrivatePaykitRepo.ProfileDeletionPause()
-    private val privatePaykitRepo = mock<PrivatePaykitRepo>()
+    private val paykitWalletService = mock<PaykitWalletService>()
     private val privatePaykitAddressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val firebaseMessaging = mock<FirebaseMessaging>()
     private val firebaseInstallations = mock<FirebaseInstallations>()
@@ -150,20 +141,18 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         on { isComplete } doReturn true
     }
     private val migrationService = mock<MigrationService>()
-    private val paykitSdkService = PaykitSdkService(
-        mock(),
-        keychain,
-        mock(),
-        settingsStore = mock(),
-        profileRemovalStore = profileRemovalStore,
-    ) { mock() }
     private val wakeRepo = mock<WakeRepo>()
-    private val privatePaykitRepoProvider = Provider { privatePaykitRepo }
     private val watchLinkRepo = mock<WatchLinkRepo>()
+    private val filesDir by lazy { folder.newFolder("files") }
+    private val context = mock<Context>()
+    private val paymentRequestPresenter = mock<PaymentRequestPresenter>()
+    private val paykitRequestCheck = mock<PaykitRequestCheck>()
+    private val paykitLegacyImport = mock<PaykitLegacyImport>()
     private val quickPayRepo = mock<QuickPayRepo>()
 
     private lateinit var sut: WipeWalletUseCase
 
+    private var tearDownError: Throwable? = null
     private var onWipeCalled = false
     private var onSetWalletExistsStateCalled = false
 
@@ -171,14 +160,12 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
     @Before
     fun setUp() {
-        whenever { contactPaymentSettingsRepo.withWalletWipe<Unit>(any(), any()) }.doSuspendableAnswer {
-            val admit = it.getArgument<suspend (suspend () -> Unit) -> Unit>(0)
-            admit(it.getArgument(1))
+        whenever(context.applicationContext).thenReturn(context)
+        whenever(context.filesDir).thenReturn(filesDir)
+        whenever { paykitWalletService.tearingDown<Any?>(any()) }.doSuspendableAnswer {
+            tearDownError?.let { error -> throw error }
+            it.getArgument<suspend () -> Any?>(0).invoke()
         }
-        whenever { privatePaykitRepo.withProfileDeletionPaused<Unit>(any()) }.doSuspendableAnswer {
-            it.getArgument<suspend (PrivatePaykitRepo.ProfileDeletionPause) -> Unit>(0).invoke(profilePause)
-        }
-        whenever { privatePaykitRepo.finishProfileRemoval(any()) }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.withWalletWipeAdmission<Unit>(any()) }.doSuspendableAnswer {
             it.getArgument<suspend () -> Unit>(0).invoke()
         }
@@ -192,8 +179,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         whenever { hwWalletRepo.resetState() }.thenReturn(Result.success(Unit))
         whenever { migrationService.removeLegacyAppData() }.thenReturn(Result.success(Unit))
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
-        whenever { pubkyRepo.removeBitkitPaymentEndpoints() }.thenReturn(Result.success(Unit))
-        whenever { privatePaykitRepo.removePublishedEndpointsForCleanup(any()) }.thenReturn(Result.success(Unit))
+        whenever { pubkyRepo.removeLegacyPaymentEndpoints() }.thenReturn(Result.success(true))
         whenever { privatePaykitAddressReservationRepo.clear() }.thenReturn(Unit)
         whenever { wakeRepo.unregister() }.thenReturn(Result.success(Unit))
         whenever(firebaseMessaging.unregister()).thenReturn(completedTask)
@@ -205,19 +191,14 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     private fun createSut(
-        pubkyRepo: PubkyRepo = this.pubkyRepo,
-        sharingRepo: ContactPaymentSettingsRepo = contactPaymentSettingsRepo,
         reservations: PrivatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         removalStore: ProfileRemovalStore = profileRemovalStore,
-        sdk: PaykitSdkService = paykitSdkService,
     ) = WipeWalletUseCase(
+        context = context,
         bgDispatcher = testDispatcher,
         backupRepo = backupRepo,
         keychain = keychain,
         coreService = coreService,
-        usdtRepo = usdtRepo,
-        paykitUsdtPaymentRepo = paykitUsdtPaymentRepo,
-        paykitReceiptRepo = mock(),
         db = db,
         settingsStore = settingsStore,
         cacheStore = cacheStore,
@@ -228,43 +209,24 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         hwWalletRepo = hwWalletRepo,
         lightningRepo = lightningRepo,
         pubkyRepo = pubkyRepo,
+        pubkyStore = pubkyStore,
+        contactPhotos = contactPhotos,
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
-        privatePaykitRepo = privatePaykitRepoProvider,
         privatePaykitAddressReservationRepo = reservations,
+        paykitWalletService = paykitWalletService,
         firebaseMessaging = firebaseMessaging,
         firebaseInstallations = firebaseInstallations,
         migrationService = migrationService,
-        paykitSdkService = sdk,
+        usdtRepo = usdtRepo,
         profileRemovalStore = removalStore,
-        contactPaymentSettingsRepo = Provider { sharingRepo },
         connectionRecovery = connectionRecovery,
         wakeRepo = wakeRepo,
         watchLinkRepo = Provider { watchLinkRepo },
+        paymentRequestPresenter = Provider { paymentRequestPresenter },
+        paykitRequestCheck = Provider { paykitRequestCheck },
+        paykitLegacyImport = Provider { paykitLegacyImport },
         quickPayRepo = quickPayRepo,
     )
-
-    private fun realPubkyRepo(service: PubkyService, shared: SharedPubkyClient = mock()): PubkyRepo {
-        whenever { service.requireWalletWipe() }.doSuspendableAnswer { paykitSdkService.requireWalletWipe() }
-        whenever { service.observedContactRecords(any()) }.doSuspendableAnswer { service.contactRecords() }
-        val store = mock<PubkyStore>()
-        whenever(store.data).thenReturn(MutableStateFlow(PubkyStoreData()))
-        whenever(settingsStore.data).thenReturn(MutableStateFlow(SettingsData()))
-        whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(MutableStateFlow(false))
-        return PubkyRepo(
-            ioDispatcher = testDispatcher,
-            pubkyService = service,
-            keychain = keychain,
-            sharedPubkyClient = shared,
-            imageLoader = mock(),
-            imageCacheEpoch = PubkyImageCacheEpoch(),
-            pubkyStore = store,
-            settingsStore = settingsStore,
-            httpClient = mock(),
-            clock = Clock.System,
-            profileRemovalStore = profileRemovalStore,
-            privatePaykitRepo = { noQueuedListRepo() },
-        )
-    }
 
     @Test
     fun `wallet wipe drains the queued receipt before SDK cleanup and credential deletion`() = test {
@@ -291,9 +253,10 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
                 onSuccess = { onSetWalletExistsStateCalled = true },
             )
         }
-        runCurrent()
+        // The wipe first removes the v0.1 endpoints, which needs no drain; it has begun once no owner is admitted.
+        while (connectionRecovery.currentGeneration() != null) yield()
         verify(keychain, never()).wipe(any())
-        verify(privatePaykitRepo, never()).finishProfileRemoval(any())
+        verify(paykitWalletService, never()).wipe()
         verify(lightningRepo, never()).stop()
         assertFalse(wipe.isCompleted)
         release.complete(Unit)
@@ -305,87 +268,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         assertTrue(onWipeCalled)
         assertTrue(onSetWalletExistsStateCalled)
         assertNull(profileRemovalStore.pendingAttempt())
-    }
-
-    @Test
-    fun `wipe drains real repository removal and noncancellable local cleanup before SDK reset`() = test {
-        val service = mock<PubkyService>()
-        whenever { service.withProfileRemoval<Unit>(any(), any()) }.doSuspendableAnswer {
-            paykitSdkService.withProfileRemoval(it.getArgument(0), it.getArgument(1))
-        }
-        val repo = realPubkyRepo(service)
-        val sharing = ContactPaymentSettingsRepo(settingsStore, mock(), privatePaykitRepo, repo, testDispatcher)
-        advanceUntilIdle()
-        paykitSdkService.initialize()
-        val entered = CompletableDeferred<Unit>()
-        val cleanupStarted = CompletableDeferred<Unit>()
-        val releaseCleanup = CompletableDeferred<Unit>()
-        val removed = launch {
-            sharing.withProfileRemoval {
-                repo.performProfileRemoval(repo.profileOwner()) {
-                    entered.complete(Unit)
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        withContext(NonCancellable) {
-                            cleanupStarted.complete(Unit)
-                            releaseCleanup.await()
-                        }
-                    }
-                }
-            }
-        }
-        withTimeout(5_000) { entered.await() }
-        val wipe = async {
-            withTimeout(5_000) { createSut(repo, sharing).invoke(resetWalletState = {}, onSuccess = {}) }
-        }
-        try {
-            cleanupStarted.await()
-            runCurrent()
-            assertFalse(wipe.isCompleted)
-            verify(backupRepo, never()).reset()
-            verify(keychain, never()).wipe(any())
-        } finally {
-            releaseCleanup.complete(Unit)
-        }
-        removed.join()
-        assertTrue(wipe.await().isSuccess)
-        verify(keychain).wipe(retainedKeys)
-    }
-
-    @Test
-    fun `wipe drains real Ring adoption local tail before entering SDK wipe barrier`() = test {
-        val service = mock<PubkyService>()
-        val shared = mock<SharedPubkyClient>()
-        val rawKey = "5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
-        whenever { shared.ringCredential(rawKey) }.thenReturn(Result.success("ring_secret"))
-        whenever { service.publicKeyFromSecret("ring_secret") }.thenReturn(rawKey)
-        val entered = CompletableDeferred<Unit>()
-        val releaseContacts = CompletableDeferred<Unit>()
-        whenever { service.contactRecords() }.doSuspendableAnswer {
-            entered.complete(Unit)
-            releaseContacts.await()
-            emptyList()
-        }
-        val repo = realPubkyRepo(service, shared)
-        advanceUntilIdle()
-        paykitSdkService.initialize()
-        val adoption = async { repo.adoptRingIdentity(rawKey) }
-        withTimeout(5_000) { entered.await() }
-        val wipe = async {
-            withTimeout(5_000) { createSut(repo).invoke(resetWalletState = {}, onSuccess = {}) }
-        }
-        try {
-            runCurrent()
-            assertFalse(wipe.isCompleted)
-            verify(backupRepo, never()).reset()
-            verify(keychain, never()).wipe(any())
-        } finally {
-            releaseContacts.complete(Unit)
-        }
-        adoption.await().getOrThrow()
-        wipe.await().getOrThrow()
-        verify(keychain).wipe(retainedKeys)
     }
 
     @Test
@@ -413,17 +295,16 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             lightningRepo,
             cacheStore,
             keychain,
+            backupRepo = { mock() },
         )
         val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
             Result.success(AddressDerivationInfo("bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq", 1)),
         )
-        assertTrue(reservations.currentOrRotatedAddress(contact).isFailure)
+        assertTrue(reservations.newContactAddress(contact).isFailure)
         assertFalse(storage.data.first().receiptSourceReadable)
-        whenever(privatePaykitRepo.finishProfileRemoval(any())).doSuspendableAnswer {
+        whenever { paykitWalletService.wipe() }.doSuspendableAnswer {
             assertTrue(storage.data.first().receiptSourceReadable)
-            reservations.clearContactAssignments(emptySet())
-            Result.success(Unit)
         }
         assertTrue(createSut(reservations = reservations).invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
         assertEquals(PrivatePaykitReservationData(), storage.data.first())
@@ -437,17 +318,14 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             profileRemovalStore.begin(id)
             profileRemovalStore.beginLocalCleanup()
         }
-        whenever { privatePaykitRepo.finishProfileRemoval(any()) }.doSuspendableAnswer {
+        whenever { paykitWalletService.wipe() }.doSuspendableAnswer {
             assertEquals(id, profileRemovalStore.pendingAttempt())
             verify(keychain).wipe(retainedKeys)
-            Result.success(Unit)
         }
         assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
         assertNull(profileRemovalStore.pendingAttempt())
-        verify(privatePaykitRepo, never()).removePublishedEndpointsForCleanup(any())
-        verify(pubkyRepo, never()).removeBitkitPaymentEndpoints()
         verify(wakeRepo, never()).unregister()
-        verify(privatePaykitRepo, never()).closeAndClear()
+        verify(firebaseMessaging, never()).unregister()
         // The watch is still unpaired while its link keys exist.
         inOrder(watchLinkRepo, keychain) {
             verify(watchLinkRepo).forget()
@@ -456,42 +334,58 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `pending restart wipe stopped before its local wipe withdraws the endpoints again`() = test {
+    fun `a sign-in waiting for Ring and the session of its app end while the keychain still holds them`() = test {
+        val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
+        whenever(paykitWalletService.ringSignIn).thenReturn(ringSignIn)
+
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+
+        inOrder(paykitWalletService, ringSignIn, keychain) {
+            verify(paykitWalletService).shutdown()
+            verify(ringSignIn).cancel()
+            verify(ringSignIn).endSession()
+            verify(keychain).wipe(retainedKeys)
+        }
+    }
+
+    @Test
+    fun `pending restart wipe stopped before its local wipe runs the remote cleanup again`() = test {
         val id = UUID.randomUUID().toString()
         profileRemovalStore.withAccess(id, ProfileRemovalScope.WALLET_WIPE) { profileRemovalStore.begin(id) }
 
         assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
 
         assertNull(profileRemovalStore.pendingAttempt())
-        inOrder(privatePaykitRepo, pubkyRepo, wakeRepo, keychain) {
-            verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
-            verify(pubkyRepo).removeBitkitPaymentEndpoints()
+        inOrder(pubkyRepo, wakeRepo, keychain) {
+            verify(pubkyRepo).removeLegacyPaymentEndpoints()
             verify(wakeRepo).unregister()
             verify(keychain).wipe(retainedKeys)
         }
     }
 
     @Test
-    fun `a reset taking over a profile removal whose local cleanup began withdraws the endpoints`() = test {
+    fun `a reset taking over a profile removal whose local cleanup began runs the remote cleanup`() = test {
         val id = UUID.randomUUID().toString()
         profileRemovalStore.withAccess(id, ProfileRemovalScope.PROFILE) {
             profileRemovalStore.begin(id)
             profileRemovalStore.beginLocalCleanup()
         }
-        whenever { privatePaykitRepo.removePublishedEndpointsForCleanup(any()) }.doSuspendableAnswer {
-            throw CancellationException("stopped")
+        var isStopped = true
+        whenever { wakeRepo.unregister() }.doSuspendableAnswer {
+            if (isStopped) throw CancellationException("stopped")
+            Result.success(Unit)
         }
         runCatching { sut.invoke(resetWalletState = {}, onSuccess = {}) }
-        whenever { privatePaykitRepo.removePublishedEndpointsForCleanup(any()) }.thenReturn(Result.success(Unit))
-        clearInvocations(privatePaykitRepo)
+        isStopped = false
+        clearInvocations(wakeRepo)
 
         assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
 
-        verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
+        verify(wakeRepo).unregister()
     }
 
     @Test
-    fun `explicit reset from corrupt marker attempts endpoint cleanup before erasing credentials`() = test {
+    fun `explicit reset from corrupt marker attempts the remote cleanup before erasing credentials`() = test {
         val file = folder.newFile("corrupt-removal.json").also { it.writeText("broken") }
         val storage = DataStoreFactory.create(
             serializer = ProfileRemovalSerializer,
@@ -501,34 +395,29 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         )
         val removalStore = ProfileRemovalStore(storage)
         val recovery = assertIs<WalletResetRecovery.Unreadable>(removalStore.walletResetRecovery.first())
-        whenever { privatePaykitRepo.removePublishedEndpointsForCleanup(any()) }.doSuspendableAnswer {
+        whenever { wakeRepo.unregister() }.doSuspendableAnswer {
             assertEquals(recovery.attemptId, removalStore.pendingAttempt())
             assertEquals(ProfileRemovalScope.WALLET_WIPE, storage.data.first().scope)
             Result.success(Unit)
         }
 
-        val result = localWipe(removalStore).invoke(
+        val result = createSut(removalStore = removalStore).invoke(
             resetWalletState = {},
             onSuccess = {},
             expectedPendingAttemptId = recovery.attemptId,
         )
 
         assertTrue(result.isSuccess)
-        inOrder(privatePaykitRepo, pubkyRepo, keychain) {
-            verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
-            verify(pubkyRepo).removeBitkitPaymentEndpoints()
+        inOrder(wakeRepo, keychain) {
+            verify(wakeRepo).unregister()
             verify(keychain).wipe(retainedKeys)
         }
         assertNull(removalStore.pendingAttempt())
     }
 
     @Test
-    fun `private persistence failure retains marker and suppresses completion callbacks`() = test {
-        whenever {
-            privatePaykitRepo.finishProfileRemoval(
-                any()
-            )
-        }.thenReturn(Result.failure(IllegalStateException("disk")))
+    fun `paykit store failure retains marker and suppresses completion callbacks`() = test {
+        whenever { paykitWalletService.wipe() }.thenThrow(IllegalStateException("disk"))
         assertTrue(
             sut.invoke(
                 resetWalletState = { onWipeCalled = true },
@@ -544,7 +433,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     @Test
     fun `profile metadata failure retains recovery after credentials were wiped`() = test {
         val failure = IllegalStateException("profile persistence unavailable")
-        whenever { pubkyRepo.finishProfileWipeLocally() }.thenThrow(failure)
+        whenever { pubkyRepo.wipeLocalState() }.thenThrow(failure)
 
         val result = sut.invoke(
             resetWalletState = { onWipeCalled = true },
@@ -553,7 +442,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
         assertEquals(failure.message, assertIs<WipeIncomplete>(result.exceptionOrNull()).cause?.message)
         verify(keychain).wipe(retainedKeys)
-        verify(privatePaykitRepo).finishProfileRemoval(profilePause)
         verify(privatePaykitAddressReservationRepo).clear()
         assertNotNull(profileRemovalStore.pendingAttempt())
         assertFalse(onWipeCalled)
@@ -585,7 +473,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
         assertEquals(failure, assertIs<WipeStepFailed>(assertIs<WipeIncomplete>(result.exceptionOrNull()).cause).cause)
         verify(keychain).wipe(retainedKeys)
-        verify(pubkyRepo).finishProfileWipeLocally()
+        verify(pubkyRepo).wipeLocalState()
         verify(privatePaykitAddressReservationRepo).clear()
         assertNotNull(profileRemovalStore.pendingAttempt())
         assertFalse(onWipeCalled)
@@ -605,7 +493,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             keychain,
             coreService,
             usdtRepo,
-            paykitUsdtPaymentRepo,
             db,
             settingsStore,
             cacheStore,
@@ -617,35 +504,48 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             hwWalletRepo,
             lightningRepo,
             pubkyRepo,
-            pubkySwapsRouteRepo,
-            privatePaykitRepo,
+            pubkyStore,
+            contactPhotos,
             privatePaykitAddressReservationRepo,
+            paykitWalletService,
+            pubkySwapsRouteRepo,
             migrationService,
             wakeRepo,
             watchLinkRepo,
+            paymentRequestPresenter,
+            paykitRequestCheck,
+            paykitLegacyImport,
             firebaseMessaging,
             firebaseInstallations,
         )
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
+        inOrder.verify(pubkyRepo).removeLegacyPaymentEndpoints()
+        inOrder.verify(paykitWalletService).closeForWipe(withdraws = true)
+        inOrder.verify(pubkyRepo).withWalletWipeAdmission<Unit>(any())
         inOrder.verify(backupRepo).reset()
+        inOrder.verify(paykitWalletService).tearingDown<Any?>(any())
         inOrder.verify(lightningRepo).stop()
-        inOrder.verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
-        inOrder.verify(pubkyRepo).removeBitkitPaymentEndpoints()
         inOrder.verify(wakeRepo).unregister()
         inOrder.verify(firebaseMessaging).unregister()
         inOrder.verify(firebaseInstallations).delete()
         inOrder.verify(lightningRepo).wipeStorage(0)
-        inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(migrationService).setNeedsPostMigrationSync(false)
         inOrder.verify(migrationService).cleanupAfterMigration()
         inOrder.verify(watchLinkRepo).forget()
+        inOrder.verify(paykitWalletService).shutdown()
+        inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
+        inOrder.verify(pubkySwapsRouteRepo).awaitStoppedWork()
+        inOrder.verify(paykitRequestCheck).resetForWipe()
+        inOrder.verify(paymentRequestPresenter).resetForWipe()
+        inOrder.verify(paykitLegacyImport).resetForWipe()
         inOrder.verify(usdtRepo).wipe(any())
         inOrder.verify(keychain).wipe(retainedKeys)
-        inOrder.verify(paykitUsdtPaymentRepo).resetForWipe()
         inOrder.verify(privatePaykitAddressReservationRepo).clear()
-        inOrder.verify(privatePaykitRepo).finishProfileRemoval(profilePause)
-        inOrder.verify(pubkyRepo).finishProfileWipeLocally()
+        inOrder.verify(pubkyRepo).wipeLocalState()
+        inOrder.verify(pubkyStore).clear()
+        inOrder.verify(contactPhotos).clear()
+        inOrder.verify(paykitWalletService).wipe()
         inOrder.verify(coreService).wipeData()
         inOrder.verify(db).clearAllTables()
         inOrder.verify(settingsStore).reset()
@@ -666,6 +566,26 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         assertTrue(onSetWalletExistsStateCalled)
         inOrder.verify(lightningRepo).setWiping(false)
         inOrder.verify(backupRepo).setWiping(false)
+    }
+
+    @Test
+    fun `a wipe erases nothing while the paykit wallet closes, and a later try withdraws nothing again`() = runTest {
+        whenever { paykitWalletService.closeForWipe(withdraws = true) }.thenAnswer { throw WipeDrainTimeout() }
+
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isFailure)
+
+        verify(paykitWalletService).closeForWipe(withdraws = true)
+        verify(pubkyRepo, never()).withWalletWipeAdmission<Unit>(any())
+        verify(keychain, never()).wipe(any())
+
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}, isFirstTry = false).isSuccess)
+
+        inOrder(paykitWalletService, pubkyRepo, keychain) {
+            verify(paykitWalletService).closeForWipe(withdraws = false)
+            verify(pubkyRepo).withWalletWipeAdmission<Unit>(any())
+            verify(keychain).wipe(retainedKeys)
+            verify(paykitWalletService).wipe()
+        }
     }
 
     @Test
@@ -787,7 +707,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             verify(lightningRepo).wipeStorage(0)
             verify(settingsStore, never()).reset()
             verify(db, never()).clearAllTables()
-            verify(privatePaykitRepo, never()).finishProfileRemoval(any())
+            verify(paykitWalletService, never()).wipe()
             verify(privatePaykitAddressReservationRepo, never()).clear()
             assertNotNull(profileRemovalStore.pendingAttempt())
             verify(migrationService, never()).markMigrationChecked()
@@ -897,7 +817,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         verify(db, never()).clearAllTables()
         verify(settingsStore, never()).reset()
         assertFalse(onWipeCalled)
-        verify(privatePaykitRepo, never()).finishProfileRemoval(any())
+        verify(paykitWalletService, never()).wipe()
         verify(privatePaykitAddressReservationRepo, never()).clear()
         assertNotNull(profileRemovalStore.pendingAttempt())
         assertFalse(onSetWalletExistsStateCalled)
@@ -905,13 +825,13 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
     @Test
     fun `invoke should continue when wake device unregister or remote cleanup times out`() = runTest {
-        whenever(pubkyRepo.removeBitkitPaymentEndpoints()).doSuspendableAnswer { awaitCancellation() }
+        whenever(pubkyRepo.removeLegacyPaymentEndpoints()).doSuspendableAnswer { awaitCancellation() }
         whenever(wakeRepo.unregister()).doSuspendableAnswer { awaitCancellation() }
 
         val result = sut.invoke(resetWalletState = {}, onSuccess = { onSetWalletExistsStateCalled = true })
 
         assertTrue(result.isSuccess)
-        verify(privatePaykitRepo).finishProfileRemoval(profilePause)
+        verify(paykitWalletService).wipe()
         verify(lightningRepo).wipeStorage(0)
         verify(keychain).deleteWipePending()
         assertTrue(onSetWalletExistsStateCalled)
@@ -928,89 +848,38 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `invoke should reach the commit step when Paykit setup outlives the wipe's wait for it`() = runTest {
-        val sdk = mock<PaykitSdk>()
-        whenever(sdk.initialize()).doSuspendableAnswer {
-            delay(PAYKIT_SETUP_DURATION)
-            IdentityStatus(null, PubkyIdentityCapability.SIGNED_OUT)
-        }
-        val paykitSdkService = PaykitSdkService(
-            mock(),
-            keychain,
-            mock(),
-            ioDispatcher = StandardTestDispatcher(testScheduler),
-            platformInitializer = {},
-            settingsStore = mock(),
-            sdkFactory = { sdk },
-        )
-        whenever(pubkyRepo.removeBitkitPaymentEndpoints()).doSuspendableAnswer {
-            runSuspendCatching { paykitSdkService.syncPublicEndpoints(emptyList()) }.map {}
-        }
-        whenever(pubkyRepo.finishProfileWipeLocally()).doSuspendableAnswer {
-            runSuspendCatching { paykitSdkService.forgetSessionAccess() }
-            Unit
-        }
-
-        val result = createSut(sdk = paykitSdkService)
-            .invoke(resetWalletState = {}, onSuccess = { onSetWalletExistsStateCalled = true })
-
-        assertTrue(result.isSuccess)
-        // The setup holds the SDK lock until it ends, which the wipe waits for within its lock bound
-        assertEquals(PAYKIT_SETUP_DURATION.inWholeMilliseconds, testScheduler.currentTime)
-        verify(lightningRepo).wipeStorage(0)
-        verify(keychain).wipe(retainedKeys)
-        verify(keychain).deleteWipePending()
-        assertTrue(onSetWalletExistsStateCalled)
-    }
-
-    @Test
-    fun `invoke should fail within its bounds before deleting anything when Paykit setup never ends`() = runTest {
-        val releaseSetup = CompletableDeferred<Unit>()
-        val sdk = mock<PaykitSdk>()
-        whenever(sdk.initialize()).doSuspendableAnswer {
-            releaseSetup.await()
-            IdentityStatus(null, PubkyIdentityCapability.SIGNED_OUT)
-        }
-        val paykitSdkService = PaykitSdkService(
-            mock(),
-            keychain,
-            mock(),
-            ioDispatcher = StandardTestDispatcher(testScheduler),
-            platformInitializer = {},
-            settingsStore = mock(),
-            sdkFactory = { sdk },
-        )
-
-        val result = createSut(sdk = paykitSdkService)
-            .invoke(resetWalletState = {}, onSuccess = { onSetWalletExistsStateCalled = true })
-
-        assertTrue(result.isFailure)
-        assertTrue(testScheduler.currentTime <= PAYKIT_WIPE_BOUNDS.inWholeMilliseconds)
-        verify(lightningRepo, never()).stop()
-        verify(lightningRepo, never()).wipeStorage(any())
-        verify(keychain, never()).wipe(any())
-        assertFalse(onSetWalletExistsStateCalled)
-        releaseSetup.complete(Unit)
-    }
-
-    @Test
-    fun `a withdrawal still holding publication prevents credential deletion until a retry`() = runTest {
-        whenever(privatePaykitRepo.awaitPublicationIdle()).doSuspendableAnswer { awaitCancellation() }
+    fun `a paykit open that never ends prevents credential deletion until a retry`() = runTest {
+        tearDownError = WipeDrainTimeout()
 
         val attempt = sut.invoke(resetWalletState = {}, onSuccess = {})
 
         assertIs<WipeDrainTimeout>(attempt.exceptionOrNull())
         assertFalse(profileRemovalStore.pendingState().localCleanupStarted)
+        verify(lightningRepo, never()).stop()
         verify(keychain, never()).wipe(any())
         verify(keychain, never()).deleteWipePending()
-        doReturn(Unit).whenever(privatePaykitRepo).awaitPublicationIdle()
+        tearDownError = null
         assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
         verify(keychain).deleteWipePending()
     }
 
     @Test
+    fun `a wipe deletes the paykit v0_1 files nothing reads any more`() = runTest {
+        val files = WipeWalletUseCase.PAYKIT_LEGACY_FILES.map {
+            File(filesDir, "datastore/$it").apply {
+                parentFile?.mkdirs()
+                writeText("{}")
+            }
+        }
+
+        sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        files.forEach { assertFalse(it.exists()) }
+    }
+
+    @Test
     fun `invoke should not wait past its bound for a remote cleanup call that ignores cancellation`() = runTest {
-        whenever(privatePaykitRepo.removePublishedEndpointsForCleanup(any())).doSuspendableAnswer {
+        whenever(wakeRepo.unregister()).doSuspendableAnswer {
             withContext(NonCancellable) { delay(REMOTE_CALL_DURATION) }
             Result.success(Unit)
         }
@@ -1024,14 +893,14 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
     @Test
     fun `invoke should count a remote cleanup call cancelled on its own as a failed step`() = runTest {
-        whenever(privatePaykitRepo.removePublishedEndpointsForCleanup(any())).doSuspendableAnswer {
+        whenever(wakeRepo.unregister()).doSuspendableAnswer {
             throw CancellationException("cancelled inside the call")
         }
 
         val result = sut.invoke(resetWalletState = {}, onSuccess = {})
 
         assertTrue(result.isSuccess)
-        verify(pubkyRepo).removeBitkitPaymentEndpoints()
+        verify(firebaseMessaging).unregister()
         verify(keychain).deleteWipePending()
     }
 
@@ -1039,7 +908,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     fun `a cancelled wipe cancels its remote cleanup call`() = runTest {
         val callStarted = CompletableDeferred<Unit>()
         val callEnded = CompletableDeferred<Throwable?>()
-        whenever(privatePaykitRepo.removePublishedEndpointsForCleanup(any())).doSuspendableAnswer {
+        whenever(wakeRepo.unregister()).doSuspendableAnswer {
             callStarted.complete(Unit)
             try {
                 awaitCancellation()
@@ -1096,7 +965,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     @Test
     fun `invoke resumed after each step completes`() = runTest {
         val killPoints = listOf(
-            killPoint("profile cleanup") { doThrow(it).whenever(privatePaykitRepo).finishProfileRemoval(any()) },
+            killPoint("paykit store") { doThrow(it).whenever(paykitWalletService).wipe() },
             killPoint("LDK storage") { doThrow(it).whenever(lightningRepo).wipeStorage(0) },
             killPoint("keychain") { doThrow(it).whenever(keychain).wipe(retainedKeys) },
             killPoint("core data") { doThrow(it).whenever(coreService).wipeData() },
@@ -1120,7 +989,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
                     migrationService,
                     pubkyRepo,
                     lightningRepo,
-                    privatePaykitRepo,
+                    paykitWalletService,
                 )
                 setUp()
                 whenever { keychain.delete(Keychain.Key.PIN.name) }.doSuspendableAnswer { isPinPresent = false }
@@ -1198,8 +1067,34 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a reset backs up a change of the paykit store first and leaves its backup in place`() = runTest {
+        sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        val order = inOrder(backupRepo, paykitWalletService, keychain)
+        order.verify(backupRepo).setWiping(true)
+        order.verify(backupRepo).finishPaykitStoreBackup()
+        order.verify(keychain).wipe(retainedKeys)
+        order.verify(paykitWalletService).wipe()
+        verify(paykitWalletService, never()).signOut()
+    }
+
+    @Test
+    fun `a reset goes on when the last backup of the paykit store fails or takes too long`() = runTest {
+        whenever { backupRepo.finishPaykitStoreBackup() }.thenReturn(Result.failure(IOException("offline")))
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+
+        whenever { backupRepo.finishPaykitStoreBackup() }.doSuspendableAnswer {
+            delay(REMOTE_CALL_DURATION)
+            Result.success(Unit)
+        }
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+        assertTrue(testScheduler.currentTime <= 5_000, "waited '${testScheduler.currentTime}' ms")
+        verify(backupRepo, times(2)).finishPaykitStoreBackup()
+    }
+
+    @Test
     fun `invoke should continue when endpoint cleanup fails`() = runTest {
-        whenever { pubkyRepo.removeBitkitPaymentEndpoints() }.thenReturn(
+        whenever { pubkyRepo.removeLegacyPaymentEndpoints() }.thenReturn(
             Result.failure(RuntimeException("Cleanup failed")),
         )
 
@@ -1209,25 +1104,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         )
 
         assertTrue(result.isSuccess)
-        verify(pubkyRepo).finishProfileWipeLocally()
-        verify(keychain).wipe(retainedKeys)
-        verify(backupRepo).setWiping(false)
-    }
-
-    @Test
-    fun `invoke should continue when private endpoint cleanup fails`() = runTest {
-        whenever { privatePaykitRepo.removePublishedEndpointsForCleanup(any()) }.thenReturn(
-            Result.failure(RuntimeException("Private cleanup failed")),
-        )
-
-        val result = sut.invoke(
-            resetWalletState = { onWipeCalled = true },
-            onSuccess = { onSetWalletExistsStateCalled = true },
-        )
-
-        assertTrue(result.isSuccess)
-        verify(privatePaykitRepo).finishProfileRemoval(profilePause)
-        verify(pubkyRepo).finishProfileWipeLocally()
+        verify(pubkyRepo).wipeLocalState()
         verify(keychain).wipe(retainedKeys)
         verify(backupRepo).setWiping(false)
     }
@@ -1270,7 +1147,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         )
 
         assertTrue(result.isFailure)
-        verify(privatePaykitRepo, never()).finishProfileRemoval(any())
+        verify(paykitWalletService, never()).wipe()
         verify(keychain, never()).wipe(any())
         verify(db, never()).clearAllTables()
         assertFalse(onWipeCalled)
@@ -1325,7 +1202,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         verify(settingsStore, never()).reset()
         assertFalse(onWipeCalled)
         doAnswer { Unit }.whenever(db).clearAllTables()
-        clearInvocations(pubkyRepo, privatePaykitRepo)
+        clearInvocations(wakeRepo)
         val retry = sut.invoke(
             resetWalletState = {},
             onSuccess = { onWipeCalled = true },
@@ -1334,20 +1211,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         assertTrue(retry.isSuccess)
         assertNull(profileRemovalStore.pendingAttempt())
         assertTrue(onWipeCalled)
-        verify(pubkyRepo, never()).removeBitkitPaymentEndpoints()
-        verify(privatePaykitRepo, never()).removePublishedEndpointsForCleanup(any())
+        verify(wakeRepo, never()).unregister()
     }
-
-    private fun localWipe(removalStore: ProfileRemovalStore) = createSut(
-        removalStore = removalStore,
-        sdk = PaykitSdkService(
-            mock(),
-            keychain,
-            mock(),
-            settingsStore = mock(),
-            profileRemovalStore = removalStore,
-        ) { mock() },
-    )
 
     @Test
     fun `post-credential refusal survives durable restart and finishes only after a fresh local retry`() = test {
@@ -1358,10 +1223,10 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenAnswer { credentialsPresent }
         whenever { keychain.wipe(retainedKeys) }.doSuspendableAnswer { credentialsPresent = false }
         var refuseLocalMetadata = true
-        whenever { pubkyRepo.finishProfileWipeLocally() }.doSuspendableAnswer {
+        whenever { pubkyRepo.wipeLocalState() }.doSuspendableAnswer {
             if (refuseLocalMetadata) throw IOException("profile persistence refused")
         }
-        val first = localWipe(original).invoke(
+        val first = createSut(removalStore = original).invoke(
             resetWalletState = { onWipeCalled = true },
             onSuccess = { onSetWalletExistsStateCalled = true },
         )
@@ -1375,10 +1240,10 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         val restarted = ProfileRemovalStore(
             DataStoreFactory.create(ProfileRemovalSerializer, scope = backgroundScope) { file }
         )
-        val recoveredWipe = localWipe(restarted)
+        val recoveredWipe = createSut(removalStore = restarted)
         assertEquals(WalletResetRecovery.Pending(id), restarted.walletResetRecovery.first())
         assertFailsWith<ProfileRemovalPending> { restarted.requireWalletAvailable() }
-        clearInvocations(pubkyRepo, privatePaykitRepo, keychain)
+        clearInvocations(wakeRepo, keychain)
         // Restart/observation itself cannot replay cleanup or reconstruct absent credentials.
         verify(keychain, never()).wipe(any())
         val refusedRetry = recoveredWipe.invoke(
@@ -1403,9 +1268,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         assertEquals(WalletResetRecovery.Clear, restarted.walletResetRecovery.first())
         assertTrue(onWipeCalled)
         assertTrue(onSetWalletExistsStateCalled)
-        verify(pubkyRepo, never()).removeBitkitPaymentEndpoints()
-        verify(privatePaykitRepo, never()).removePublishedEndpointsForCleanup(any())
-        verify(privatePaykitRepo, never()).closeAndClear()
+        verify(wakeRepo, never()).unregister()
     }
 
     @Test
@@ -1420,7 +1283,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         }
         val owner = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         val original = ProfileRemovalStore(DataStoreFactory.create(serializer, scope = owner) { file })
-        val result = localWipe(original).invoke(
+        val result = createSut(removalStore = original).invoke(
             resetWalletState = { onWipeCalled = true },
             onSuccess = { onSetWalletExistsStateCalled = true },
         )
@@ -1436,10 +1299,10 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         val restarted = ProfileRemovalStore(DataStoreFactory.create(serializer, scope = backgroundScope) { file })
         assertEquals(WalletResetRecovery.Pending(id), restarted.walletResetRecovery.first())
         assertFailsWith<ProfileRemovalPending> { restarted.requireWalletAvailable() }
-        clearInvocations(pubkyRepo, privatePaykitRepo)
+        clearInvocations(wakeRepo)
         refuseCompletion = false
         assertTrue(
-            localWipe(restarted).invoke(
+            createSut(removalStore = restarted).invoke(
                 resetWalletState = { onWipeCalled = true },
                 onSuccess = { onSetWalletExistsStateCalled = true },
                 expectedPendingAttemptId = id,
@@ -1449,8 +1312,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         restarted.requireWalletAvailable()
         assertTrue(onWipeCalled)
         assertTrue(onSetWalletExistsStateCalled)
-        verify(pubkyRepo, never()).removeBitkitPaymentEndpoints()
-        verify(privatePaykitRepo, never()).removePublishedEndpointsForCleanup(any())
+        verify(wakeRepo, never()).unregister()
     }
 
     @Test

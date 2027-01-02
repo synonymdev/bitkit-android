@@ -18,8 +18,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.R
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.collectConfirmResets
+import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -36,6 +38,7 @@ class SendErrorNavigationTest {
     private lateinit var navController: NavHostController
     private var isLoading = false
     private var swipe: () -> Unit = {}
+    private var isOpeningReset: Boolean? = null
 
     private fun setContent(startDestination: SendRoute = SendRoute.Confirm) {
         composeRule.setContent {
@@ -46,10 +49,16 @@ class SendErrorNavigationTest {
                 composable<SendRoute.Confirm> { entry ->
                     // Saved like the confirmation's own swipe state
                     var loading by rememberSaveable { mutableStateOf(false) }
-                    LaunchedEffect(entry) { entry.savedStateHandle.collectConfirmResets { loading = false } }
+                    LaunchedEffect(entry) {
+                        entry.savedStateHandle.collectConfirmResets {
+                            isOpeningReset = it
+                            loading = false
+                        }
+                    }
                     isLoading = loading
                     swipe = { loading = true }
                 }
+                composable<SendRoute.UsdtReview> {}
                 composable<SendRoute.Pending> {}
                 composable<SendRoute.Error> {}
                 composable<SendRoute.PinCheck> {}
@@ -62,7 +71,6 @@ class SendErrorNavigationTest {
                 composable<SendRoute.FeeCustom> {}
                 composable<SendRoute.AddTag> {}
                 composable<SendRoute.CoinSelection> {}
-                composable<SendRoute.UsdtReview> {}
             }
         }
         if (startDestination != SendRoute.Confirm) {
@@ -87,6 +95,36 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `the error of a pending payment takes its place`() {
+        setContent()
+        val pending = SendRoute.Pending("", amount = 1L, walletId = "wallet")
+        composeRule.runOnUiThread { navController.navigateToSendPending(pending) }
+        composeRule.waitForIdle()
+
+        composeRule.runOnUiThread { navController.navigateToSendError(SendRoute.Error()) }
+        composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.Error>() == true)
+        assertNull(navController.previousBackStackEntry)
+    }
+
+    @Test
+    fun `trying again after a failed swipe puts no second confirmation over the error`() {
+        listOf(SendRoute.Confirm, SendRoute.UsdtReview, SendRoute.Confirm).forEach { route ->
+            if (!::navController.isInitialized) setContent()
+            composeRule.runOnUiThread { navController.navigateToSendError(SendRoute.Error()) }
+            composeRule.waitForIdle()
+
+            composeRule.runOnUiThread { navController.replaceSendConfirmation(route) }
+            composeRule.waitForIdle()
+
+            assertFalse(isLoading)
+            assertTrue(navController.currentDestination?.hasRoute(route::class) == true)
+            assertNull(navController.previousBackStackEntry)
+        }
+    }
+
+    @Test
     fun `a review opened over a swiped one takes a swipe`() {
         setContent()
         assertTrue(isLoading)
@@ -96,6 +134,19 @@ class SendErrorNavigationTest {
 
         assertFalse(isLoading)
         assertNull(navController.previousBackStackEntry)
+    }
+
+    @Test
+    fun `only the opening of a send marks its reset as one`() {
+        setContent()
+
+        composeRule.runOnUiThread { navController.navigateToSendConfirm() }
+        composeRule.waitForIdle()
+        assertEquals(true, isOpeningReset)
+
+        composeRule.runOnUiThread { navController.returnToSendConfirm() }
+        composeRule.waitForIdle()
+        assertEquals(false, isOpeningReset)
     }
 
     @Test
@@ -157,7 +208,7 @@ class SendErrorNavigationTest {
     }
 
     @Test
-    fun `back never returns to the PIN or signing of another send`() {
+    fun `back from a payment link never returns to the PIN or signing of another send`() {
         setContent()
         val pending = SendRoute.Pending("", amount = 1L, walletId = "wallet")
         val approvals = listOf(
@@ -165,15 +216,14 @@ class SendErrorNavigationTest {
             SendRoute.Confirm to SendRoute.HardwareSign(0L),
             pending to SendRoute.RecoveryPinCheck,
         )
-        val opened = mapOf<String, NavHostController.() -> Unit>(
+        val links = mapOf<String, NavHostController.() -> Unit>(
             "review" to { navigateToSendConfirm() },
             "amount" to { navigateToSendAmount(SendRoute.Recipient) },
             "quickpay" to { navigateOverSendApproval(SendRoute.QuickPay) },
             "withdraw" to { navigateOverSendApproval(SendRoute.WithdrawConfirm) },
-            "usdt" to { navigateOverSendApproval(SendRoute.UsdtReview) },
         )
         for ((below, approval) in approvals) {
-            for ((name, open) in opened) {
+            for ((link, open) in links) {
                 composeRule.runOnUiThread {
                     navController.navigateTo(below) { popUpTo(navController.graph.id) { inclusive = true } }
                     navController.navigateTo(approval)
@@ -184,21 +234,22 @@ class SendErrorNavigationTest {
                 composeRule.waitForIdle()
 
                 val lower = navController.previousBackStackEntry?.destination
-                assertFalse(lower?.hasRoute(approval::class) == true, "$name over $approval")
+                assertFalse(lower?.hasRoute(approval::class) == true, "$link over $approval")
             }
         }
     }
 
     @Test
-    fun `QuickPay, a withdrawal and a USDT review leave no earlier review behind`() {
+    fun `QuickPay and a withdrawal leave no earlier review behind`() {
         setContent(SendRoute.Recipient)
         val shown = listOf(
             listOf(SendRoute.Confirm),
             listOf(SendRoute.Confirm, SendRoute.PinCheck),
             listOf(SendRoute.Confirm, SendRoute.HardwareSign(0L)),
+            listOf(SendRoute.UsdtReview),
         )
         for (screens in shown) {
-            for (route in listOf(SendRoute.QuickPay, SendRoute.WithdrawConfirm, SendRoute.UsdtReview)) {
+            for (route in listOf(SendRoute.QuickPay, SendRoute.WithdrawConfirm)) {
                 for (isOnlyReview in listOf(true, false)) {
                     show(listOfNotNull(SendRoute.Recipient.takeUnless { isOnlyReview }) + screens)
 
@@ -216,6 +267,67 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `a USDT review opened in place of another one is its own`() {
+        setContent(SendRoute.Recipient)
+        show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
+        val earlier = navController.currentBackStackEntry?.id
+
+        composeRule.runOnUiThread { navController.replaceSendConfirmation(SendRoute.UsdtReview) }
+        composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.UsdtReview>() == true)
+        assertNotEquals(earlier, navController.currentBackStackEntry?.id)
+        assertTrue(navController.previousBackStackEntry?.destination?.hasRoute<SendRoute.Recipient>() == true)
+    }
+
+    @Test
+    fun `switching the asset of a payment leaves one confirmation, also when that one is shown already`() {
+        setContent(SendRoute.Recipient)
+        val confirmations = listOf(SendRoute.Confirm, SendRoute.UsdtReview)
+        for (shown in confirmations) {
+            for (route in confirmations) {
+                show(listOf(SendRoute.Recipient, shown))
+
+                composeRule.runOnUiThread { navController.replaceSendConfirmation(route) }
+                composeRule.waitForIdle()
+
+                val lower = navController.previousBackStackEntry?.destination
+                assertTrue(navController.currentDestination?.hasRoute(route::class) == true, "$shown, $route")
+                assertTrue(lower?.hasRoute<SendRoute.Recipient>() == true, "$shown, $route")
+            }
+        }
+    }
+
+    @Test
+    fun `back from a withdrawal leads to its own amount alone`() {
+        setContent(SendRoute.Recipient)
+        val shown = listOf(
+            listOf(SendRoute.Amount),
+            listOf(SendRoute.Amount, SendRoute.WithdrawConfirm),
+            listOf(SendRoute.Amount, SendRoute.WithdrawConfirm, SendRoute.WithdrawError),
+            listOf(SendRoute.Amount, SendRoute.Confirm, SendRoute.PinCheck),
+        )
+        for (screens in shown) {
+            for (isFixed in listOf(true, false)) {
+                for (isOnlySend in listOf(true, false)) {
+                    show(listOfNotNull(SendRoute.Recipient.takeUnless { isOnlySend }) + screens)
+
+                    composeRule.runOnUiThread {
+                        navController.navigateOverSendApproval(SendRoute.WithdrawConfirm, leavesAmount = isFixed)
+                    }
+                    composeRule.waitForIdle()
+
+                    val name = "fixed '$isFixed' over $screens, only send '$isOnlySend'"
+                    val lower = navController.previousBackStackEntry?.destination
+                    assertTrue(navController.currentDestination?.hasRoute<SendRoute.WithdrawConfirm>() == true, name)
+                    assertEquals(!isFixed, lower?.hasRoute<SendRoute.Amount>() == true, name)
+                    assertEquals(isFixed && !isOnlySend, lower?.hasRoute<SendRoute.Recipient>() == true, name)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `another payment leaves no earlier QuickPay, withdrawal or error behind`() {
         setContent(SendRoute.Recipient)
         val payments = mapOf<SendRoute, NavHostController.() -> Unit>(
@@ -223,7 +335,6 @@ class SendErrorNavigationTest {
             SendRoute.Amount to { navigateToSendAmount(SendRoute.Recipient) },
             SendRoute.QuickPay to { navigateOverSendApproval(SendRoute.QuickPay) },
             SendRoute.WithdrawConfirm to { navigateOverSendApproval(SendRoute.WithdrawConfirm) },
-            SendRoute.UsdtReview to { navigateOverSendApproval(SendRoute.UsdtReview) },
         )
         val shown = listOf(
             listOf(SendRoute.QuickPay),
@@ -231,13 +342,12 @@ class SendErrorNavigationTest {
             listOf(SendRoute.WithdrawConfirm, SendRoute.WithdrawError),
             listOf(SendRoute.Error()),
             listOf(SendRoute.Confirm, SendRoute.Error()),
+            listOf(SendRoute.UsdtReview, SendRoute.Error()),
             listOf(SendRoute.Confirm, SendRoute.HardwareSign(0L), SendRoute.Error()),
         )
         for (earlier in shown) {
             for ((payment, open) in payments) {
-                // The USDT review below is that of a payment under way.
-                for (start in listOf(null, SendRoute.Recipient, SendRoute.UsdtReview)) {
-                    if (start == payment) continue
+                for (start in listOf(null, SendRoute.Recipient)) {
                     show(listOfNotNull(start) + earlier)
 
                     composeRule.runOnUiThread { navController.open() }
@@ -246,7 +356,7 @@ class SendErrorNavigationTest {
                     val name = "$payment over $earlier and $start"
                     val lower = navController.previousBackStackEntry?.destination
                     assertTrue(navController.currentDestination?.hasRoute(payment::class) == true, name)
-                    assertEquals(start != null, start != null && lower?.hasRoute(start::class) == true, name)
+                    assertEquals(start != null, lower?.hasRoute<SendRoute.Recipient>() == true, name)
                     assertEquals(start == null, lower == null, name)
                 }
             }
@@ -279,280 +389,6 @@ class SendErrorNavigationTest {
                 val lower = navController.previousBackStackEntry?.destination
                 assertTrue(lower?.hasRoute<SendRoute.Recipient>() == true, "$payment over $screen")
             }
-        }
-    }
-
-    @Test
-    fun `back returns to a USDT review only while its payment is under way`() {
-        setContent(SendRoute.Recipient)
-        val payments = mapOf<String, NavHostController.(Boolean) -> Unit>(
-            "review" to { navigateToSendConfirm(isUsdtBusy = it) },
-            "amount" to { navigateToSendAmount(SendRoute.Recipient, isUsdtBusy = it) },
-            "quickpay" to { navigateOverSendApproval(SendRoute.QuickPay, isUsdtBusy = it) },
-            "withdraw" to { navigateOverSendApproval(SendRoute.WithdrawConfirm, isUsdtBusy = it) },
-        )
-        for (isUsdtBusy in listOf(false, true)) {
-            for ((payment, open) in payments) {
-                show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
-
-                composeRule.runOnUiThread { navController.open(isUsdtBusy) }
-                composeRule.waitForIdle()
-
-                val lower = navController.previousBackStackEntry?.destination
-                val name = "$payment, $isUsdtBusy"
-                assertEquals(isUsdtBusy, lower?.hasRoute<SendRoute.UsdtReview>() == true, name)
-                assertEquals(!isUsdtBusy, lower?.hasRoute<SendRoute.Recipient>() == true, name)
-            }
-        }
-    }
-
-    @Test
-    fun `no other payment closes the USDT review of a payment under way`() {
-        setContent(SendRoute.Recipient)
-        val stacks = listOf(
-            listOf(SendRoute.Recipient, SendRoute.Amount, SendRoute.UsdtReview),
-            listOf(SendRoute.UsdtReview),
-            // Coins picked from a review stay below the next one.
-            listOf(SendRoute.Recipient, SendRoute.Confirm, SendRoute.CoinSelection, SendRoute.UsdtReview),
-        )
-        for (screens in stacks) {
-            val payments = mapOf<SendRoute, NavHostController.(Boolean) -> Unit>(
-                SendRoute.Confirm to { navigateToSendConfirm(it) },
-                SendRoute.Amount to { navigateToSendAmount(screens.first(), it) },
-                SendRoute.QuickPay to { navigateOverSendApproval(SendRoute.QuickPay, it) },
-                SendRoute.WithdrawConfirm to { navigateOverSendApproval(SendRoute.WithdrawConfirm, it) },
-            )
-            for ((payment, open) in payments) {
-                for ((later, openLater) in payments) {
-                    show(screens)
-                    val review = navController.currentBackStackEntry?.id
-
-                    composeRule.runOnUiThread { navController.open(true) }
-                    composeRule.waitForIdle()
-
-                    assertTrue(navController.currentDestination?.hasRoute(payment::class) == true, "$payment")
-                    assertEquals(review, navController.previousBackStackEntry?.id, "$payment over $screens")
-
-                    // The covered review doesn't tell any more that its payment is under way.
-                    composeRule.runOnUiThread { navController.openLater(false) }
-                    composeRule.waitForIdle()
-
-                    val name = "$later over $payment and $screens"
-                    assertTrue(navController.currentDestination?.hasRoute(later::class) == true, name)
-                    assertEquals(review, navController.getBackStackEntry(SendRoute.UsdtReview).id, name)
-                }
-            }
-        }
-    }
-
-    @Test
-    fun `back from a review over a USDT payment under way leads to that payment`() {
-        setContent(SendRoute.Recipient)
-        val stacks = listOf(
-            listOf(SendRoute.Recipient, SendRoute.Amount, SendRoute.UsdtReview),
-            listOf(SendRoute.UsdtReview),
-        )
-        for (screens in stacks) {
-            show(screens)
-            val review = navController.currentBackStackEntry?.id
-            composeRule.runOnUiThread { navController.navigateToSendConfirm(isUsdtBusy = true) }
-            composeRule.waitForIdle()
-
-            // The amount below is another send's, so tapping the amount leads nowhere.
-            composeRule.runOnUiThread { assertFalse(navController.popToSendAmount(), "$screens") }
-            composeRule.waitForIdle()
-            assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true, "$screens")
-
-            composeRule.runOnUiThread { assertTrue(navController.leaveSendConfirm(), "$screens") }
-            composeRule.waitForIdle()
-            assertEquals(review, navController.currentBackStackEntry?.id, "$screens")
-        }
-    }
-
-    @Test
-    fun `back from a review leads to its own amount`() {
-        setContent(SendRoute.Recipient)
-        val stacks = listOf(
-            listOf(SendRoute.Recipient, SendRoute.Amount, SendRoute.Confirm),
-            listOf(SendRoute.Recipient, SendRoute.Amount, SendRoute.CoinSelection, SendRoute.Confirm),
-            // The review of a USDT payment under way is below the amount.
-            listOf(SendRoute.UsdtReview, SendRoute.Amount, SendRoute.Confirm),
-            listOf(SendRoute.Amount, SendRoute.UsdtReview, SendRoute.Amount, SendRoute.Confirm),
-            listOf(SendRoute.UsdtReview, SendRoute.Amount, SendRoute.CoinSelection, SendRoute.Confirm),
-        )
-        val ways = listOf<NavHostController.() -> Boolean>({ popToSendAmount() }, { leaveSendConfirm() })
-        for (screens in stacks) {
-            for (goBack in ways) {
-                show(screens)
-
-                composeRule.runOnUiThread { assertTrue(navController.goBack(), "$screens") }
-                composeRule.waitForIdle()
-
-                assertTrue(navController.currentDestination?.hasRoute<SendRoute.Amount>() == true, "$screens")
-                val below = screens[screens.indexOfLast { it == SendRoute.Amount } - 1]
-                val lower = navController.previousBackStackEntry?.destination
-                assertTrue(lower?.hasRoute(below::class) == true, "$screens")
-            }
-        }
-    }
-
-    @Test
-    fun `another payment leaves no review or coins over a USDT payment under way`() {
-        setContent(SendRoute.Recipient)
-        val payments = mapOf<SendRoute, NavHostController.() -> Unit>(
-            SendRoute.Amount to { navigateToSendAmount(SendRoute.Recipient) },
-            SendRoute.QuickPay to { navigateOverSendApproval(SendRoute.QuickPay) },
-            SendRoute.WithdrawConfirm to { navigateOverSendApproval(SendRoute.WithdrawConfirm) },
-        )
-        for ((payment, open) in payments) {
-            show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
-            val review = navController.currentBackStackEntry?.id
-            composeRule.runOnUiThread {
-                navController.navigateTo(SendRoute.Confirm)
-                navController.navigateToCoinSelection()
-            }
-            composeRule.waitForIdle()
-
-            composeRule.runOnUiThread { navController.open() }
-            composeRule.waitForIdle()
-
-            assertTrue(navController.currentDestination?.hasRoute(payment::class) == true, "$payment")
-            assertEquals(review, navController.previousBackStackEntry?.id, "$payment")
-        }
-    }
-
-    @Test
-    fun `a USDT payment opened later has its own review over the one under way`() {
-        setContent(SendRoute.Recipient)
-        val coverings = listOf(
-            listOf(SendRoute.Confirm, SendRoute.CoinSelection),
-            listOf(SendRoute.Confirm),
-            listOf(SendRoute.Error()),
-        )
-        for (covering in coverings) {
-            show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
-            val review = navController.currentBackStackEntry?.id
-            composeRule.runOnUiThread { covering.forEach { navController.navigateTo(it) } }
-            composeRule.waitForIdle()
-
-            // The second one takes the place of the first, which wasn't paid.
-            repeat(2) {
-                composeRule.runOnUiThread { navController.navigateOverSendApproval(SendRoute.UsdtReview) }
-                composeRule.waitForIdle()
-
-                assertTrue(navController.currentDestination?.hasRoute<SendRoute.UsdtReview>() == true, "$covering")
-                assertNotEquals(review, navController.currentBackStackEntry?.id, "$covering")
-                assertEquals(review, navController.previousBackStackEntry?.id, "$covering")
-            }
-        }
-    }
-
-    @Test
-    fun `a USDT payment opened on the review of the one under way has its own review`() {
-        setContent(SendRoute.Recipient)
-        show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
-        val review = navController.currentBackStackEntry?.id
-
-        composeRule.runOnUiThread { navController.navigateOverSendApproval(SendRoute.UsdtReview, isUsdtBusy = true) }
-        composeRule.waitForIdle()
-
-        assertTrue(navController.currentDestination?.hasRoute<SendRoute.UsdtReview>() == true)
-        assertNotEquals(review, navController.currentBackStackEntry?.id)
-        assertEquals(review, navController.previousBackStackEntry?.id)
-    }
-
-    @Test
-    fun `switching the asset of a payment leaves the USDT payment under way below it`() {
-        setContent(SendRoute.Recipient)
-        show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
-        val review = navController.currentBackStackEntry?.id
-        composeRule.runOnUiThread { navController.navigateToSendConfirm(isUsdtBusy = true) }
-        composeRule.waitForIdle()
-
-        for (route in listOf(SendRoute.UsdtReview, SendRoute.Confirm, SendRoute.UsdtReview)) {
-            switchReviewed(route)
-
-            assertTrue(navController.currentDestination?.hasRoute(route::class) == true, "$route")
-            assertNotEquals(review, navController.currentBackStackEntry?.id, "$route")
-            assertEquals(review, navController.previousBackStackEntry?.id, "$route")
-        }
-    }
-
-    @Test
-    fun `switching the asset on the amount of a payment leaves the USDT payment under way below it`() {
-        setContent(SendRoute.Recipient)
-        show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
-        val review = navController.currentBackStackEntry?.id
-        composeRule.runOnUiThread { navController.navigateToSendAmount(SendRoute.Recipient, isUsdtBusy = true) }
-        composeRule.waitForIdle()
-
-        composeRule.runOnUiThread { navController.switchSendConfirmation(SendRoute.Confirm, session = 1L) }
-        composeRule.waitForIdle()
-
-        assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true)
-        assertEquals(review, navController.getBackStackEntry(SendRoute.UsdtReview).id)
-    }
-
-    @Test
-    fun `switching the asset of a payment opens nothing on the review of another one or of an approved one`() {
-        setContent(SendRoute.Recipient)
-        show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
-        val review = navController.currentBackStackEntry?.id
-
-        for (switchable in listOf(1L, null)) {
-            for (route in listOf(SendRoute.Confirm, SendRoute.UsdtReview)) {
-                composeRule.runOnUiThread {
-                    navController.currentBackStackEntry?.savedStateHandle?.set(USDT_SWITCHABLE_SESSION_KEY, switchable)
-                    navController.switchSendConfirmation(route, session = 2L)
-                }
-                composeRule.waitForIdle()
-
-                assertEquals(review, navController.currentBackStackEntry?.id, "$switchable, $route")
-            }
-        }
-    }
-
-    @Test
-    fun `switching a payment to a confirmation that is shown already opens no second one`() {
-        setContent(SendRoute.Recipient)
-        for (route in listOf(SendRoute.Confirm, SendRoute.UsdtReview)) {
-            show(listOf(SendRoute.Recipient, route))
-
-            switchReviewed(route)
-
-            val lower = navController.previousBackStackEntry?.destination
-            assertTrue(navController.currentDestination?.hasRoute(route::class) == true, "$route")
-            assertTrue(lower?.hasRoute<SendRoute.Recipient>() == true, "$route")
-        }
-    }
-
-    @Test
-    fun `switching the asset of a payment replaces its review`() {
-        setContent(SendRoute.Recipient)
-        show(listOf(SendRoute.Recipient, SendRoute.Confirm))
-
-        for (route in listOf(SendRoute.UsdtReview, SendRoute.Confirm)) {
-            switchReviewed(route)
-
-            assertTrue(navController.currentDestination?.hasRoute(route::class) == true, "$route")
-            val lower = navController.previousBackStackEntry?.destination
-            assertTrue(lower?.hasRoute<SendRoute.Recipient>() == true, "$route")
-        }
-    }
-
-    @Test
-    fun `the USDT review or withdrawal of another payment is a new one`() {
-        setContent()
-        for (route in listOf(SendRoute.UsdtReview, SendRoute.WithdrawConfirm)) {
-            show(listOf(route))
-            val earlier = navController.currentBackStackEntry?.id
-
-            composeRule.runOnUiThread { navController.navigateOverSendApproval(route) }
-            composeRule.waitForIdle()
-
-            assertTrue(navController.currentDestination?.hasRoute(route::class) == true, "$route")
-            assertNotEquals(earlier, navController.currentBackStackEntry?.id, "$route")
-            assertNull(navController.previousBackStackEntry, "$route")
         }
     }
 
@@ -594,13 +430,18 @@ class SendErrorNavigationTest {
         assertNull(navController.previousBackStackEntry)
     }
 
-    /** Switches the asset of the payment whose confirmation is shown. */
-    private fun switchReviewed(route: SendRoute) {
-        composeRule.runOnUiThread {
-            navController.currentBackStackEntry?.savedStateHandle?.set(USDT_SWITCHABLE_SESSION_KEY, 1L)
-            navController.switchSendConfirmation(route, session = 1L)
-        }
+    @Test
+    fun `another withdrawal opens on a screen of its own`() {
+        setContent()
+        show(listOf(SendRoute.WithdrawConfirm))
+        val earlier = navController.currentBackStackEntry?.id
+
+        composeRule.runOnUiThread { navController.navigateOverSendApproval(SendRoute.WithdrawConfirm) }
         composeRule.waitForIdle()
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.WithdrawConfirm>() == true)
+        assertNotEquals(earlier, navController.currentBackStackEntry?.id)
+        assertNull(navController.previousBackStackEntry)
     }
 
     /** Leaves only [screens] open, the last one on top. */
@@ -613,6 +454,26 @@ class SendErrorNavigationTest {
             }
         }
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun `the review that QuickPay falls back to takes a swipe and is the only one`() {
+        for (hasReview in listOf(true, false)) {
+            if (!::navController.isInitialized) setContent()
+            composeRule.runOnUiThread {
+                navController.navigateTo(SendRoute.QuickPay) {
+                    if (!hasReview) popUpTo(navController.graph.id) { inclusive = true }
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.runOnUiThread { navController.replaceSendConfirmation(SendRoute.Confirm) }
+            composeRule.waitForIdle()
+
+            assertFalse(isLoading)
+            assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true)
+            assertNull(navController.previousBackStackEntry)
+        }
     }
 
     @Test
@@ -633,5 +494,17 @@ class SendErrorNavigationTest {
 
         assertEquals("hardware-wallet", SendRoute.HardwareSign(1L).walletId(send))
         assertNull(SendRoute.HardwareSign(0L).walletId(send))
+    }
+
+    @Test
+    fun `the error of a usdt payment isn't named after the wallet picked for bitcoin before`() {
+        val bitcoin = SendUiState(payMethod = SendMethod.LIGHTNING)
+        val usdt = bitcoin.copy(paykitUsesUsdt = true)
+        val error = SendRoute.Error()
+
+        assertEquals(R.string.wallet__send_instant_failed, error.failureTitle(bitcoin))
+        assertEquals("lightning", error.supportPaymentMethod(bitcoin))
+        assertEquals(R.string.wallet__send_error_tx_failed, error.failureTitle(usdt))
+        assertEquals("usdt", error.supportPaymentMethod(usdt))
     }
 }

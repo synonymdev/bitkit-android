@@ -27,7 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,11 +55,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.ImmutableList
 import to.bitkit.R
 import to.bitkit.ext.getClipboardText
+import to.bitkit.models.PubkyContactLink
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.repositories.Endpoint
-import to.bitkit.repositories.PrivatePaykitPaymentContext
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BottomSheet
@@ -91,12 +90,11 @@ fun AddContactSheet(
     contacts: ImmutableList<PubkyProfile>,
     onDismiss: () -> Unit,
     onSubmit: (publicKey: String) -> Unit,
-    onExistingContact: (publicKey: String) -> Unit,
     onScanQr: () -> Unit,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    var publicKeyInput by remember { mutableStateOf("") }
+    var publicKeyInput by rememberSaveable { mutableStateOf("") }
     val validationResult = resolveAddContactValidation(
         input = publicKeyInput,
         ownPublicKey = currentPublicKey,
@@ -117,18 +115,12 @@ fun AddContactSheet(
             publicKeyInput = publicKeyInput,
             validationMessage = validationMessage,
             isSubmitEnabled = validationResult is AddContactValidationResult.Valid,
-            onPublicKeyChange = { publicKeyInput = PubkyPublicKeyFormat.bounded(it) },
+            onPublicKeyChange = {
+                publicKeyInput = PubkyContactLink.boundedKeyOrLink(it)
+            },
             onPaste = {
-                context.getClipboardText()?.trim()?.let {
-                    publicKeyInput = PubkyPublicKeyFormat.bounded(it)
-                    val pastedValidation = resolveAddContactValidation(
-                        input = publicKeyInput,
-                        ownPublicKey = currentPublicKey,
-                        contacts = contacts,
-                    )
-                    if (pastedValidation is AddContactValidationResult.ExistingContact) {
-                        onExistingContact(pastedValidation.normalizedKey)
-                    }
+                context.getClipboardText()?.let {
+                    publicKeyInput = PubkyContactLink.boundedKeyOrLink(it)
                 }
             },
             onScanQr = onScanQr,
@@ -244,7 +236,8 @@ fun AddContactScreen(
     viewModel: AddContactViewModel,
     onBackClick: () -> Unit,
     onContactSaved: (String) -> Unit,
-    onPayContact: (String, String, PrivatePaykitPaymentContext?, List<Endpoint>) -> Unit,
+    onPay: (String) -> Unit = {},
+    isOpeningPayment: Boolean = false,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -252,8 +245,6 @@ fun AddContactScreen(
         viewModel.effects.collect {
             when (it) {
                 is AddContactEffect.ContactSaved -> onContactSaved(it.publicKey)
-                is AddContactEffect.OpenPayment ->
-                    onPayContact(it.paymentRequest, it.publicKey, it.privatePaymentContext, it.endpoints)
             }
         }
     }
@@ -261,9 +252,10 @@ fun AddContactScreen(
     Content(
         uiState = uiState,
         onBackClick = onBackClick,
-        onPay = { viewModel.payContact() },
         onSave = { viewModel.saveContact() },
         onRetry = { viewModel.fetchProfile(uiState.publicKeyInput) },
+        onPay = { uiState.fetchedProfile?.publicKey?.let(onPay) },
+        isPayLoading = isOpeningPayment,
     )
 }
 
@@ -271,9 +263,10 @@ fun AddContactScreen(
 private fun Content(
     uiState: AddContactUiState,
     onBackClick: () -> Unit,
-    onPay: () -> Unit,
     onSave: () -> Unit,
     onRetry: () -> Unit,
+    onPay: () -> Unit = {},
+    isPayLoading: Boolean = false,
 ) {
     ScreenColumn {
         AppTopBar(
@@ -293,10 +286,10 @@ private fun Content(
             uiState.fetchedProfile != null -> LoadedContent(
                 profile = uiState.fetchedProfile,
                 isLoading = uiState.isLoading,
-                isPayLoading = uiState.isPayLoading,
-                hasPublicPaymentEndpoint = uiState.hasPublicPaymentEndpoint,
-                onPay = onPay,
+                hasPayableEndpoint = uiState.hasPayableEndpoint,
                 onSave = onSave,
+                onPay = onPay,
+                isPayLoading = isPayLoading,
             )
         }
     }
@@ -468,10 +461,10 @@ private fun ErrorContent(
 private fun LoadedContent(
     profile: PubkyProfile,
     isLoading: Boolean,
-    isPayLoading: Boolean,
-    hasPublicPaymentEndpoint: Boolean,
-    onPay: () -> Unit,
     onSave: () -> Unit,
+    hasPayableEndpoint: Boolean = false,
+    onPay: () -> Unit = {},
+    isPayLoading: Boolean = false,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -496,34 +489,24 @@ private fun LoadedContent(
         )
         VerticalSpacer(16.dp)
 
-        if (hasPublicPaymentEndpoint) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (hasPayableEndpoint) {
                 SecondaryButton(
-                    text = stringResource(R.string.contacts__add_pay),
+                    text = stringResource(R.string.wallet__payment_request_pay),
                     onClick = onPay,
                     isLoading = isPayLoading,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("AddContactPay")
                 )
-                PrimaryButton(
-                    text = stringResource(R.string.common__save),
-                    onClick = onSave,
-                    enabled = !isLoading,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("AddContactSave")
-                )
             }
-        } else {
             PrimaryButton(
                 text = stringResource(R.string.common__save),
                 onClick = onSave,
                 enabled = !isLoading,
-                modifier = Modifier.testTag("AddContactSave")
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("AddContactSave")
             )
         }
         VerticalSpacer(16.dp)
@@ -562,7 +545,6 @@ private fun LoadingPreview() {
                 isLoading = true,
             ),
             onBackClick = {},
-            onPay = {},
             onSave = {},
             onRetry = {},
         )
@@ -586,7 +568,6 @@ private fun LoadedPreview() {
                 ),
             ),
             onBackClick = {},
-            onPay = {},
             onSave = {},
             onRetry = {},
         )
@@ -603,7 +584,6 @@ private fun ErrorPreview() {
                 error = "Could not retrieve contact info. Please check the public key and try again.",
             ),
             onBackClick = {},
-            onPay = {},
             onSave = {},
             onRetry = {},
         )

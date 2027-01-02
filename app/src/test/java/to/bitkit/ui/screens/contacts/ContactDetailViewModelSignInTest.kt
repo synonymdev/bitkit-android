@@ -5,6 +5,7 @@ import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -19,17 +20,13 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
-import to.bitkit.repositories.PaykitPaymentRequestRepo
-import to.bitkit.repositories.PaykitPaymentRequestTarget
-import to.bitkit.repositories.PrivatePaykitRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
-import kotlin.time.Clock
-import kotlin.time.Instant
 
 /** A tag change belongs to the Pubky sign-in it was made in, and stops quietly once that sign-in has ended. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -40,10 +37,6 @@ class ContactDetailViewModelSignInTest : BaseUnitTest() {
 
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
-    private val paykitPaymentRequestRepo: PaykitPaymentRequestRepo = mock()
-    private val clock = object : Clock {
-        override fun now() = Instant.fromEpochSeconds(1_800_000_000)
-    }
     private val signIn = PubkySignIn(publicKey = "pubkyowner", generation = 0)
 
     @Test
@@ -116,17 +109,34 @@ class ContactDetailViewModelSignInTest : BaseUnitTest() {
         assertEquals(emptyList(), toasts)
     }
 
-    private fun createSut(): ContactDetailViewModel {
+    @Test
+    fun `a tag save stopped by a profile deletion while the sign-in lasts shows no toast`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
+        val sut = createSut()
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val toasts = collectToasts()
+        advanceUntilIdle()
+        sut.showAddTagSheet()
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        verify(pubkyRepo).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
+        assertEquals(listOf("Friend"), sut.uiState.value.tags)
+        assertEquals(emptyList(), toasts)
+    }
+
+    private suspend fun createSut(): ContactDetailViewModel {
         whenever(pubkyRepo.currentSignIn()).thenReturn(signIn)
         whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
-        whenever(paykitPaymentRequestRepo.eligibleTargets)
-            .thenReturn(MutableStateFlow<List<PaykitPaymentRequestTarget>>(emptyList()))
+        whenever(pubkyRepo.signIn).thenReturn(MutableStateFlow(signIn))
+        whenever(pubkyRepo.isRingWalletPending()).thenReturn(flowOf(false))
         return ContactDetailViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
-            privatePaykitRepo = mock<PrivatePaykitRepo>(),
-            paykitPaymentRequestRepo = paykitPaymentRequestRepo,
-            clock = clock,
+            requestTargetsRepo = mock(),
             savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
         )
     }

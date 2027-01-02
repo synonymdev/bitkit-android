@@ -58,6 +58,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.screens.transfer.SparkFundingContract.SideEffect
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.AppError
 import java.math.BigDecimal
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -214,6 +215,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -235,6 +238,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.thenReturn(Result.failure(OnchainSendNotDispatchedError(OnchainSendChangedError(preparedFeeSats = 700uL))))
         val sut = createSut()
@@ -252,6 +257,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
     fun `a fixed amount whose prepared fee rose is refused and priced again at that fee`() = test {
         whenever(context.getString(R.string.lightning__spending_confirm__fees_changed_network))
             .thenReturn("rose {amount}")
+        var sends = 0
         whenever {
             lightningRepo.sendOnChain(
                 any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
@@ -261,8 +267,19 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
-        }.thenReturn(Result.failure(OnchainSendNotDispatchedError(OnchainSendChangedError(preparedFeeSats = 700uL))))
+        }.doSuspendableAnswer {
+            if (sends++ == 0) {
+                val changed = OnchainSendChangedError(preparedFeeSats = 700uL)
+                return@doSuspendableAnswer Result.failure(OnchainSendNotDispatchedError(changed))
+            }
+            // The receipt can't be written once it is prepared.
+            it.getArgument<suspend () -> Unit>(19)()
+            it.getArgument<suspend (String) -> Unit>(20)("txid")
+            Result.failure(OnchainSendNotDispatchedError(AppError("disk")))
+        }
         val sut = createSut()
         advanceUntilIdle()
         sut.onAmountChange(50_000)
@@ -279,6 +296,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             approvedMiningFeeSats = eq(500uL),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
         assertEquals("Changed", toasts.single().title)
         assertTrue(toasts.single().description.orEmpty().startsWith("rose "), "${toasts.single().description}")
@@ -296,7 +315,13 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             approvedMiningFeeSats = eq(700uL),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
+        // Nothing left Savings either time.
+        assertEquals(2, sends)
+        verify(walletRepo, never()).beginSparkMove()
+        verify(walletRepo, never()).endSparkMove()
     }
 
     @Test
@@ -344,6 +369,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.thenReturn(Result.success(OnchainSendOutcome.Accepted("txid", 99_700uL)))
         val sut = createSut()
@@ -387,8 +414,20 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
-        }.thenReturn(Result.success(OnchainSendOutcome.Accepted("txid", 50_000uL)))
+        }.doSuspendableAnswer {
+            // It is prepared and its receipt is kept first, and until it is asked again nothing leaves Savings.
+            val recheck = it.getArgument<suspend () -> Unit>(19)
+            recheck()
+            it.getArgument<suspend (String) -> Unit>(20)("txid")
+            verify(walletRepo, never()).beginSparkMove()
+            recheck()
+            verify(walletRepo).beginSparkMove()
+            verify(walletRepo, never()).endSparkMove()
+            Result.success(OnchainSendOutcome.Accepted("txid", 50_000uL))
+        }
         whenever(sparkRepo.depositClaims).thenReturn(MutableStateFlow(mapOf("txid" to SparkDepositClaim.Later)))
         val sut = createSut()
         advanceUntilIdle()
@@ -409,8 +448,10 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
-        verify(sparkRepo).onDepositBroadcast("txid", 50_000uL)
+        verify(walletRepo).endSparkMove()
         verify(sparkRepo).followDepositClaim("txid", SparkClaimSpeed.Later, 1_350uL)
         assertEquals("txid", sut.uiState.value.txid)
         assertTrue(sut.uiState.value.claim == SparkDepositClaim.Later)
@@ -464,6 +505,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.thenReturn(Result.success(OnchainSendOutcome.Accepted("TXID", 50_000uL)))
         val sut = createSut()
@@ -510,6 +553,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.thenReturn(Result.success(OnchainSendOutcome.Unknown("txid")))
         val retained = OnchainSendAttempt(
@@ -545,6 +590,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.thenReturn(Result.success(OnchainSendOutcome.Unknown("txid")))
         val retained = OnchainSendAttempt(
@@ -594,6 +641,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.thenReturn(Result.failure(OnchainSendBlockedError(older)))
         whenever { lightningRepo.currentOnchainSendAttempt() }.thenReturn(older)
@@ -624,6 +673,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.thenReturn(Result.success(OnchainSendOutcome.Unknown("txid")))
         val retained = OnchainSendAttempt(
@@ -666,6 +717,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.thenReturn(Result.failure(OnchainSendPendingError(IllegalStateException("timeout"), "txid")))
         val retained = OnchainSendAttempt(
@@ -700,6 +753,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.thenReturn(Result.success(OnchainSendOutcome.Unknown("txid")))
         val retained = OnchainSendAttempt(
@@ -737,6 +792,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -751,6 +808,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.thenReturn(Result.success(OnchainSendOutcome.Unknown("txid")))
         val retained = OnchainSendAttempt(
@@ -786,6 +845,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
         assertEquals(SideEffect.Sent, effects.lastOrNull())
     }

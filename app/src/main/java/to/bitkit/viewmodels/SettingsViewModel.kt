@@ -22,21 +22,19 @@ import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WidgetsStore
-import to.bitkit.data.hasPaykitState
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.flags.WatchLinkFlags
+import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtDisableError
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
-import to.bitkit.utils.SubscriptionClockOffset
 import javax.inject.Inject
 
 @HiltViewModel
@@ -44,7 +42,6 @@ class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settingsStore: SettingsStore,
     private val pubkyRepo: PubkyRepo,
-    private val contactPaymentSettingsRepo: ContactPaymentSettingsRepo,
     private val widgetsStore: WidgetsStore,
     private val widgetsRepo: WidgetsRepo,
     private val usdtPreferences: UsdtPreferencesRepo,
@@ -52,16 +49,6 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
     private companion object {
         const val TAG = "SettingsViewModel"
-    }
-
-    init {
-        viewModelScope.launch {
-            val settings = settingsStore.data.first()
-            val isPaykitEnabled = PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first())
-            if (!isPaykitEnabled && settings.hasPaykitState()) {
-                clearPaykitState()
-            }
-        }
     }
 
     fun reset() = viewModelScope.launch { settingsStore.reset() }
@@ -175,8 +162,15 @@ class SettingsViewModel @Inject constructor(
     val hasSeenProfileIntro = settingsStore.data.map { it.hasSeenProfileIntro }
         .asStateFlow(initialValue = false)
 
-    val isPubkyProfileSetupPending = settingsStore.isPubkyProfileSetupPending
-        .asStateFlow(initialValue = false)
+    /**
+     * Whether the signed-in pubky has a profile to set up, which waits until its sign-in through Ring is decided. Null
+     * until the stored values are read.
+     */
+    val isPubkyProfileSetupPending: StateFlow<Boolean?> = combine<Boolean, Boolean, Boolean?>(
+        settingsStore.isPubkyProfileSetupPending,
+        settingsStore.isRingSignInUndecided,
+    ) { isPending, isUndecided -> isPending && !isUndecided }
+        .asStateFlow(initialValue = null)
 
     fun setHasSeenProfileIntro(value: Boolean) {
         viewModelScope.launch {
@@ -194,8 +188,14 @@ class SettingsViewModel @Inject constructor(
     }
 
     val isPubkyAuthenticated = pubkyRepo.isAuthenticated
+    val pubkyPublicKey = pubkyRepo.publicKey
     val pubkyIdentityExists = pubkyRepo.identityExists
-    val hasPubkyContacts = pubkyRepo.contacts.map { it.isNotEmpty() }
+
+    val arePubkyContactsConfirmedEmpty = combine(
+        pubkyRepo.identityExists,
+        pubkyRepo.contacts,
+        pubkyRepo.contactsLoadVersion,
+    ) { identityExists, contacts, loadVersion -> areContactsConfirmedEmpty(identityExists, contacts, loadVersion) }
         .asStateFlow(initialValue = false)
 
     val quickPayIntroSeen = settingsStore.data.map { it.quickPayIntroSeen }
@@ -238,6 +238,7 @@ class SettingsViewModel @Inject constructor(
         .asStateFlow(initialValue = false)
 
     suspend fun setIsDevModeEnabled(value: Boolean) {
+        settingsStore.noteAllowancesSwitch()
         settingsStore.update { it.copy(isDevModeEnabled = value) }
     }
 
@@ -256,6 +257,24 @@ class SettingsViewModel @Inject constructor(
     val isPaykitStateLoaded = settingsStore.isPaykitEnabled.map { true }
         .asStateFlow(initialValue = false)
 
+    /** Whether payments, requests and contacts are on; null until the store is read. */
+    val arePaykitPaymentsOn = settingsStore.isPaykitSwitchOn.map { PaykitFeatureFlags.arePaymentsOn(it) }
+        .asStateFlow(initialValue = null)
+
+    val isPaykitSwitchOn = settingsStore.isPaykitSwitchOn
+        .asStateFlow(initialValue = false)
+
+    fun setPaykitSwitchOn(value: Boolean) {
+        viewModelScope.launch { settingsStore.setPaykitSwitchOn(value) }
+    }
+
+    val areAllowancesEnabled = settingsStore.areAllowancesEnabled
+        .asStateFlow(initialValue = PaykitFeatureFlags.areAllowancesEnabledByDefault)
+
+    fun setAreAllowancesEnabled(value: Boolean) {
+        viewModelScope.launch { settingsStore.setAreAllowancesEnabled(value) }
+    }
+
     /** Starts with what holds before the stores are read, so off mainnet it never reads as off. */
     val isWatchLinkActive = watchLinkGate.isActive.asStateFlow(
         initialValue = WatchLinkFlags.isEnabled(Env.network, isDevModeEnabled = false, isMainnetOverride = null),
@@ -266,42 +285,6 @@ class SettingsViewModel @Inject constructor(
 
     fun setWatchLinkMainnetOverride(value: Boolean) {
         viewModelScope.launch { settingsStore.setWatchLinkMainnetOverride(value) }
-    }
-
-    val areAllowancesEnabled = settingsStore.areAllowancesEnabled
-        .asStateFlow(initialValue = PaykitFeatureFlags.areAllowancesEnabledByDefault)
-
-    fun setAreAllowancesEnabled(value: Boolean) {
-        viewModelScope.launch { settingsStore.setAreAllowancesEnabled(value) }
-    }
-
-    val subscriptionClockOffsetDays = settingsStore.subscriptionClockOffsetDays
-        .map { SubscriptionClockOffset.clampedOffsetDays(it) }
-        .asStateFlow(initialValue = 0)
-
-    fun setSubscriptionClockOffsetDays(days: Int) {
-        viewModelScope.launch {
-            settingsStore.setSubscriptionClockOffsetDays(SubscriptionClockOffset.clampedOffsetDays(days))
-        }
-    }
-
-    fun setIsPaykitEnabled(value: Boolean) {
-        viewModelScope.launch {
-            updatePaykitEnabled(value)
-        }
-    }
-
-    private suspend fun updatePaykitEnabled(value: Boolean) {
-        val shouldEnable = value && PaykitFeatureFlags.isUiAvailable
-        settingsStore.setIsPaykitEnabled(shouldEnable)
-        if (!shouldEnable) clearPaykitState()
-    }
-
-    private suspend fun clearPaykitState() {
-        contactPaymentSettingsRepo.disablePaykit()
-            .onFailure {
-                Logger.warn("Failed to remove Paykit endpoints after disabling Paykit UI", it, context = TAG)
-            }
     }
 
     val isPinEnabled = settingsStore.data.map { it.isPinEnabled }
@@ -378,6 +361,8 @@ class SettingsViewModel @Inject constructor(
     val hideBalance = settingsStore.data.map { it.hideBalance }
         .asStateFlow(initialValue = false)
 
+    internal val visiblePaymentUnit = settingsStore.data.map { if (it.hideBalance) null else it.displayUnit }
+
     fun setHideBalance(value: Boolean) {
         viewModelScope.launch {
             settingsStore.update { it.copy(hideBalance = value) }
@@ -436,3 +421,10 @@ class SettingsViewModel @Inject constructor(
         initialValue: T,
     ): StateFlow<T> = stateIn(viewModelScope, started, initialValue)
 }
+
+/**
+ * Whether the identity has no contacts for sure: it has no identity, or its saved records loaded and hold none. While
+ * they load, as for a while after a cold start, this is false, so the drawer opens the list rather than the intro.
+ */
+internal fun areContactsConfirmedEmpty(identityExists: Boolean?, contacts: List<PubkyProfile>, loadVersion: Long) =
+    identityExists == false || loadVersion > 0 && contacts.isEmpty()

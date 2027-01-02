@@ -1366,15 +1366,42 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `spark's refusals before anything goes out are told apart`() = test {
+    fun `an invoice spark calls expired is refused before anything goes out`() = test {
         val prepared = preparedSend()
-        var refusal: Throwable = SdkException.InvalidInput("invoice has expired")
-        whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw refusal }
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer {
+            throw SdkException.InvalidInput("invoice has expired")
+        }
 
         assertIs<SendError.Expired>(sut.send(prepared).exceptionOrNull())
+    }
 
-        refusal = SdkException.InsufficientFunds(null)
-        assertIs<SendError.InsufficientBalance>(sut.send(prepared).exceptionOrNull())
+    @Test
+    fun `a short balance during a send is unknown`() = test {
+        // Spark selects leaves again after an operator error, so the balance can be short as its transfer goes out.
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw SdkException.InsufficientFunds(null) }
+
+        val error = assertIs<SendError.Unknown>(sut.send(preparedSend()).exceptionOrNull())
+
+        assertEquals("key-0", error.paymentId)
+        assertEquals(setOf("key-0"), uncertainSends.sends.keys)
+        assertEquals(setOf("key-0"), uncertainSends.watchedSends.keys)
+    }
+
+    @Test
+    fun `a short balance during a transfer is unknown, and its retry goes out under the same key`() = test {
+        val keys = stubTransfer()
+        whenever(sparkService.send(any(), any())).thenAnswer {
+            keys += it.arguments[1] as String
+            throw SdkException.InsufficientFunds(null)
+        }
+        val request = SendRequest.SparkAddress(SPARK_ADDRESS)
+
+        repeat(2) {
+            assertIs<SendError.Unknown>(sut.send(sut.prepare(request, 500uL).getOrThrow()).exceptionOrNull())
+        }
+
+        assertEquals(2, keys.size)
+        assertEquals(1, keys.distinct().size)
     }
 
     @Test
@@ -1391,9 +1418,6 @@ class PaymentsRepoTest : BaseUnitTest() {
         sut.send(preparedSend())
         restart()
 
-        refusal = SdkException.InsufficientFunds(null)
-        assertIs<SendError.Unknown>(sut.send(preparedSend()).exceptionOrNull())
-
         refusal = SdkException.InvalidInput("invoice has expired")
         assertIs<SendError.Unknown>(sut.send(preparedSend()).exceptionOrNull())
     }
@@ -1402,7 +1426,9 @@ class PaymentsRepoTest : BaseUnitTest() {
     fun `a refusal under a key of a send the app was closed during is unknown, not unsent`() = test {
         // What the store holds when the process dies inside the send call.
         uncertainSends.begin(UncertainSend("key-0", expiresAtSecs = SparkFixtures.TIMESTAMP + SparkFixtures.EXPIRY))
-        whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw SdkException.InsufficientFunds(null) }
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer {
+            throw SdkException.InvalidInput("invoice has expired")
+        }
 
         assertIs<SendError.Unknown>(sut.send(preparedSend()).exceptionOrNull())
     }
@@ -1412,7 +1438,7 @@ class PaymentsRepoTest : BaseUnitTest() {
         whenever(sparkService.send(any(), any())).doSuspendableAnswer {
             whenever(sparkService.listPayments(anyOrNull()))
                 .thenReturn(listOf(payment("key-0", PaymentStatus.COMPLETED)))
-            throw SdkException.InsufficientFunds(null)
+            throw SdkException.InvalidInput("invoice has expired")
         }
 
         assertEquals(PaymentState.Completed, sut.send(preparedSend()).getOrThrow().state)
@@ -1434,7 +1460,7 @@ class PaymentsRepoTest : BaseUnitTest() {
 
     @Test
     fun `a refusal before anything went out is forgotten, and an unknown outcome is kept`() = test {
-        var error: Throwable = SdkException.InsufficientFunds(null)
+        var error: Throwable = SdkException.InvalidInput("invoice has expired")
         whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw error }
 
         sut.send(preparedSend())

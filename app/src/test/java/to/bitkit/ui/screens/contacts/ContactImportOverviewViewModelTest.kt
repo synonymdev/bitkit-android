@@ -16,7 +16,6 @@ import org.mockito.kotlin.reset
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.PubkyProfile
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
@@ -28,7 +27,6 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContactImportOverviewViewModelTest : BaseUnitTest() {
     private val pubkyRepo: PubkyRepo = mock()
-    private val contactPaymentSettingsRepo: ContactPaymentSettingsRepo = mock()
     private val isImportingContacts = MutableStateFlow(false)
     private val contactImportVersion = MutableStateFlow(0L)
     private val pendingImportProfile = MutableStateFlow<PubkyProfile?>(null)
@@ -55,7 +53,7 @@ class ContactImportOverviewViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `missing pending import redirects to pay contacts`() = test {
+    fun `missing pending import redirects to the profile`() = test {
         stubPendingImport(profile = null, contacts = emptyList())
         val sut = createSut()
 
@@ -72,14 +70,12 @@ class ContactImportOverviewViewModelTest : BaseUnitTest() {
         val sut = createSut()
         advanceUntilIdle()
         assertFalse(sut.uiState.value.shouldRedirectToPayContacts)
-        verify(contactPaymentSettingsRepo, never()).enableForNewProfile()
 
         sut.importAll()
         advanceUntilIdle()
 
         verify(pubkyRepo).importContacts(contacts)
         assertTrue(sut.uiState.value.shouldRedirectToPayContacts)
-        verify(contactPaymentSettingsRepo).enableForNewProfile()
     }
 
     @Test
@@ -113,7 +109,7 @@ class ContactImportOverviewViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `back during import all keeps the pending import and never opens pay contacts or enables payments`() = test {
+    fun `back during import all keeps the pending import and never opens the profile`() = test {
         val contacts = listOf(createProfile(publicKey = "pubkyalice"), createProfile(publicKey = "pubkybob"))
         listOf(
             "fails" to Result.failure(AppError("Storage unavailable")),
@@ -152,7 +148,6 @@ class ContactImportOverviewViewModelTest : BaseUnitTest() {
 
             assertFalse(sut.uiState.value.isImporting, case)
             assertFalse(sut.uiState.value.shouldRedirectToPayContacts, case)
-            verify(contactPaymentSettingsRepo, never()).enableForNewProfile()
             effectsJob.cancel()
             sut.viewModelScope.cancel()
         }
@@ -207,9 +202,31 @@ class ContactImportOverviewViewModelTest : BaseUnitTest() {
         effectsJob.cancel()
     }
 
+    @Test
+    fun `profiles found later show in the overview and are the ones imported`() = test {
+        val alice = createProfile(publicKey = "pubkyalice")
+        stubPendingImport(profile = createProfile(publicKey = "pubkyself"), contacts = listOf(alice))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        val found = listOf(alice.copy(name = "Alice"))
+        pendingImportContacts.value = found
+        advanceUntilIdle()
+        assertEquals(found, sut.uiState.value.contacts)
+
+        // Those of another import, as after another sign-in.
+        pendingImportContacts.value = listOf(createProfile(publicKey = "pubkybob"))
+        advanceUntilIdle()
+        assertEquals(found, sut.uiState.value.contacts)
+
+        whenever(pubkyRepo.importContacts(found)).thenReturn(Result.success(Unit))
+        sut.importAll()
+        advanceUntilIdle()
+        verify(pubkyRepo).importContacts(found)
+    }
+
     private fun createSut() = ContactImportOverviewViewModel(
         pubkyRepo = pubkyRepo,
-        contactPaymentSettingsRepo = contactPaymentSettingsRepo,
     )
 
     private fun stubPendingImport(profile: PubkyProfile?, contacts: List<PubkyProfile>) {

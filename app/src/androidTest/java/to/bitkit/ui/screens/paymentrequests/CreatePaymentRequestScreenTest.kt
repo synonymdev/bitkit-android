@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalTime::class)
-
 package to.bitkit.ui.screens.paymentrequests
 
 import android.os.SystemClock
@@ -16,40 +14,57 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
-import com.synonym.paykit.PaymentRequestLifecycleState
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableSet
 import org.junit.Rule
 import org.junit.Test
+import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitExchangeRate
+import to.bitkit.models.PaykitPaymentRequestDraft
+import to.bitkit.models.PaykitPaymentRequestTarget
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PrimaryDisplay
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.AmountInputHandler
 import to.bitkit.repositories.CurrencyState
-import to.bitkit.repositories.MethodId
-import to.bitkit.repositories.PaykitBillingPeriod
-import to.bitkit.repositories.PaykitPaymentRequest
-import to.bitkit.repositories.PaykitPaymentRequestDeliveryStatus
-import to.bitkit.repositories.PaykitPaymentRequestDirection
-import to.bitkit.repositories.PaykitPaymentRequestDraft
-import to.bitkit.repositories.PaykitPaymentRequestTarget
-import to.bitkit.repositories.PaykitPaymentRequestTargetsStatus
+import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AmountInputViewModel
 import kotlin.test.assertEquals
-import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 @ComposeUi
 class CreatePaymentRequestScreenTest {
+    private companion object {
+        const val PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+        val state = CreatePaymentRequestUiState(
+            payer = PUBLIC_KEY,
+            amount = PaykitAmount(PaykitAsset.BTC, 25_000uL),
+            note = "Dinner",
+            receivingMethods = persistentListOf(MethodId.Bolt11.rawValue, MethodId.P2wpkh.rawValue),
+        )
+
+        val draft = PaykitPaymentRequestDraft(
+            amount = state.amount,
+            note = state.note,
+            expiresAt = Instant.parse("2027-01-15T09:00:00Z"),
+        )
+
+        val target = PaykitPaymentRequestTarget(PUBLIC_KEY)
+    }
+
     @get:Rule
     val composeTestRule = createComposeRule()
 
@@ -58,38 +73,77 @@ class CreatePaymentRequestScreenTest {
         composeTestRule.setContent {
             AppThemeSurface {
                 PaymentRequestDetailsContent(
-                    initialDraft = draft,
-                    contact = PubkyProfile.placeholder(target.publicKey),
-                    isCreating = false,
+                    uiState = state,
+                    contact = PubkyProfile.placeholder(PUBLIC_KEY),
                     onBack = {},
                     onEditAmount = {},
+                    onNoteChange = {},
+                    onExpirationChange = {},
+                    onToggleMethod = {},
                     onSend = {},
                 )
             }
         }
 
         composeTestRule.onNodeWithTag("PaymentRequestNote").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("PaymentRequestExpiryWeek").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestExpiryWeek").assertIsSelected()
         composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestNumberPad").assertDoesNotExist()
     }
 
     @Test
-    fun acceptedMethodsCanBeRemovedIndependentlyAndRequireASelection() {
-        var submitted: PaykitPaymentRequestDraft? = null
+    fun detailsCanBeLeftWhileTheRequestIsSent() {
+        var backs = 0
         composeTestRule.setContent {
             AppThemeSurface {
                 PaymentRequestDetailsContent(
-                    initialDraft = draft,
-                    availableMethods = persistentListOf(
-                        MethodId.P2wpkh.rawValue,
-                        MethodId.Bolt11.rawValue,
-                        MethodId.UsdtArbitrum.rawValue
-                    ),
-                    contact = PubkyProfile.placeholder(target.publicKey),
-                    isCreating = false,
+                    uiState = state.copy(isSending = true),
+                    contact = PubkyProfile.placeholder(PUBLIC_KEY),
+                    onBack = { backs++ },
+                    onEditAmount = {},
+                    onNoteChange = {},
+                    onExpirationChange = {},
+                    onToggleMethod = {},
+                    onSend = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("NavigationBack").performClick()
+
+        assertEquals(1, backs)
+    }
+
+    @Test
+    fun acceptedMethodsCanBeRemovedIndependentlyAndRequireASelection() {
+        val savings = MethodId.P2wpkh.rawValue
+        val spending = MethodId.Bolt11.rawValue
+        val usdt = MethodId.UsdtArbitrum.rawValue
+        // Without a rate a bitcoin amount is not offered in USDT.
+        var uiState by mutableStateOf(
+            state.copy(
+                rate = PaykitExchangeRate(price = "100000", timestampMillis = 0),
+                receivingMethods = persistentListOf(savings, spending, usdt),
+            )
+        )
+        var submitted: List<String>? = null
+        composeTestRule.setContent {
+            AppThemeSurface {
+                PaymentRequestDetailsContent(
+                    uiState = uiState,
+                    contact = PubkyProfile.placeholder(PUBLIC_KEY),
                     onBack = {},
                     onEditAmount = {},
+                    onNoteChange = {},
+                    onExpirationChange = {},
+                    onToggleMethod = { option ->
+                        val excluded = uiState.excludedMethods
+                        uiState = uiState.copy(
+                            excludedMethods = (if (option in excluded) excluded - option else excluded + option)
+                                .toImmutableSet()
+                        )
+                    },
                     onSend = { submitted = it },
                 )
             }
@@ -98,15 +152,12 @@ class CreatePaymentRequestScreenTest {
             .performScrollTo().assertIsSelected().performClick()
         composeTestRule.onNodeWithTag("PaymentRequestAccept-spending").assertIsSelected()
         composeTestRule.onNodeWithTag("PaymentRequestSend").performClick()
-        assertEquals(
-            listOf(MethodId.Bolt11.rawValue, MethodId.UsdtArbitrum.rawValue),
-            submitted?.acceptedPaymentEndpointIdentifiers
-        )
+        assertEquals(listOf(spending, usdt), submitted)
         composeTestRule.onNodeWithTag("PaymentRequestAccept-spending").performClick().assertIsNotSelected()
         composeTestRule.onNodeWithTag("PaymentRequestAccept-usdt").assertIsSelected()
         SystemClock.sleep(600)
         composeTestRule.onNodeWithTag("PaymentRequestSend").performClick()
-        assertEquals(listOf(MethodId.UsdtArbitrum.rawValue), submitted?.acceptedPaymentEndpointIdentifiers)
+        assertEquals(listOf(usdt), submitted)
         composeTestRule.onNodeWithTag("PaymentRequestAccept-usdt").performClick().assertIsNotSelected()
         composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsNotEnabled()
         // Chip clicks use a 500 ms real-clock debounce, independent of the Compose test clock.
@@ -114,10 +165,34 @@ class CreatePaymentRequestScreenTest {
         composeTestRule.onNodeWithTag("PaymentRequestAccept-savings").performClick().assertIsSelected()
         SystemClock.sleep(600)
         composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsEnabled().performClick()
-        assertEquals(
-            listOf(MethodId.P2wpkh.rawValue),
-            submitted?.acceptedPaymentEndpointIdentifiers
-        )
+        assertEquals(listOf(savings), submitted)
+    }
+
+    @Test
+    fun recreationKeepsTheTypedAmount() {
+        val amountInputViewModel = AmountInputViewModel(AmountInputHandler.stub())
+        val restoration = StateRestorationTester(composeTestRule)
+        restoration.setContent {
+            AppThemeSurface {
+                CompositionLocalProvider(
+                    LocalInspectionMode provides true,
+                    LocalCurrencies provides CurrencyState(),
+                ) {
+                    PaymentRequestAmountContent(
+                        amountInputViewModel = amountInputViewModel,
+                        initialDraft = draft,
+                        contact = PubkyProfile.placeholder(PUBLIC_KEY),
+                        onBack = {},
+                        onContinue = {},
+                    )
+                }
+            }
+        }
+        composeTestRule.runOnIdle { amountInputViewModel.setSats(5_000, CurrencyState()) }
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        composeTestRule.runOnIdle { assertEquals(5_000L, amountInputViewModel.uiState.value.sats) }
     }
 
     @Test
@@ -138,7 +213,7 @@ class CreatePaymentRequestScreenTest {
                     PaymentRequestAmountContent(
                         amountInputViewModel = amountInputViewModel,
                         initialDraft = draft,
-                        contact = PubkyProfile.placeholder(target.publicKey),
+                        contact = PubkyProfile.placeholder(PUBLIC_KEY),
                         onBack = {},
                         onContinue = {},
                     )
@@ -215,107 +290,46 @@ class CreatePaymentRequestScreenTest {
     }
 
     @Test
-    fun sentShowsSuccessSurface() {
-        val contact = PubkyProfile.forDisplay(target.publicKey, "Anna", imageUrl = null)
-        val createdRequest = request.copy(note = null, deliveryStatus = PaykitPaymentRequestDeliveryStatus.Queued)
-        val sentRequest = createdRequest.copy(deliveryStatus = PaykitPaymentRequestDeliveryStatus.Sent)
-        val proofRequest = sentRequest.copy(lifecycleState = PaymentRequestLifecycleState.PROOF_SUBMITTED)
-        var history by mutableStateOf(persistentListOf<PaykitPaymentRequest>())
+    fun sentShowsSuccessSurfaceAndStatus() {
+        val contact = PubkyProfile.forDisplay(PUBLIC_KEY, "Anna", imageUrl = null)
+        var sent by mutableStateOf(
+            PaykitSentRequest(
+                id = "sent",
+                payer = PUBLIC_KEY,
+                sats = 25_000uL,
+                note = "",
+                createdAtMs = 0,
+                status = PaykitSentRequest.Status.SENDING,
+                msgId = "message",
+            )
+        )
         composeTestRule.setContent {
             AppThemeSurface {
-                PaymentRequestSentContent(
-                    request = createdRequest,
-                    history = history,
-                    contact = contact,
-                    onDone = {},
-                )
+                PaymentRequestSentContent(sent = sent, contact = contact, onDone = {})
             }
         }
 
         composeTestRule.onNodeWithTag("PaymentRequestSent").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("PaymentRequestSentCheck").assertIsDisplayed()
-        composeTestRule.onNodeWithText("PAYMENT REQUESTED").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestSentHourglass").assertIsDisplayed()
         composeTestRule.onNodeWithText("Anna").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Queued for delivery").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sending request").assertIsDisplayed()
         composeTestRule.onNodeWithText("Your payment request is queued and will send automatically").assertIsDisplayed()
         composeTestRule.onNodeWithText("You have sent a payment request").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Queued").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sent").assertDoesNotExist()
 
-        composeTestRule.runOnIdle { history = persistentListOf(sentRequest) }
+        composeTestRule.runOnIdle { sent = sent.copy(status = PaykitSentRequest.Status.REQUESTED) }
 
+        composeTestRule.onNodeWithTag("PaymentRequestSentCheck").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sent").assertIsDisplayed()
         composeTestRule.onNodeWithText("You have sent a payment request").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Your payment request is queued and will send automatically").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Your payment request is queued and will send automatically")
+            .assertDoesNotExist()
         composeTestRule.onNodeWithText("Waiting for payment").assertIsDisplayed()
 
-        composeTestRule.runOnIdle { history = persistentListOf(proofRequest) }
+        composeTestRule.runOnIdle { sent = sent.copy(status = PaykitSentRequest.Status.PAID) }
 
-        composeTestRule.onNodeWithText("Proof submitted").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Paid").assertIsDisplayed()
         composeTestRule.onNodeWithText("Waiting for payment").assertDoesNotExist()
-        composeTestRule.onNodeWithText("PAYMENT REQUESTED").assertIsDisplayed()
-
-        composeTestRule.runOnIdle { history = persistentListOf(proofRequest.copy(note = "Dinner")) }
-
-        composeTestRule.onNodeWithText("Dinner").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Proof submitted").assertDoesNotExist()
-
-        composeTestRule.runOnIdle { history = persistentListOf() }
-
-        composeTestRule.onNodeWithText("Queued for delivery").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Dinner").assertDoesNotExist()
     }
-
-    @Test
-    fun sentIgnoresHistoryForOtherRequests() {
-        val createdRequest = request.copy(note = "", deliveryStatus = PaykitPaymentRequestDeliveryStatus.Queued)
-        val proofRequest = createdRequest.copy(lifecycleState = PaymentRequestLifecycleState.PROOF_SUBMITTED)
-        var history by mutableStateOf(persistentListOf<PaykitPaymentRequest>())
-        composeTestRule.setContent {
-            AppThemeSurface {
-                PaymentRequestSentContent(
-                    request = createdRequest,
-                    history = history,
-                    contact = null,
-                    onDone = {},
-                )
-            }
-        }
-
-        listOf(
-            proofRequest.copy(paymentRequestId = "another-request"),
-            proofRequest.copy(counterparty = "another-counterparty"),
-            proofRequest.copy(direction = PaykitPaymentRequestDirection.Incoming),
-            proofRequest.copy(
-                billingPeriod = PaykitBillingPeriod(
-                    startsAt = Instant.parse("2027-01-15T08:00:00Z"),
-                    endsAt = Instant.parse("2027-02-15T08:00:00Z"),
-                ),
-            ),
-        ).forEach { unrelatedRequest ->
-            composeTestRule.runOnIdle { history = persistentListOf(unrelatedRequest) }
-
-            composeTestRule.onNodeWithText("Queued for delivery").assertIsDisplayed()
-            composeTestRule.onNodeWithText("Proof submitted").assertDoesNotExist()
-        }
-    }
-
-    private val draft = PaykitPaymentRequestDraft(
-        amount = PaykitAmount(PaykitAsset.BTC, 25_000uL),
-        note = "Dinner",
-        expiresAt = Instant.parse("2027-01-15T09:00:00Z"),
-    )
-
-    private val target = PaykitPaymentRequestTarget(
-        publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
-    )
-
-    private val request = PaykitPaymentRequest(
-        paymentRequestId = "payment-request",
-        counterparty = target.publicKey,
-        amount = draft.amount,
-        paymentReference = "reference",
-        note = draft.note,
-        createdAt = Instant.parse("2027-01-15T08:00:00Z"),
-        expiresAt = Instant.DISTANT_FUTURE,
-        acceptedPaymentEndpointIdentifiers = listOf("btc-lightning-bolt11"),
-        direction = PaykitPaymentRequestDirection.Outgoing,
-    )
 }

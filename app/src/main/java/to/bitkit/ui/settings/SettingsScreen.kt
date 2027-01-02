@@ -61,6 +61,7 @@ import to.bitkit.ui.screens.wallets.HwWalletViewModel
 import to.bitkit.ui.screens.wallets.activity.components.CustomTabRowWithSpacing
 import to.bitkit.ui.screens.wallets.activity.components.TabItem
 import to.bitkit.ui.settingsViewModel
+import to.bitkit.ui.sheets.ContactRestartViewModel
 import to.bitkit.ui.sheets.watch.WatchSheetViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.utils.rememberBiometricAuthSupported
@@ -81,6 +82,7 @@ fun SettingsScreen(
     advancedViewModel: AdvancedSettingsViewModel = hiltViewModel(),
     languageViewModel: LanguageViewModel = hiltViewModel(),
     hwWalletViewModel: HwWalletViewModel = hiltViewModel(),
+    contactRestartViewModel: ContactRestartViewModel = hiltViewModel(),
     watchViewModel: WatchSheetViewModel? = null,
 ) {
     val app = appViewModel ?: return
@@ -107,6 +109,7 @@ fun SettingsScreen(
     val hardwareWallets by hwWalletViewModel.wallets.collectAsStateWithLifecycle()
     val watchState = watchViewModel?.uiState?.collectAsStateWithLifecycle()?.value
     val languageUiState by languageViewModel.uiState.collectAsStateWithLifecycle()
+    val contactRestartState by contactRestartViewModel.uiState.collectAsStateWithLifecycle()
 
     // Security tab state
     val isPinEnabled by settings.isPinEnabled.collectAsStateWithLifecycle()
@@ -133,6 +136,7 @@ fun SettingsScreen(
             selectedCurrency = currencies.selectedCurrency,
             currencySymbol = currencies.currencySymbol,
             primaryDisplay = currencies.primaryDisplay,
+            areContactPaymentsStopped = contactRestartState.isStopped,
             defaultTransactionSpeed = defaultTransactionSpeed,
             selectedLanguage = languageUiState.selectedLanguage.let {
                 if (it.displayNameResId != null) stringResource(it.displayNameResId) else it.nativeName.orEmpty()
@@ -176,6 +180,7 @@ fun SettingsScreen(
                 SettingsEvent.DefaultUnitClick -> navController.navigateToDefaultUnitSettings()
                 SettingsEvent.WidgetsClick -> navController.navigateToWidgetsSettings()
                 SettingsEvent.TagsClick -> navController.navigateToTagsSettings()
+                SettingsEvent.ContactRestartClick -> app.showSheet(Sheet.ContactRestart)
                 SettingsEvent.TransactionSpeedClick -> navController.navigateToTransactionSpeedSettings()
                 SettingsEvent.NearbyPaymentsClick -> settings.setNearbyPaymentsEnabled(!isNearbyPaymentsEnabled)
                 SettingsEvent.UsdtClick -> settings.setUsdtEnabled(!isUsdtEnabled)
@@ -345,6 +350,14 @@ private fun GeneralTabContent(
             padding = PaddingValues(top = 16.dp),
         )
 
+        if (state.areContactPaymentsStopped) {
+            SettingsButtonRow(
+                title = stringResource(R.string.other__contact_restart__nav_title),
+                icon = { SettingsIcon(R.drawable.ic_arrows_clockwise) },
+                onClick = { onEvent(SettingsEvent.ContactRestartClick) },
+                modifier = Modifier.testTag("ContactRestartSettings")
+            )
+        }
         SettingsButtonRow(
             title = stringResource(R.string.settings__general__speed),
             icon = {
@@ -709,6 +722,7 @@ sealed interface SettingsEvent {
     data object DefaultUnitClick : SettingsEvent
     data object WidgetsClick : SettingsEvent
     data object TagsClick : SettingsEvent
+    data object ContactRestartClick : SettingsEvent
     data object TransactionSpeedClick : SettingsEvent
     data object NearbyPaymentsClick : SettingsEvent
     data object UsdtClick : SettingsEvent
@@ -751,6 +765,7 @@ data class GeneralTabState(
     val selectedCurrency: String = "USD",
     val currencySymbol: String = "$",
     val primaryDisplay: PrimaryDisplay = PrimaryDisplay.BITCOIN,
+    val areContactPaymentsStopped: Boolean = false,
     val defaultTransactionSpeed: TransactionSpeed = TransactionSpeed.Medium,
     val selectedLanguage: String = "",
     val showWidgets: Boolean = true,

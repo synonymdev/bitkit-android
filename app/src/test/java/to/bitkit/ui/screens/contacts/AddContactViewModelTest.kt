@@ -2,15 +2,18 @@ package to.bitkit.ui.screens.contacts
 
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
-import androidx.lifecycle.ViewModelStore
 import app.cash.turbine.test
+import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.withContext
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -19,15 +22,17 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
-import to.bitkit.repositories.PrivatePaykitPaymentContext
-import to.bitkit.repositories.PrivatePaykitRepo
+import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.PublicPaykitPaymentResult
-import to.bitkit.repositories.PublicPaykitRepo
+import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitDestination
+import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
-import to.bitkit.usecases.RefreshContactPaykitLinkUseCase
-import to.bitkit.utils.AppError
+import to.bitkit.ui.shared.toast.ToastEventBus
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -37,9 +42,9 @@ import kotlin.test.assertTrue
 class AddContactViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
-    private val publicPaykitRepo: PublicPaykitRepo = mock()
-    private val privatePaykitRepo: PrivatePaykitRepo = mock()
-    private val refreshContactPaykitLink = mock<RefreshContactPaykitLinkUseCase>()
+    private val requests: PaykitWalletRequests = mock {
+        on { isUsdtEnabled } doReturn { false }
+    }
 
     @Test
     fun `self add failure should show dedicated error`() = test {
@@ -72,140 +77,133 @@ class AddContactViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.contacts__add_error_existing)).thenReturn("existing contact")
         whenever(pubkyRepo.fetchContactProfile(any()))
             .thenReturn(Result.failure(PubkyContactError.AlreadyExists))
-        whenever { refreshContactPaykitLink(TEST_PUBLIC_KEY) }.thenReturn(Result.success(Unit))
 
         val sut = createSut()
         advanceUntilIdle()
 
         assertEquals("existing contact", sut.uiState.value.error)
         assertNull(sut.uiState.value.fetchedProfile)
-        verify(refreshContactPaykitLink).invoke(TEST_PUBLIC_KEY)
     }
 
     @Test
     fun `successful fetch should populate profile`() = test {
         val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
         whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
-        whenever(publicPaykitRepo.hasPayablePublicEndpoint(TEST_PUBLIC_KEY)).thenReturn(Result.success(false))
 
         val sut = createSut()
         advanceUntilIdle()
 
         assertEquals(profile, sut.uiState.value.fetchedProfile)
         assertNull(sut.uiState.value.error)
+        // A blocked contact's link opens here too: only a save lifts the block.
+        verify(pubkyRepo, never()).addContact(any(), anyOrNull())
     }
 
     @Test
-    fun `profile can be saved while public payment endpoint lookup is suspended`() = test {
+    fun `a contact is shown at once, and can be paid only once its payment details are found`() = test {
         val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
-        val endpoint = CompletableDeferred<Result<Boolean>>()
         whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
-        whenever(publicPaykitRepo.hasPayablePublicEndpoint(TEST_PUBLIC_KEY)).doSuspendableAnswer { endpoint.await() }
-        whenever(pubkyRepo.addContact(TEST_PUBLIC_KEY, profile)).thenReturn(Result.success(Unit))
-        whenever(refreshContactPaykitLink(TEST_PUBLIC_KEY)).thenReturn(Result.success(Unit))
-        val sut = createSut()
-        try {
-            assertEquals(profile, sut.uiState.value.fetchedProfile)
-            assertFalse(sut.uiState.value.isLoading)
-            assertFalse(sut.uiState.value.hasPublicPaymentEndpoint)
-            sut.effects.test {
-                sut.saveContact()
-                assertEquals(AddContactEffect.ContactSaved(TEST_PUBLIC_KEY), awaitItem())
-                verify(pubkyRepo).addContact(TEST_PUBLIC_KEY, profile)
+        val payable = PaykitDestination(
+            appId = "aa",
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = "lnbcrt1",
+            payloadHash = "bb",
+            amount = PaykitBitcoin.amount(1uL),
+            isPublic = true,
+        )
+        val amount = PaykitBitcoin.amount(1uL)
+        val lookUps = mapOf(
+            "payable" to Result.success(listOf(payable)),
+            "not payable" to Result.success(emptyList()),
+            "failed" to Result.failure(PaykitRequestsError.NoAnswer()),
+        )
+        for ((name, found) in lookUps) {
+            val lookUp = CompletableDeferred<Unit>()
+            whenever {
+                requests.contactDestinations(TEST_PUBLIC_KEY, amount, isPublic = true, isEntered = false)
+            }.doSuspendableAnswer {
+                lookUp.await()
+                found.getOrThrow()
             }
-        } finally {
-            endpoint.complete(Result.success(false))
+
+            val sut = createSut()
+            advanceUntilIdle()
+            assertEquals(profile, sut.uiState.value.fetchedProfile, name)
+            assertFalse(sut.uiState.value.isLoading, name)
+            assertFalse(sut.uiState.value.hasPayableEndpoint, name)
+
+            lookUp.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(found.getOrDefault(emptyList()).isNotEmpty(), sut.uiState.value.hasPayableEndpoint, name)
+            assertNull(sut.uiState.value.error, name)
         }
     }
 
     @Test
-    fun `late endpoint result cannot replace a newer contact preview`() = test {
-        val oldProfile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
-        val newProfile = PubkyProfile.placeholder("pubky-new-contact")
-        val endpoint = CompletableDeferred<Result<Boolean>>()
-        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(oldProfile))
-        whenever(pubkyRepo.fetchContactProfile(newProfile.publicKey)).thenReturn(Result.success(newProfile))
-        whenever(publicPaykitRepo.hasPayablePublicEndpoint(TEST_PUBLIC_KEY)).doSuspendableAnswer {
-            withContext(NonCancellable) { endpoint.await() }
-        }
-        whenever(publicPaykitRepo.hasPayablePublicEndpoint(newProfile.publicKey)).thenReturn(Result.success(false))
+    fun `a relaunch onto the screen checks the key only once the wallet's contacts are read`() = test {
+        val read = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitContactsRead()).doSuspendableAnswer { read.await() }
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY))
+            .thenReturn(Result.success(PubkyProfile.placeholder(TEST_PUBLIC_KEY)))
+
         val sut = createSut()
-        sut.fetchProfile(newProfile.publicKey)
-        endpoint.complete(Result.success(true))
         advanceUntilIdle()
 
-        assertEquals(newProfile, sut.uiState.value.fetchedProfile)
-        assertFalse(sut.uiState.value.hasPublicPaymentEndpoint)
+        verify(pubkyRepo, never()).fetchContactProfile(any())
+        assertTrue(sut.uiState.value.isLoading)
+
+        read.complete(Unit)
+        advanceUntilIdle()
+
+        verify(pubkyRepo).fetchContactProfile(TEST_PUBLIC_KEY)
         assertFalse(sut.uiState.value.isLoading)
     }
 
     @Test
-    fun `leaving preview ignores a non cancellable endpoint response`() = test {
-        val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
-        val endpoint = CompletableDeferred<Result<Boolean>>()
-        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
-        whenever(publicPaykitRepo.hasPayablePublicEndpoint(TEST_PUBLIC_KEY)).doSuspendableAnswer {
-            withContext(NonCancellable) { endpoint.await() }
+    fun `late profile result cannot replace a newer contact preview`() = test {
+        val oldProfile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
+        val newProfile = PubkyProfile.placeholder("pubky-new-contact")
+        val oldFetch = CompletableDeferred<Result<PubkyProfile>>()
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).doSuspendableAnswer {
+            withContext(NonCancellable) { oldFetch.await() }
         }
+        whenever(pubkyRepo.fetchContactProfile(newProfile.publicKey)).thenReturn(Result.success(newProfile))
         val sut = createSut()
-        val store = ViewModelStore().apply { put("preview", sut) }
-        store.clear()
-        endpoint.complete(Result.success(true))
+        sut.fetchProfile(newProfile.publicKey)
+        oldFetch.complete(Result.success(oldProfile))
         advanceUntilIdle()
 
-        assertEquals(profile, sut.uiState.value.fetchedProfile)
-        assertFalse(sut.uiState.value.hasPublicPaymentEndpoint)
+        assertEquals(newProfile, sut.uiState.value.fetchedProfile)
+        assertFalse(sut.uiState.value.isLoading)
     }
 
     @Test
-    fun `endpoint completion cannot clear an in flight save`() = test {
+    fun `a second save tap while saving saves once`() = test {
         val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
-        val endpoint = CompletableDeferred<Result<Boolean>>()
         val save = CompletableDeferred<Result<Unit>>()
         whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
-        whenever(publicPaykitRepo.hasPayablePublicEndpoint(TEST_PUBLIC_KEY)).doSuspendableAnswer { endpoint.await() }
         whenever(pubkyRepo.addContact(TEST_PUBLIC_KEY, profile)).doSuspendableAnswer { save.await() }
-        whenever(refreshContactPaykitLink(TEST_PUBLIC_KEY)).thenReturn(Result.success(Unit))
         val sut = createSut()
+        advanceUntilIdle()
         sut.effects.test {
             sut.saveContact()
             sut.saveContact()
-            endpoint.complete(Result.success(true))
             advanceUntilIdle()
             try {
                 assertTrue(sut.uiState.value.isLoading)
-                assertTrue(sut.uiState.value.hasPublicPaymentEndpoint)
             } finally {
                 save.complete(Result.success(Unit))
             }
             assertEquals(AddContactEffect.ContactSaved(TEST_PUBLIC_KEY), awaitItem())
-            verify(pubkyRepo).addContact(TEST_PUBLIC_KEY, profile)
+            verify(pubkyRepo, times(1)).addContact(TEST_PUBLIC_KEY, profile)
         }
-    }
-
-    @Test
-    fun `failed endpoint lookup keeps the loaded profile available to save`() = test {
-        val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
-        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
-        whenever(publicPaykitRepo.hasPayablePublicEndpoint(TEST_PUBLIC_KEY))
-            .thenReturn(Result.failure(AppError("Pubky unavailable")))
-
-        val sut = createSut()
-        advanceUntilIdle()
-
-        assertEquals(profile, sut.uiState.value.fetchedProfile)
-        assertFalse(sut.uiState.value.isLoading)
-        assertFalse(sut.uiState.value.hasPublicPaymentEndpoint)
-        assertNull(sut.uiState.value.error)
     }
 
     @Test
     fun `saving emits saved contact key`() = test {
         val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
         whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
-        whenever(publicPaykitRepo.hasPayablePublicEndpoint(TEST_PUBLIC_KEY)).thenReturn(Result.success(false))
         whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }.thenReturn(Result.success(Unit))
-        whenever { refreshContactPaykitLink(TEST_PUBLIC_KEY) }.thenReturn(Result.success(Unit))
         val sut = createSut()
         advanceUntilIdle()
 
@@ -214,86 +212,141 @@ class AddContactViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
 
             assertEquals(AddContactEffect.ContactSaved(TEST_PUBLIC_KEY), awaitItem())
-            verify(refreshContactPaykitLink).invoke(TEST_PUBLIC_KEY)
         }
     }
 
     @Test
-    fun `pay opens the payment the saved contact path returns, with its private context`() = test {
+    fun `failed save keeps the profile and shows an error`() = test {
         val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
-        val paymentContext = PrivatePaykitPaymentContext(mapOf("btc-lightning-bolt11" to "bitkit"), 7uL)
+        whenever(context.getString(R.string.contacts__edit_save_error)).thenReturn("Failed to save contact")
         whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
-        whenever(publicPaykitRepo.hasPayablePublicEndpoint(TEST_PUBLIC_KEY)).thenReturn(Result.success(true))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(PublicPaykitPaymentResult.Opened("lnbcrt1private", paymentContext)))
+        whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }
+            .thenReturn(Result.failure(IllegalStateException("closed")))
         val sut = createSut()
         advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
 
-        sut.effects.test {
-            sut.payContact()
-            advanceUntilIdle()
+        sut.saveContact()
+        advanceUntilIdle()
 
-            assertEquals(AddContactEffect.OpenPayment("lnbcrt1private", TEST_PUBLIC_KEY, paymentContext), awaitItem())
-        }
-        verify(publicPaykitRepo, never()).beginPayment(any())
+        assertEquals(profile, sut.uiState.value.fetchedProfile)
+        assertFalse(sut.uiState.value.isLoading)
+        assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+        assertEquals("Failed to save contact", toasts.single().title)
+        collectJob.cancel()
     }
 
     @Test
-    fun `pay on a contact whose private connection is not ready explains it and opens nothing`() = test {
+    fun `a save a sign-out stops ends quietly`() = test {
         val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
-        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyowner", generation = 0))
         whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
-        whenever(publicPaykitRepo.hasPayablePublicEndpoint(TEST_PUBLIC_KEY)).thenReturn(Result.success(true))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(PublicPaykitPaymentResult.PrivateLinkPending))
+        whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
         val sut = createSut()
         advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
 
         sut.effects.test {
-            sut.payContact()
+            sut.saveContact()
             advanceUntilIdle()
 
+            assertFalse(sut.uiState.value.isLoading)
+            assertTrue(toasts.isEmpty())
             expectNoEvents()
         }
-        verify(context).getString(R.string.contacts__pay_private_link_pending)
-        verify(publicPaykitRepo, never()).beginPayment(any())
+        collectJob.cancel()
     }
 
     @Test
-    fun `a second pay tap while the payment resolves starts no second resolution`() = test {
+    fun `a save while signed out shows an error`() = test {
         val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
-        val resolution = CompletableDeferred<Result<PublicPaykitPaymentResult>>()
-        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.contacts__edit_save_error)).thenReturn("Failed to save contact")
         whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
-        whenever(publicPaykitRepo.hasPayablePublicEndpoint(TEST_PUBLIC_KEY)).thenReturn(Result.success(true))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY)).doSuspendableAnswer { resolution.await() }
+        whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
         val sut = createSut()
         advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
 
-        sut.payContact()
-        advanceUntilIdle()
-        sut.payContact()
-        advanceUntilIdle()
-
-        assertTrue(sut.uiState.value.isPayLoading)
-        verify(privatePaykitRepo, times(1)).beginSavedContactPayment(TEST_PUBLIC_KEY)
-
-        resolution.complete(Result.success(PublicPaykitPaymentResult.NoEndpoint))
+        sut.saveContact()
         advanceUntilIdle()
 
-        assertFalse(sut.uiState.value.isPayLoading)
-        sut.payContact()
+        assertEquals("Failed to save contact", toasts.single().title)
+        assertNull(toasts.single().description)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a save paykit fails shows a retry hint`() = test {
+        val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
+        whenever(context.getString(R.string.contacts__edit_save_error)).thenReturn("Failed to save contact")
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
+        whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }
+            .thenReturn(Result.failure(WalletException.Closed()))
+        val sut = createSut()
         advanceUntilIdle()
-        verify(privatePaykitRepo, times(2)).beginSavedContactPayment(TEST_PUBLIC_KEY)
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.saveContact()
+        advanceUntilIdle()
+
+        assertEquals("Please try again.", toasts.single().description)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a save Paykit hasn't confirmed says so and frees the screen`() = test {
+        val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
+        whenever(context.getString(R.string.subscriptions__pending)).thenReturn("Pending")
+        whenever(context.getString(R.string.subscriptions__unanswered_description)).thenReturn("Not confirmed yet")
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
+        whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }
+            .thenReturn(Result.failure(PubkyContactError.Unconfirmed()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.saveContact()
+        advanceUntilIdle()
+
+        assertEquals("Pending" to "Not confirmed yet", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.isLoading)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a save refused as another phone goes on with the wallet says so`() = test {
+        val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
+        val paused = pausedWalletError()
+        whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }.thenReturn(Result.failure(paused))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.saveContact()
+        advanceUntilIdle()
+
+        assertEquals("Paused" to "Another phone", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.isLoading)
+        collectJob.cancel()
     }
 
     private fun createSut(publicKey: String = TEST_PUBLIC_KEY): AddContactViewModel {
         return AddContactViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
-            publicPaykitRepo = publicPaykitRepo,
-            privatePaykitRepo = privatePaykitRepo,
-            refreshContactPaykitLink = refreshContactPaykitLink,
+            requests = requests,
             savedStateHandle = SavedStateHandle(mapOf("publicKey" to publicKey)),
         )
     }

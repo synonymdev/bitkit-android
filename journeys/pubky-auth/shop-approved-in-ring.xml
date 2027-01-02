@@ -1,0 +1,21 @@
+<journey name="connect a shop when pubky ring manages the pubky">
+  <description>
+    Verifies that Pubky Ring approves a shop for a pubky it manages, that Bitkit shares the account only after that, and that
+    a cancel or a closed Bitkit leaves nothing half shared.
+
+    Precondition, outside the Capabilities table in journeys/README.md: a Pubky Ring (package to.pubky.ring) that answers
+    Paykit requests, installed on the same emulator or device and signed with the same key as the Bitkit build, with a
+    disposable identity it manages. Bitkit is an onboarded build with Paykit on and signed in with that identity. Without
+    Pubky Ring, run these steps as a manual test and name the missing capability in the PR. Take a fresh sign-in link with
+    x-bitkit-claim=watch-only-account-v1 from a Paykit Server on Paykit v0.2 that runs on regtest for each part; a link is
+    good for five minutes.
+  </description>
+  <actions>
+    <action>Open the sign-in link, tap Approve, then Authorize. Verify Pubky Ring opens and shows the server's rights</action>
+    <action>Cancel in Pubky Ring. Verify Bitkit shows the authorization screen with Authorize and no message, and that no Server Account was created</action>
+    <action>Tap Authorize again and approve in Pubky Ring. Verify Bitkit goes on by itself to the success screen, the server is connected, and one Server Account exists</action>
+    <action>Open a new link of the same server and tap Approve. Verify its account is preselected, continue, tap Authorize, and wait for Pubky Ring to open</action>
+    <action>Run `adb shell am force-stop to.bitkit.dev`, then approve in Pubky Ring</action>
+    <action>Verify Bitkit opens and shows the success screen without another tap, and that there is still one Server Account</action>
+  </actions>
+</journey>

@@ -16,16 +16,9 @@ import com.synonym.bitkitcore.updateActivity
 import com.synonym.bitkitcore.upsertActivity
 import com.synonym.bitkitcore.upsertOnchainActivityPreservingFeeRate
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
 import org.junit.Test
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.OnchainWalletAccount
@@ -36,41 +29,33 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.reset
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
-import to.bitkit.data.PrivatePaykitCacheData
-import to.bitkit.data.PrivatePaykitCacheStore
-import to.bitkit.data.PrivatePaykitContactCacheData
-import to.bitkit.data.PrivatePaykitReservationData
-import to.bitkit.data.PrivatePaykitReservationStore
-import to.bitkit.data.PrivatePaykitStoredAssignmentData
-import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
-import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.PaykitPaymentRequestRepo
+import to.bitkit.models.WalletScope
 import to.bitkit.repositories.PaykitReceivedPaymentContacts
 import to.bitkit.repositories.PaykitReceivedPaymentContactsTest.Companion.BUYER
 import to.bitkit.repositories.PaykitReceivedPaymentContactsTest.Companion.OTHER_BUYER
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
-import to.bitkit.repositories.PrivatePaykitAddressReservationRepo.ReceiptAssignments
 import to.bitkit.repositories.PrivatePaykitContactResolver
+import to.bitkit.services.paykit.PaykitContactLists
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.utils.AppError
-import java.io.IOException
-import java.util.UUID
 import javax.inject.Provider
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -82,14 +67,12 @@ import org.lightningdevkit.ldknode.TransactionDetails as LdkTransactionDetails
 import org.lightningdevkit.ldknode.TxOutput as LdkTxOutput
 
 class ActivityServicePaykitContactsTest : BaseUnitTest() {
-    private val contacts = mock<PaykitReceivedPaymentContacts>()
-    private val requestRepo = mock<PaykitPaymentRequestRepo>()
+    private val contacts = mock<PaykitReceivedPaymentContacts> {
+        on { withListInvoices(any()) } doReturn mock
+    }
+    private val requests = mock<PaykitWalletRequests>()
+    private val contactLists = mock<PaykitContactLists>()
     private val reservations = mock<PrivatePaykitAddressReservationRepo>()
-    private var receiptReservations = reservations
-    private val privateCacheStore = mock<PrivatePaykitCacheStore>()
-    private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
-    private var walletBinding = "original-wallet"
-    private val connectionRecovery = connectionRecoveryFixture(mock(), currentBinding = { walletBinding })
     private val cacheStore = mock<CacheStore>()
     private val cacheData = MutableStateFlow(AppCacheData(onchainAddress = "wallet-address"))
     private val settingsStore = mock<SettingsStore>()
@@ -98,15 +81,20 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     private val resolver by lazy {
         PrivatePaykitContactResolver(
             ioDispatcher = testDispatcher,
-            cacheStore = privateCacheStore,
-            addressReservationRepo = Provider { receiptReservations },
-            paymentRequestRepo = Provider { requestRepo },
-            profileRemovalStore = profileRemovalStore,
-            connectionRecovery = Provider { connectionRecovery },
+            addressReservationRepo = Provider { reservations },
+            requests = Provider { requests },
+            contactLists = Provider { contactLists },
         )
     }
     private val sut by lazy {
-        ActivityService(coreService, cacheStore, lightningService, settingsStore, Provider { resolver })
+        ActivityService(
+            coreService = coreService,
+            cacheStore = cacheStore,
+            lightningService = lightningService,
+            settingsStore = settingsStore,
+            connectionRecovery = { connectionRecoveryFixture(settingsStore) },
+            privatePaykitContactResolver = { resolver },
+        )
     }
     private var rows = listOf<Activity>()
     private var details: TransactionDetails? = null
@@ -114,29 +102,6 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     private val reservationVersion = MutableStateFlow(0L)
     private var activityReads = 0
     private var detailReads = 0
-
-    @Test
-    fun `backfill retains its captured contact across completed profile cleanup`() = coreTest {
-        rows = listOf(Activity.Onchain(onchain("request-address")))
-        val outputs = listOf(output("request-address"))
-        details = mock { on { this.outputs }.thenReturn(outputs) }
-        sharedAddresses("request-address" to BUYER)
-        val id = UUID.randomUUID().toString()
-        whenever(reservations.contactPublicKeyForReservedAddress(any())).doSuspendableAnswer {
-            profileRemovalStore.withAccess(id) {
-                profileRemovalStore.begin(id)
-                profileRemovalStore.complete(id)
-            }
-            null
-        }
-
-        assertTrue(sut.backfillPaykitContacts())
-        assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
-        rows = listOf(updates.single())
-        whenever(reservations.contactPublicKeyForReservedAddress(any())).thenReturn(null)
-        assertFalse(sut.backfillPaykitContacts())
-        assertEquals(1, activityReads)
-    }
 
     @Test
     fun `backfill matches receiving address in outputs and preserves all other onchain metadata`() = coreTest {
@@ -156,11 +121,11 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     fun `backfill matches lightning hash when invoice text is missing and preserves metadata`() = coreTest {
         val original = lightning()
         rows = listOf(Activity.Lightning(original))
-        whenever(contacts.contactsForPaymentHash(original.id)).thenReturn(setOf(BUYER))
+        whenever(contacts.contactsForPaymentHash(original.id)).thenReturn(setOf("buyer"))
 
         assertTrue(sut.backfillPaykitContacts())
 
-        assertEquals(listOf<Activity>(Activity.Lightning(original.copy(contact = BUYER))), updates)
+        assertEquals(listOf<Activity>(Activity.Lightning(original.copy(contact = "buyer"))), updates)
     }
 
     @Test
@@ -172,8 +137,8 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
             Activity.Lightning(lightning().copy(txType = PaymentType.SENT)),
             Activity.Lightning(lightning().copy(status = PaymentState.FAILED)),
         )
-        whenever(contacts.contactsForPaymentHash(any())).thenReturn(setOf(BUYER))
-        whenever(contacts.contactsForAddresses(any())).thenReturn(setOf(BUYER))
+        whenever(contacts.contactsForPaymentHash(any())).thenReturn(setOf("buyer"))
+        whenever(contacts.contactsForAddresses(any())).thenReturn(setOf("buyer"))
 
         assertFalse(sut.backfillPaykitContacts())
         assertTrue(updates.isEmpty())
@@ -201,7 +166,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         var cacheReads = 0
         whenever(cacheStore.data).thenReturn(
             flow {
-                if (++cacheReads == 1) {
+                if (++cacheReads == 2) {
                     sut.update(original.id, edited)
                     rows = listOf(edited)
                 }
@@ -242,42 +207,21 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     }
 
     @Test
-    fun `backfill keeps its immutable received contact after the live profile cache is cleared`() = coreTest {
+    fun `backfill refuses a stale snapshot of the requests before write`() = coreTest {
         rows = listOf(Activity.Lightning(lightning()))
         whenever(contacts.contactsForPaymentHash(any())).thenAnswer {
-            whenever(requestRepo.receivedPaymentContacts).thenReturn(PaykitReceivedPaymentContacts.Empty)
-            setOf(BUYER)
+            whenever(requests.receivedPaymentContacts()).thenReturn(PaykitReceivedPaymentContacts.Empty)
+            setOf("buyer")
         }
 
-        assertTrue(sut.backfillPaykitContacts())
-        assertEquals(BUYER, (updates.single() as Activity.Lightning).v1.contact)
-    }
-
-    @Test
-    fun `backfill drains before wallet replacement and refuses its final write`() = coreTest {
-        rows = listOf(Activity.Lightning(lightning()))
-        supervisorScope {
-            lateinit var replacement: Job
-            whenever(contacts.contactsForPaymentHash(any())).thenAnswer {
-                replacement = launch(start = CoroutineStart.UNDISPATCHED) {
-                    connectionRecovery.withIdentityChange { walletBinding = "replacement-wallet" }
-                }
-                assertFalse(replacement.isCompleted)
-                assertEquals("original-wallet", walletBinding)
-                setOf(BUYER)
-            }
-
-            assertFailsWith<CancellationException> { sut.backfillPaykitContacts() }
-            replacement.join()
-            assertEquals("replacement-wallet", walletBinding)
-            assertTrue(updates.isEmpty())
-        }
+        assertFalse(sut.backfillPaykitContacts())
+        assertTrue(updates.isEmpty())
     }
 
     @Test
     fun `backfill remains idempotent after persisted activity is reopened`() = coreTest {
         rows = listOf(Activity.Lightning(lightning()))
-        whenever(contacts.contactsForPaymentHash(any())).thenReturn(setOf(BUYER))
+        whenever(contacts.contactsForPaymentHash(any())).thenReturn(setOf("buyer"))
         assertTrue(sut.backfillPaykitContacts())
         rows = updates.toList()
         updates.clear()
@@ -305,7 +249,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         val outputs = listOf(output("request-address"), output("reserved-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
         sharedAddresses("request-address" to BUYER)
-        whenever(reservations.contactPublicKeyForReservedAddress("reserved-address")).thenReturn(OTHER_BUYER)
+        reservedAddress(OTHER_BUYER)
 
         assertFalse(sut.backfillPaykitContacts())
         assertTrue(updates.isEmpty())
@@ -339,12 +283,12 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         val outputs = listOf(output("request-address"), output("reserved-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
         sharedAddresses("request-address" to BUYER)
-        whenever(reservations.contactPublicKeyForReservedAddress("reserved-address")).thenReturn(OTHER_BUYER)
+        reservedAddress(OTHER_BUYER)
         assertFalse(sut.backfillPaykitContacts())
         assertFalse(sut.backfillPaykitContacts())
         assertEquals(1, activityReads)
 
-        whenever(reservations.contactPublicKeyForReservedAddress("reserved-address")).thenReturn(null)
+        reservedAddress()
         reservationVersion.value++
         assertTrue(sut.backfillPaykitContacts())
         assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
@@ -359,9 +303,9 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         assertFalse(sut.backfillPaykitContacts())
         val outputs = listOf(output("request-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
-        whenever(reservations.contactPublicKeyForReservedAddress(any()))
-            .thenThrow(IllegalStateException("unavailable")).thenReturn(null)
-        assertFalse(sut.backfillPaykitContacts())
+        whenever(reservations.contacts(any()))
+            .thenThrow(IllegalStateException("unavailable")).thenReturn(emptySet())
+        assertFailsWith<AppError> { sut.backfillPaykitContacts() }
 
         assertTrue(sut.backfillPaykitContacts())
         assertFalse(sut.backfillPaykitContacts())
@@ -386,35 +330,21 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     }
 
     @Test
-    fun `identity generation invalidates equal contact snapshots`() = coreTest {
-        rows = listOf(Activity.Lightning(lightning()))
-        assertFalse(sut.backfillPaykitContacts())
-        whenever(requestRepo.receivedPaymentContactsGeneration).thenReturn(1L)
-        whenever(contacts.contactsForPaymentHash(any())).thenReturn(setOf(BUYER))
-
-        assertTrue(sut.backfillPaykitContacts())
-        assertEquals(2, activityReads)
-    }
-
-    @Test
-    fun `reservation mutation during snapshot capture cannot cache or write partial attribution`() = coreTest {
+    fun `reservation mutation during backfill cannot cache or write stale attribution`() = coreTest {
         rows = listOf(Activity.Onchain(onchain("request-address")))
         val outputs = listOf(output("request-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
         sharedAddresses("request-address" to BUYER)
-        whenever(reservations.receiptAssignments()).doSuspendableAnswer {
-            val captured = reservationVersion.value
+        whenever(reservations.contacts(any())).thenAnswer {
             reservationVersion.value++
-            ReceiptAssignments(emptyList(), captured)
+            emptySet<String>()
         }
 
         assertFalse(sut.backfillPaykitContacts())
         assertTrue(updates.isEmpty())
-        whenever(
-            reservations.receiptAssignments()
-        ).thenAnswer { ReceiptAssignments(emptyList(), reservationVersion.value) }
+        reservedAddress()
         assertTrue(sut.backfillPaykitContacts())
-        assertEquals(1, activityReads)
+        assertEquals(2, activityReads)
     }
 
     @Test
@@ -459,127 +389,13 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
 
     @Test
     fun `local reservation can resolve and attribute a received destination`() = coreTest {
-        whenever(reservations.contactPublicKeyForReservedAddress("reserved-address")).thenReturn(BUYER)
+        reservedAddress(BUYER)
 
         receive("reserved-address")
 
         val row = (updates.single() as Activity.Onchain).v1
         assertEquals("reserved-address", row.address)
         assertEquals(BUYER, row.contact)
-    }
-
-    @Test
-    fun `reservation derivation failure preserves receipt accounting and retries contact backfill`() = coreTest {
-        val address = "bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq"
-        cacheData.value = cacheData.value.copy(onchainAddress = address)
-        val ledger = flowOf(
-            PrivatePaykitReservationData(
-                contactAssignments = mapOf(BUYER to PrivatePaykitStoredAssignmentData("nativeSegwit", 9000, "")),
-            )
-        )
-        val store = mock<PrivatePaykitReservationStore>()
-        whenever(store.data).thenReturn(ledger)
-        val lightning = mock<LightningRepo>()
-        receiptReservations = PrivatePaykitAddressReservationRepo(
-            testDispatcher, store, settingsStore, coreService, lightning, cacheStore, mock(),
-        )
-        whenever(
-            lightning.addressInfoForType(any(), any())
-        ).thenReturn(Result.failure(IOException("derivation unavailable")))
-        val outputs = listOf(output(address))
-        details = mock { on { this.outputs }.thenReturn(outputs) }
-
-        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
-
-        val stored = (updates.single() as Activity.Onchain).v1
-        assertEquals(15_000uL, stored.value)
-        assertFalse(stored.confirmed)
-        assertEquals(address, stored.address)
-        assertNull(stored.contact)
-        verify(lightning).addressInfoForType(AddressType.P2WPKH, 9000)
-        rows = updates.toList()
-        updates.clear()
-        assertFalse(sut.backfillPaykitContacts())
-        assertTrue(updates.isEmpty())
-        whenever(lightning.addressInfoForType(any(), any()))
-            .thenReturn(Result.success(AddressDerivationInfo(address, 9000)))
-        assertTrue(sut.backfillPaykitContacts())
-        assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
-        assertEquals(2, activityReads)
-    }
-
-    @Test
-    fun `unavailable invoice attribution still records a high reserved receiving address`() = coreTest {
-        val address = "bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq"
-        val store = mock<PrivatePaykitReservationStore>()
-        whenever(store.data).thenReturn(
-            flowOf(
-                PrivatePaykitReservationData(reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(9000)))
-            ),
-        )
-        val derivation = mock<LightningRepo>()
-        whenever(derivation.addressInfoForType(addressType = AddressType.P2WPKH, receiveIndex = 9000)).thenReturn(
-            Result.success(AddressDerivationInfo(address, 9000)),
-        )
-        receiptReservations = PrivatePaykitAddressReservationRepo(
-            testDispatcher, store, settingsStore, coreService, derivation, cacheStore, mock(),
-        )
-        whenever(privateCacheStore.data).thenReturn(flowOf(PrivatePaykitCacheData(receiptSourceReadable = false)))
-        whenever(lightningService.addressInfosForType(any(), any(), any(), any(), any())).thenReturn(emptyList())
-
-        receive(address)
-
-        val row = (updates.single() as Activity.Onchain).v1
-        assertEquals(address, row.address)
-        assertEquals(15_000uL, row.value)
-        assertNull(row.contact)
-        assertFalse(sut.backfillPaykitContacts())
-    }
-
-    @Test
-    fun `held incoming search uses its captured high index reservation after profile cleanup`() = coreTest {
-        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(
-            listOf(OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 0u)),
-        )
-        val address = "bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq"
-        val ledger = MutableStateFlow(
-            PrivatePaykitReservationData(
-                contactAssignments = mapOf(BUYER to PrivatePaykitStoredAssignmentData("nativeSegwit", 9000, address)),
-            )
-        )
-        val store = mock<PrivatePaykitReservationStore>()
-        whenever(store.data).thenReturn(ledger)
-        whenever(store.update(any())).thenAnswer {
-            val transform: (PrivatePaykitReservationData) -> PrivatePaykitReservationData = it.getArgument(0)
-            ledger.value = transform(ledger.value)
-        }
-        receiptReservations = PrivatePaykitAddressReservationRepo(
-            testDispatcher, store, settingsStore, coreService, mock(), cacheStore, mock(),
-        )
-        val entered = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(lightningService.addressInfosForType(any(), any(), any(), any(), any())).doSuspendableAnswer {
-            entered.complete(Unit)
-            release.await()
-            emptyList()
-        }
-        coroutineScope {
-            val incoming = async { receive(address) }
-            entered.await()
-            val id = UUID.randomUUID().toString()
-            profileRemovalStore.withAccess(id) {
-                profileRemovalStore.begin(id)
-                profileRemovalStore.withReceiptCleanup { receiptReservations.clearContactAssignments(emptySet()) }
-                profileRemovalStore.complete(id)
-            }
-            assertTrue(ledger.value.contactAssignments.isEmpty())
-            release.complete(Unit)
-            incoming.await()
-        }
-        val row = (updates.single() as Activity.Onchain).v1
-        assertEquals(address, row.address)
-        assertEquals(BUYER, row.contact)
-        assertEquals(15_000uL, row.value)
     }
 
     @Test
@@ -742,102 +558,6 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     }
 
     @Test
-    fun `received private invoice keeps its historical contact during pending profile cleanup`() = coreTest {
-        val cached = MutableStateFlow(
-            PrivatePaykitCacheData(
-                contacts = mapOf(
-                    BUYER to PrivatePaykitContactCacheData(receivedInvoicePaymentHashes = listOf("received"))
-                )
-            )
-        )
-        whenever(privateCacheStore.data).thenReturn(cached)
-        val id = UUID.randomUUID().toString()
-        profileRemovalStore.withAccess(id) { profileRemovalStore.begin(id) }
-        val received = payment().copy(
-            kind = PaymentKind.Bolt11(
-                hash = "received",
-                preimage = "preimage",
-                secret = null,
-                bolt11 = null,
-                description = "receipt",
-            )
-        )
-
-        sut.syncLdkNodePaymentsToActivities({ listOf(received) })
-
-        val first = updates.single() as Activity.Lightning
-        assertEquals(15_000uL, first.v1.value)
-        assertEquals(BUYER, first.v1.contact)
-        rows = listOf(first)
-        cached.value = PrivatePaykitCacheData()
-        profileRemovalStore.withAccess(id) { profileRemovalStore.complete(id) }
-        sut.syncLdkNodePaymentsToActivities({ listOf(received) })
-        assertEquals(BUYER, (updates.last() as Activity.Lightning).v1.contact)
-    }
-
-    @Test
-    fun `profile cleanup preserves accounting without claiming complete contacts`() = coreTest {
-        verifyAccountingWithUnavailableAssociations(cleanupPending = true)
-    }
-
-    @Test
-    fun `unreadable invoice cache preserves accounting and a later valid source can backfill`() = coreTest {
-        verifyAccountingWithUnavailableAssociations(cleanupPending = false)
-    }
-
-    private suspend fun verifyAccountingWithUnavailableAssociations(cleanupPending: Boolean) {
-        whenever(contacts.contactsForPaymentHash(any())).thenReturn(setOf(BUYER))
-        val id = UUID.randomUUID().toString()
-        if (cleanupPending) {
-            profileRemovalStore.withAccess(id) {
-                profileRemovalStore.begin(id)
-                profileRemovalStore.beginLocalCleanup()
-            }
-        } else {
-            whenever(privateCacheStore.data).thenReturn(flowOf(PrivatePaykitCacheData(receiptSourceReadable = false)))
-        }
-        val inbound = payment().copy(kind = PaymentKind.Bolt11("received", "preimage", null, null, "receipt"))
-        val outbound = inbound.copy(id = "sent", direction = PaymentDirection.OUTBOUND)
-        sut.syncLdkNodePaymentsToActivities({ listOf(inbound, outbound) })
-        assertEquals(2, updates.size)
-        val stored = updates.filterIsInstance<Activity.Lightning>()
-        assertTrue(
-            stored.all { it.v1.value == 15_000uL && it.v1.status == PaymentState.SUCCEEDED && it.v1.contact == null }
-        )
-        assertEquals(setOf(PaymentType.RECEIVED, PaymentType.SENT), stored.map { it.v1.txType }.toSet())
-        rows = updates.toList()
-        updates.clear()
-        assertFalse(sut.backfillPaykitContacts())
-        assertTrue(updates.isEmpty())
-        assertEquals(0, activityReads)
-        if (cleanupPending) profileRemovalStore.withAccess(id) { profileRemovalStore.complete(id) }
-        whenever(privateCacheStore.data).thenReturn(flowOf(PrivatePaykitCacheData()))
-        assertTrue(sut.backfillPaykitContacts())
-        assertEquals(BUYER, (updates.single() as Activity.Lightning).v1.contact)
-        assertEquals(1, activityReads)
-    }
-
-    @Test
-    fun `received reserved address keeps its historical contact during pending profile cleanup`() = coreTest {
-        val outputs = listOf(output("wallet-address"))
-        details = mock { on { this.outputs }.thenReturn(outputs) }
-        whenever(reservations.contactPublicKeyForReservedAddress("wallet-address")).thenReturn(BUYER)
-        val id = UUID.randomUUID().toString()
-        profileRemovalStore.withAccess(id) { profileRemovalStore.begin(id) }
-
-        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
-
-        val first = updates.single() as Activity.Onchain
-        assertEquals(15_000uL, first.v1.value)
-        assertEquals(BUYER, first.v1.contact)
-        rows = listOf(first)
-        whenever(reservations.contactPublicKeyForReservedAddress("wallet-address")).thenReturn(null)
-        profileRemovalStore.withAccess(id) { profileRemovalStore.complete(id) }
-        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
-        assertEquals(BUYER, (updates.last() as Activity.Onchain).v1.contact)
-    }
-
-    @Test
     fun `payment sync uses stored outputs for receiving address attribution`() = coreTest {
         val outputs = listOf(output("wallet-address"), output("unrelated-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
@@ -859,7 +579,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
 
         assertEquals(2, updates.size)
         assertTrue(updates.all { (it as Activity.Onchain).v1.contact == BUYER })
-        verify(reservations, never()).contactPublicKeyForReservedAddress(any())
+        verify(reservations, never()).contacts(any())
         verify(contacts, never()).contactsForAddresses(any())
     }
 
@@ -878,7 +598,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
 
         assertEquals(2, updates.size)
         assertTrue(updates.all { (it as Activity.Onchain).v1.contact == null })
-        verify(reservations, never()).contactPublicKeyForReservedAddress(any())
+        verify(reservations, never()).contacts(any())
         verify(contacts, never()).contactsForAddresses(any())
     }
 
@@ -898,6 +618,145 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         assertEquals(txid, (rows.single() as Activity.Onchain).v1.txId)
         verify(lightningService, never()).getTransactionDetails(any(), any())
         verify(lightningService, never()).addressInfosForType(any(), any(), any(), any(), any())
+    }
+
+    @Test
+    fun `payment sync records a payment whose payer can't be read and a later backfill names them`() = coreTest {
+        val outputs = listOf(output("wallet-address"))
+        details = mock { on { this.outputs }.thenReturn(outputs) }
+        whenever(reservations.contacts(any()))
+            .thenThrow(IllegalStateException("derivation unavailable"))
+        sharedAddresses("wallet-address" to BUYER)
+
+        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
+
+        val stored = (updates.single() as Activity.Onchain).v1
+        assertEquals(15_000uL, stored.value)
+        assertEquals("wallet-address", stored.address)
+        assertFalse(stored.confirmed)
+        assertNull(stored.contact)
+
+        rows = updates.toList()
+        updates.clear()
+        reset(reservations)
+        reservedAddress()
+        assertTrue(sut.backfillPaykitContacts())
+        assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
+    }
+
+    @Test
+    fun `payment sync records a lightning payment while the sent requests can't be read`() = coreTest {
+        whenever(requests.receivedPaymentContacts()).thenThrow(IllegalStateException("unreadable"))
+
+        sut.syncLdkNodePaymentsToActivities({ listOf(invoicePayment()) })
+
+        val stored = (updates.single() as Activity.Lightning).v1
+        assertEquals(15_000uL, stored.value)
+        assertNull(stored.contact)
+    }
+
+    @Test
+    fun `payment sync names the payer of a request's invoice unless the user detached them`() = coreTest {
+        whenever(contacts.contactsForPaymentHash("received")).thenReturn(setOf(BUYER))
+
+        sut.syncLdkNodePaymentsToActivities({ listOf(invoicePayment()) })
+        assertEquals(BUYER, (updates.single() as Activity.Lightning).v1.contact)
+
+        updates.clear()
+        cacheData.value = cacheData.value.copy(
+            detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "received")),
+        )
+        sut.syncLdkNodePaymentsToActivities({ listOf(invoicePayment()) })
+        assertNull((updates.single() as Activity.Lightning).v1.contact)
+    }
+
+    @Test
+    fun `payment sync names nobody for a payment this wallet made or that failed`() = coreTest {
+        whenever(contacts.contactsForPaymentHash("received")).thenReturn(setOf(BUYER))
+
+        sut.syncLdkNodePaymentsToActivities({
+            listOf(
+                invoicePayment().copy(direction = PaymentDirection.OUTBOUND),
+                invoicePayment().copy(status = PaymentStatus.FAILED),
+            )
+        })
+
+        assertEquals(2, updates.size)
+        assertTrue(updates.all { (it as Activity.Lightning).v1.contact == null })
+    }
+
+    @Test
+    fun `a request's address the address search doesn't reach is still the receiving address`() = coreTest {
+        whenever(requests.hasRequestAddress("request-address")).thenReturn(true)
+        sharedAddresses("request-address" to BUYER)
+
+        receive("change-address", "request-address")
+
+        val row = (updates.single() as Activity.Onchain).v1
+        assertEquals("request-address", row.address)
+        assertEquals(BUYER, row.contact)
+    }
+
+    @Test
+    fun `an activity keeps the contact it had before the update`() = coreTest {
+        val original = onchain("wallet-address").copy(contact = OTHER_BUYER)
+        rows = listOf(Activity.Onchain(original))
+        val outputs = listOf(output("wallet-address"))
+        details = mock { on { this.outputs }.thenReturn(outputs) }
+        sharedAddresses("wallet-address" to BUYER)
+
+        assertFalse(sut.backfillPaykitContacts())
+        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
+
+        assertEquals(OTHER_BUYER, (updates.single() as Activity.Onchain).v1.contact)
+    }
+
+    @Test
+    fun `an outgoing row written after its payment was reported takes the payee kept for its transaction`() = coreTest {
+        cacheData.value = cacheData.value.copy(paykitPaymentContacts = mapOf("transaction" to BUYER, "sent" to BUYER))
+
+        sut.syncLdkNodePaymentsToActivities({ listOf(payment().copy(direction = PaymentDirection.OUTBOUND)) })
+        sut.createSentOnchainActivityFromSendResult(
+            txid = "SENT",
+            address = "address",
+            amount = 15_000uL,
+            fee = 1uL,
+            feeRate = 1uL,
+            isTransfer = false,
+            channelId = null,
+        )
+
+        assertEquals(listOf<String?>(BUYER, BUYER), updates.map { (it as Activity.Onchain).v1.contact })
+    }
+
+    @Test
+    fun `an outgoing lightning row written after its payment was reported takes the payee kept for it`() = coreTest {
+        cacheData.value = cacheData.value.copy(paykitPaymentContacts = mapOf("sent" to BUYER))
+        val sent = invoicePayment().copy(id = "SENT", direction = PaymentDirection.OUTBOUND)
+
+        sut.syncLdkNodePaymentsToActivities({ listOf(sent) })
+        assertEquals(BUYER, (updates.single() as Activity.Lightning).v1.contact)
+
+        updates.clear()
+        cacheData.value = cacheData.value.copy(
+            detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "SENT")),
+        )
+        sut.syncLdkNodePaymentsToActivities({ listOf(sent) })
+        assertNull((updates.single() as Activity.Lightning).v1.contact)
+    }
+
+    @Test
+    fun `an outgoing row whose contact the user removed stays without it`() = coreTest {
+        val original = onchain().copy(id = "stored-id", txType = PaymentType.SENT)
+        rows = listOf(Activity.Onchain(original))
+        cacheData.value = cacheData.value.copy(
+            paykitPaymentContacts = mapOf("transaction" to BUYER),
+            detachedActivityContacts = setOf(scopedActivityId(original.walletId, original.id)),
+        )
+
+        sut.syncLdkNodePaymentsToActivities({ listOf(payment().copy(direction = PaymentDirection.OUTBOUND)) })
+
+        assertNull((updates.single() as Activity.Onchain).v1.contact)
     }
 
     private suspend fun receive(vararg addresses: String) {
@@ -924,16 +783,26 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         latestUpdateTimestamp = 100uL,
     )
 
-    private fun coreTest(block: suspend () -> Unit) = test {
-        whenever(requestRepo.receivedPaymentContacts).thenReturn(contacts)
-        whenever(reservations.attributionVersion).thenAnswer { reservationVersion.value }
-        whenever(
-            reservations.receiptAssignments()
-        ).thenAnswer { ReceiptAssignments(emptyList(), reservationVersion.value) }
-        whenever(reservations.contactsForReceipt(any(), any())).doSuspendableAnswer {
-            listOfNotNull(reservations.contactPublicKeyForReservedAddress(it.getArgument(0)))
+    private fun invoicePayment() = payment().copy(
+        kind = PaymentKind.Bolt11(
+            hash = "received",
+            preimage = "preimage",
+            secret = null,
+            description = "",
+            bolt11 = null,
+        ),
+    )
+
+    private suspend fun reservedAddress(vararg contacts: String) {
+        whenever(reservations.contacts(any())).thenAnswer {
+            if ("reserved-address" in it.getArgument<Collection<String>>(0)) contacts.toSet() else emptySet()
         }
-        whenever(privateCacheStore.data).thenReturn(flowOf(PrivatePaykitCacheData()))
+    }
+
+    private fun coreTest(block: suspend () -> Unit) = test {
+        whenever(requests.receivedPaymentContacts()).thenReturn(contacts)
+        whenever(reservations.attributionVersion).thenAnswer { reservationVersion.value }
+        reservedAddress()
         whenever(cacheStore.data).thenReturn(cacheData)
         whenever(cacheStore.update(any())).thenAnswer {
             cacheData.value = it.getArgument<(AppCacheData) -> AppCacheData>(0)(cacheData.value)
@@ -954,13 +823,8 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
                     rows
                 }
                 native.`when`<Activity?> { getActivityById(any(), any()) }.thenAnswer { invocation ->
-                    rows.firstOrNull {
-                        when (it) {
-                            is Activity.Onchain -> it.v1.walletId == invocation.arguments[0] &&
-                                it.v1.id == invocation.arguments[1]
-                            is Activity.Lightning -> it.v1.walletId == invocation.arguments[0] &&
-                                it.v1.id == invocation.arguments[1]
-                        }
+                    rows.filterIsInstance<Activity.Onchain>().firstOrNull {
+                        it.v1.walletId == invocation.arguments[0] && it.v1.id == invocation.arguments[1]
                     }
                 }
                 native.`when`<OnchainActivity?> { getActivityByTxId(any(), any()) }.thenAnswer { invocation ->

@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalTime::class)
-
 package to.bitkit.ui.screens.paymentrequests
 
 import androidx.compose.foundation.layout.Box
@@ -7,60 +5,100 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import com.synonym.paykit.PaymentRequestLifecycleState
+import com.synonym.paykit.Amount
+import com.synonym.paykit.RequestId
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.persistentMapOf
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import to.bitkit.ext.nowMillis
+import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
-import to.bitkit.models.PaykitRequestPricing
 import to.bitkit.models.PrimaryDisplay
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.CurrencyState
-import to.bitkit.repositories.PaykitBillingPeriod
-import to.bitkit.repositories.PaykitPaymentRequest
-import to.bitkit.repositories.PaykitPaymentRequestDeliveryStatus
-import to.bitkit.repositories.PaykitPaymentRequestDirection
-import to.bitkit.repositories.PaykitRecurrenceUnit
-import to.bitkit.repositories.PaykitSubscription
-import to.bitkit.repositories.PaykitSubscriptionMetadata
-import to.bitkit.repositories.PaykitSubscriptionRecurrence
+import to.bitkit.services.paykit.LegacyPaykitPayment
+import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.LocalCurrencies
+import to.bitkit.ui.screens.subscriptions.WalletPausedCard
 import to.bitkit.ui.theme.AppThemeSurface
 import java.util.Locale
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
-import kotlin.time.Instant
 
 @ComposeUi
 class PaymentRequestsScreenTest {
+    private companion object {
+        const val PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+        fun incoming(
+            hashByte: Byte = 1,
+            status: PaykitIncomingRequest.Status = PaykitIncomingRequest.Status.PAYABLE,
+        ) = PaykitIncomingRequest(
+            id = RequestId(ByteArray(32), ByteArray(32) { hashByte }),
+            payee = PUBLIC_KEY,
+            amount = Amount("btc", "0.00025"),
+            note = "Dinner",
+            createdAtMs = 0L,
+            expiresAtMs = null,
+            status = status,
+            manualOnly = false,
+        )
+
+        fun sent(id: String, status: PaykitSentRequest.Status) = PaykitSentRequest(
+            id = id,
+            payer = PUBLIC_KEY,
+            sats = 10_000uL,
+            note = "Lunch",
+            createdAtMs = nowMillis(),
+            status = status,
+        )
+
+        fun card(amount: PaykitAmount) =
+            PaymentRequestItem.from(incoming(status = PaykitIncomingRequest.Status.DECLINED)).copy(amount = amount)
+
+        fun loaded(
+            incoming: List<PaykitIncomingRequest> = emptyList(),
+            sent: List<PaykitSentRequest> = emptyList(),
+        ) = PaymentRequestsUiState(
+            incoming = persistentListOf(*incoming.toTypedArray()),
+            sent = persistentListOf(*sent.toTypedArray()),
+            hasLoaded = true,
+            loadedAtMs = nowMillis(),
+        )
+    }
+
     private val originalLocale = Locale.getDefault()
 
     @get:Rule
@@ -77,207 +115,176 @@ class PaymentRequestsScreenTest {
     }
 
     @Test
-    fun detailsDisablePayWhilePreparationIsPending() {
-        val isPreparing = mutableStateOf(false)
-        val request = request()
-        composeTestRule.setContent {
-            PaymentRequestsTestSurface {
-                IncomingPaymentRequestDetailsContent(
-                    request = request,
-                    contact = PubkyProfile.placeholder(request.counterparty),
-                    isPending = true,
-                    isPreparing = isPreparing.value,
-                    onBack = {},
-                    onPay = {},
-                    onDismiss = { Result.success(Unit) },
-                )
-            }
-        }
+    fun detailsOfAPayableRequestOfferPayWithTheTagsAndDismiss() {
+        val request = incoming()
+        var paid: Pair<PaykitIncomingRequest, ImmutableList<String>>? = null
+        var dismissed: PaykitIncomingRequest? = null
+        setDetails(
+            PaymentRequestItem.from(request),
+            onPay = { payable, tags -> paid = payable to tags },
+            onDismiss = { dismissed = it },
+        )
 
-        composeTestRule.onNodeWithTag("PaymentRequestDetailsPay").assertIsEnabled()
-        composeTestRule.runOnIdle { isPreparing.value = true }
-        composeTestRule.onNodeWithTag("PaymentRequestDetailsPay").assertIsNotEnabled()
-        composeTestRule.runOnIdle { isPreparing.value = false }
-        composeTestRule.onNodeWithTag("PaymentRequestDetailsPay").assertIsEnabled()
+        composeTestRule.onNodeWithTag("PaymentRequestDetailsStatus").assertTextEquals("Waiting for payment")
+        composeTestRule.onNodeWithTag("PaymentRequestDetailsPay").performClick()
+        composeTestRule.onNodeWithTag("PaymentRequestDetailsDismiss").performClick()
+        composeTestRule.runOnIdle {
+            assertEquals(request to persistentListOf(), paid)
+            assertEquals(request, dismissed)
+        }
     }
 
     @Test
-    fun detailsOfARequestAnAllowanceHandlesShowItWaitingWithoutActions() {
-        val request = request()
-        composeTestRule.setContent {
-            PaymentRequestsTestSurface {
-                IncomingPaymentRequestDetailsContent(
-                    request = request,
-                    contact = PubkyProfile.placeholder(request.counterparty),
-                    isPending = false,
-                    isStatusPending = true,
-                    isPreparing = false,
-                    onBack = {},
-                    onPay = {},
-                    onDismiss = { Result.success(Unit) },
-                )
-            }
-        }
+    fun detailsDisablePayWhileDismissing() {
+        setDetails(PaymentRequestItem.from(incoming(), isBusy = true))
 
-        composeTestRule.onNodeWithTag("PaymentRequestDetailsStatus").assertTextEquals("Waiting for payment")
+        composeTestRule.onNodeWithTag("PaymentRequestDetailsPay").assertIsNotEnabled()
+    }
+
+    @Test
+    fun detailsOfARequestAnotherAppHandlesShowItPendingWithoutActions() {
+        setDetails(PaymentRequestItem.from(incoming(status = PaykitIncomingRequest.Status.HANDLED_ELSEWHERE)))
+
+        composeTestRule.onNodeWithTag("PaymentRequestDetailsStatus").assertTextEquals("pending")
         composeTestRule.onNodeWithTag("PaymentRequestDetailsPay").assertDoesNotExist()
     }
 
     @Test
     fun queueShowsIncomingRequestAndSeeAllAction() {
-        val request = request(id = "incoming")
+        val request = incoming()
+        val tag = request.id.requestHash.toHex()
+        setQueue(PaymentRequestItem.from(request))
 
-        composeTestRule.setContent {
-            PaymentRequestsTestSurface {
-                PaymentRequestsSheetContent(
-                    requests = persistentListOf(request),
-                    contacts = persistentListOf(),
-                    subscriptions = persistentListOf(),
-                    dismissingRequestIds = persistentSetOf(),
-                    onNotNow = {},
-                    onSeeAll = {},
-                    onPay = {},
-                    onDismiss = { Result.success(Unit) },
-                    onDetails = {},
-                )
-            }
-        }
-
-        composeTestRule.onNodeWithTag("PaymentRequestRow-incoming").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestRow-$tag").assertIsDisplayed()
         composeTestRule.onNodeWithTag("MoneyPrimary").assertIsDisplayed()
         composeTestRule.onNodeWithTag("MoneySecondary").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestsSeeAll").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("PaymentRequestDismiss-incoming").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("PaymentRequestPay-incoming").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestDismiss-$tag").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestPay-$tag").assertIsDisplayed()
         composeTestRule.onNodeWithText("Dismiss").assertIsDisplayed()
     }
 
     @Test
     fun queueDisablesActionsWhileRequestIsDismissing() {
-        val request = request(id = "dismissing")
-
-        composeTestRule.setContent {
-            PaymentRequestsTestSurface {
-                PaymentRequestsSheetContent(
-                    requests = persistentListOf(request),
-                    contacts = persistentListOf(),
-                    subscriptions = persistentListOf(),
-                    dismissingRequestIds = persistentSetOf(request.id),
-                    onNotNow = {},
-                    onSeeAll = {},
-                    onPay = {},
-                    onDismiss = { Result.success(Unit) },
-                    onDetails = {},
-                )
-            }
-        }
+        setQueue(PaymentRequestItem.from(incoming(), isBusy = true))
 
         composeTestRule.onNodeWithText("Dismiss").assertDoesNotExist()
         composeTestRule.onNodeWithText("Pay").assertIsNotEnabled()
     }
 
     @Test
-    fun recurringQueueCardShowsProviderThenSubscriptionName() {
-        val contact = PubkyProfile.forDisplay(request().counterparty, "Coffee House", imageUrl = null)
-        val subscription = subscription(note = "Weekly coffee")
-        val recurringRequest = request(id = subscription.paymentRequestId).copy(
-            lifecycleState = PaymentRequestLifecycleState.ACTIVE_RECURRING,
-            billingPeriod = PaykitBillingPeriod(
-                startsAt = Instant.parse("2027-01-15T08:00:00Z"),
-                endsAt = Instant.parse("2027-01-22T08:00:00Z"),
-            ),
+    fun aListThatNeverLoadedWhileAnotherPhoneGoesOnStillShowsTheCard() {
+        setContent(PaymentRequestsUiState(), walletPausedCard = { WalletPausedCard(false, onClickUseThisPhone = {}) })
+
+        composeTestRule.onNodeWithText("Payments paused on this phone").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Use This Phone").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestsLoading").assertIsDisplayed()
+    }
+
+    @Test
+    fun payableIncomingRequestOffersPayAndDismiss() {
+        val request = incoming()
+        val tag = request.id.requestHash.toHex()
+        var paid: PaykitIncomingRequest? = null
+        var dismissed: PaykitIncomingRequest? = null
+        var opened: String? = null
+        setContent(
+            loaded(incoming = listOf(request)),
+            onPay = { paid = it },
+            onDismiss = { dismissed = it },
+            onDetails = { opened = it },
         )
 
-        composeTestRule.setContent {
-            PaymentRequestsTestSurface {
-                PaymentRequestsSheetContent(
-                    requests = persistentListOf(recurringRequest),
-                    contacts = persistentListOf(contact),
-                    subscriptions = persistentListOf(subscription),
-                    dismissingRequestIds = persistentSetOf(),
-                    onNotNow = {},
-                    onSeeAll = {},
-                    onPay = {},
-                    onDismiss = { Result.success(Unit) },
-                    onDetails = {},
-                )
-            }
+        composeTestRule.onNodeWithText("PAYMENT REQUESTS").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestPay-$tag").performClick()
+        composeTestRule.onNodeWithTag("PaymentRequestDismiss-$tag").performClick()
+        composeTestRule.onNodeWithText("Dinner").performClick()
+        composeTestRule.runOnIdle {
+            assertEquals(request, paid)
+            assertEquals(request, dismissed)
+            assertEquals(request.key, opened)
         }
-
-        composeTestRule.onNodeWithText("Coffee House").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Weekly coffee").assertIsDisplayed()
     }
 
     @Test
     fun historyGroupsCompletedRequestsAndKeepsActiveOutgoingRequests() {
-        val now = Clock.System.now()
-        val accepted = request(id = "accepted").copy(
-            createdAt = now,
-            lifecycleState = PaymentRequestLifecycleState.ACCEPTED,
-        )
-        val outgoing = request(id = "outgoing").copy(
-            createdAt = now,
-            direction = PaykitPaymentRequestDirection.Outgoing,
-            deliveryStatus = PaykitPaymentRequestDeliveryStatus.Sent,
+        setContent(
+            loaded(
+                incoming = listOf(incoming(status = PaykitIncomingRequest.Status.PAID)),
+                sent = listOf(
+                    sent("active", PaykitSentRequest.Status.REQUESTED),
+                    sent("done", PaykitSentRequest.Status.DECLINED),
+                ),
+            ),
         )
 
-        composeTestRule.setContent {
-            PaymentRequestsTestSurface {
-                PaymentRequestsContent(
-                    requests = persistentListOf(outgoing, accepted),
-                    pending = persistentListOf(),
-                    contacts = persistentListOf(),
-                    subscriptions = persistentListOf(),
-                    dismissingRequestIds = persistentSetOf(),
-                    onBack = {},
-                    onRequestPayment = {},
-                    onPay = {},
-                    onDismiss = { Result.success(Unit) },
-                    onDetails = {},
-                )
-            }
-        }
-
-        composeTestRule.onNodeWithTag("PaymentRequestRow-accepted").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("PaymentRequestRow-outgoing").assertIsDisplayed()
-        composeTestRule.onNode(
-            hasText("pending") and hasAnyAncestor(hasTestTag("PaymentRequestRow-outgoing"))
-        ).assertIsDisplayed()
-        composeTestRule.onNode(
-            hasText("pending") and hasAnyAncestor(hasTestTag("PaymentRequestRow-accepted"))
-        ).assertIsDisplayed()
         composeTestRule.onNodeWithText("PAYMENT REQUESTS").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("pending") and hasAnyAncestor(hasTestTag("PaymentRequestRow-active"))
+        ).assertIsDisplayed()
         composeTestRule.onNodeWithText("TODAY").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Rejected") and hasAnyAncestor(hasTestTag("PaymentRequestRow-done"))
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithText("EARLIER").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestCreate").assertIsDisplayed()
     }
 
     @Test
-    fun unpaidHistoryKeepsPrimaryFiatAmountAndShowsLifecycleStatus() {
-        val accepted = request(id = "accepted").copy(
-            createdAt = Clock.System.now(),
-            lifecycleState = PaymentRequestLifecycleState.ACCEPTED,
-        )
+    fun rowsAddedAboveTheTopOfTheListShow() {
+        val older = List(20) { sent("old-$it", PaykitSentRequest.Status.DECLINED).copy(createdAtMs = 0L) }
+        val withNewer = older + sent("new", PaykitSentRequest.Status.DECLINED)
+        val uiState = mutableStateOf(loaded(sent = older))
+        setChangingContent(uiState)
+        composeTestRule.onNodeWithText("EARLIER").assertIsDisplayed()
 
-        composeTestRule.setContent {
-            PaymentRequestsTestSurface(CurrencyState(primaryDisplay = PrimaryDisplay.FIAT)) {
-                PaymentRequestsContent(
-                    requests = persistentListOf(accepted),
-                    pending = persistentListOf(),
-                    contacts = persistentListOf(),
-                    subscriptions = persistentListOf(),
-                    dismissingRequestIds = persistentSetOf(),
-                    onBack = {},
-                    onRequestPayment = {},
-                    onPay = {},
-                    onDismiss = { Result.success(Unit) },
-                    onDetails = {},
-                )
-            }
+        composeTestRule.runOnIdle { uiState.value = loaded(sent = withNewer) }
+
+        composeTestRule.onNodeWithText("TODAY").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestRow-new").assertIsDisplayed()
+
+        composeTestRule.runOnIdle { uiState.value = loaded(incoming = listOf(incoming()), sent = withNewer) }
+
+        composeTestRule.onNodeWithText("PAYMENT REQUESTS").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Dinner").assertIsDisplayed()
+    }
+
+    @Test
+    fun rowsAddedAboveLeaveAScrolledListInItsPlace() {
+        val older = List(20) { sent("old-$it", PaykitSentRequest.Status.DECLINED).copy(createdAtMs = 0L) }
+        val uiState = mutableStateOf(loaded(sent = older))
+        setChangingContent(uiState)
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(5)
+        val row = composeTestRule.onNodeWithTag("PaymentRequestRow-old-5").assertIsDisplayed()
+        val top = row.getUnclippedBoundsInRoot().top
+
+        composeTestRule.runOnIdle {
+            uiState.value = loaded(sent = older + sent("new", PaykitSentRequest.Status.DECLINED))
         }
+
+        row.assertIsDisplayed()
+        assertEquals(top, row.getUnclippedBoundsInRoot().top)
+    }
+
+    @Test
+    fun aPaymentOfAnOlderVersionOpensItsDetails() {
+        val payment = LegacyPaykitPayment(PUBLIC_KEY, "0.00017", "btc", 0L, LegacyPaykitPayment.Kind.PAID, "Coffee")
+        var opened: String? = null
+        setContent(loaded().copy(legacyPayments = persistentMapOf("old" to payment)), onDetails = { opened = it })
+
+        composeTestRule.onNodeWithText("Coffee").performClick()
+
+        composeTestRule.runOnIdle { assertEquals("old", opened) }
+    }
+
+    @Test
+    fun unpaidHistoryKeepsPrimaryFiatAmountAndShowsLifecycleStatus() {
+        val request = incoming(status = PaykitIncomingRequest.Status.HANDLED_ELSEWHERE)
+        setContent(loaded(incoming = listOf(request)), currencies = CurrencyState(primaryDisplay = PrimaryDisplay.FIAT))
 
         composeTestRule.onNodeWithTag("MoneyPrimary").assertTextContains("$", substring = true)
         composeTestRule.onNode(
-            hasText("pending") and hasAnyAncestor(hasTestTag("PaymentRequestRow-accepted"))
+            hasText("pending") and hasAnyAncestor(hasTestTag("PaymentRequestRow-${request.id.requestHash.toHex()}"))
         ).assertIsDisplayed()
     }
 
@@ -299,29 +306,16 @@ class PaymentRequestsScreenTest {
 
     @Test
     fun emptyHistoryMatchesPaymentRequestsEmptyState() {
-        composeTestRule.setContent {
-            PaymentRequestsTestSurface {
-                PaymentRequestsContent(
-                    requests = persistentListOf(),
-                    pending = persistentListOf(),
-                    contacts = persistentListOf(),
-                    subscriptions = persistentListOf(),
-                    dismissingRequestIds = persistentSetOf(),
-                    onBack = {},
-                    onRequestPayment = {},
-                    onPay = {},
-                    onDismiss = { Result.success(Unit) },
-                    onDetails = {},
-                )
-            }
-        }
+        var requested = false
+        setContent(loaded(), onRequestPayment = { requested = true })
 
         composeTestRule.onNodeWithText("NO PAYMENT\nHISTORY").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestsEmptyIllustration").assertIsDisplayed()
         composeTestRule.onNodeWithText(
             "You have not made any payments to providers and don’t have any payment requests yet."
         ).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("PaymentRequestCreate").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestCreate").performClick()
+        composeTestRule.runOnIdle { assertTrue(requested) }
     }
 
     @Test
@@ -335,9 +329,9 @@ class PaymentRequestsScreenTest {
                 CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale.value)) {
                     Box(Modifier.width(320.dp).padding(horizontal = 16.dp)) {
                         PaymentRequestCard(
-                            request = request().copy(amount = PaykitAmount(asset.value, 1_647u)),
-                            contact = PubkyProfile.forDisplay(request().counterparty, "Maria", imageUrl = null),
-                            fiatStatus = status,
+                            request = card(PaykitAmount(asset.value, 1_647u)),
+                            contact = PubkyProfile.forDisplay(PUBLIC_KEY, "Maria", imageUrl = null),
+                            amountStatus = status,
                         )
                     }
                 }
@@ -371,10 +365,10 @@ class PaymentRequestsScreenTest {
             PaymentRequestsTestSurface {
                 Box(Modifier.width(width.value).padding(horizontal = 16.dp)) {
                     PaymentRequestCard(
-                        request = request().copy(amount = PaykitAmount(PaykitAsset.USDT, 1_647u)),
-                        contact = PubkyProfile.forDisplay(request().counterparty, name, imageUrl = null),
-                        compactSubtitle = "09:41",
-                        fiatStatus = status,
+                        request = card(PaykitAmount(PaykitAsset.USDT, 1_647u)),
+                        contact = PubkyProfile.forDisplay(PUBLIC_KEY, name, imageUrl = null),
+                        subtitle = "09:41",
+                        amountStatus = status,
                     )
                 }
             }
@@ -399,9 +393,9 @@ class PaymentRequestsScreenTest {
                 CompositionLocalProvider(LocalDensity provides Density(density.density, 1.3f)) {
                     Box(Modifier.width(375.dp).padding(horizontal = 16.dp)) {
                         PaymentRequestCard(
-                            request = request().copy(amount = PaykitAmount(PaykitAsset.USD, 200u)),
-                            contact = PubkyProfile.forDisplay(request().counterparty, name, imageUrl = null),
-                            fiatStatus = "Pending",
+                            request = card(PaykitAmount(PaykitAsset.USD, 200u)),
+                            contact = PubkyProfile.forDisplay(PUBLIC_KEY, name, imageUrl = null),
+                            amountStatus = "Pending",
                         )
                     }
                 }
@@ -425,8 +419,8 @@ class PaymentRequestsScreenTest {
                 CompositionLocalProvider(LocalDensity provides Density(density.density, 1.3f)) {
                     Box(Modifier.width(320.dp).padding(horizontal = 16.dp)) {
                         PaymentRequestCard(
-                            request = request().copy(amount = PaykitAmount(asset.value, 1_000_000u)),
-                            contact = PubkyProfile.forDisplay(request().counterparty, "Alice", imageUrl = null),
+                            request = card(PaykitAmount(asset.value, 1_000_000u)),
+                            contact = PubkyProfile.forDisplay(PUBLIC_KEY, "Alice", imageUrl = null),
                         )
                     }
                 }
@@ -453,9 +447,9 @@ class PaymentRequestsScreenTest {
                 CompositionLocalProvider(LocalDensity provides Density(density.density, 1.3f)) {
                     Box(Modifier.width(360.dp)) {
                         PaymentRequestCard(
-                            request = request().copy(amount = PaykitAmount(PaykitAsset.BTC, 5_000u)),
-                            contact = PubkyProfile.forDisplay(request().counterparty, "Alice", imageUrl = null),
-                            fiatStatus = status,
+                            request = card(PaykitAmount(PaykitAsset.BTC, 5_000u)),
+                            contact = PubkyProfile.forDisplay(PUBLIC_KEY, "Alice", imageUrl = null),
+                            amountStatus = status,
                         )
                     }
                 }
@@ -476,63 +470,77 @@ class PaymentRequestsScreenTest {
         assertTrue(layouts.first().layoutInput.style.fontSize == layouts.last().layoutInput.style.fontSize)
     }
 
-    private fun setOutgoingRequestContent(primaryDisplay: PrimaryDisplay) {
-        val outgoing = request(id = "outgoing").copy(
-            createdAt = Clock.System.now(),
-            direction = PaykitPaymentRequestDirection.Outgoing,
-            deliveryStatus = PaykitPaymentRequestDeliveryStatus.Sent,
-        )
+    private fun setOutgoingRequestContent(primaryDisplay: PrimaryDisplay) = setContent(
+        loaded(sent = listOf(sent("outgoing", PaykitSentRequest.Status.REQUESTED))),
+        currencies = CurrencyState(primaryDisplay = primaryDisplay),
+    )
 
-        composeTestRule.setContent {
-            PaymentRequestsTestSurface(CurrencyState(primaryDisplay = primaryDisplay)) {
-                PaymentRequestsContent(
-                    requests = persistentListOf(outgoing),
-                    pending = persistentListOf(),
-                    contacts = persistentListOf(),
-                    subscriptions = persistentListOf(),
-                    dismissingRequestIds = persistentSetOf(),
-                    onBack = {},
-                    onRequestPayment = {},
-                    onPay = {},
-                    onDismiss = { Result.success(Unit) },
-                    onDetails = {},
-                )
-            }
+    private fun setQueue(request: PaymentRequestItem) = composeTestRule.setContent {
+        PaymentRequestsTestSurface {
+            PaymentRequestsSheetContent(
+                requests = persistentListOf(request),
+                contacts = persistentListOf(),
+                onNotNow = {},
+                onSeeAll = {},
+                onPay = {},
+                onDismiss = {},
+                onDetails = {},
+            )
         }
     }
 
-    private fun request(id: String = "request") = PaykitPaymentRequest(
-        paymentRequestId = id,
-        counterparty = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
-        amount = PaykitAmount(PaykitAsset.BTC, 25_000uL),
-        paymentReference = "reference-$id",
-        note = "Dinner",
-        createdAt = Instant.parse("2027-01-15T08:00:00Z"),
-        expiresAt = null,
-        acceptedPaymentEndpointIdentifiers = listOf("btc-lightning-bolt11"),
-    )
+    private fun setDetails(
+        request: PaymentRequestItem,
+        onPay: (PaykitIncomingRequest, ImmutableList<String>) -> Unit = { _, _ -> },
+        onDismiss: (PaykitIncomingRequest) -> Unit = {},
+    ) = composeTestRule.setContent {
+        PaymentRequestsTestSurface {
+            IncomingPaymentRequestDetailsContent(
+                request = request,
+                contact = PubkyProfile.placeholder(PUBLIC_KEY),
+                onBack = {},
+                onPay = onPay,
+                onDismiss = onDismiss,
+            )
+        }
+    }
 
-    private fun subscription(note: String) = PaykitSubscription(
-        paymentRequestId = "subscription",
-        counterparty = request().counterparty,
-        amount = PaykitAmount(PaykitAsset.BTC, 25_000uL),
-        paymentReference = "invoice",
-        pricing = PaykitRequestPricing(),
-        note = note,
-        createdAt = Instant.parse("2027-01-15T08:00:00Z"),
-        proposalExpiresAt = null,
-        recurrence = PaykitSubscriptionRecurrence(
-            every = 1,
-            unit = PaykitRecurrenceUnit.Week,
-            startsAt = Instant.parse("2027-01-15T08:00:00Z"),
-            anchor = Instant.parse("2027-01-15T08:00:00Z"),
-            endsAt = null,
-        ),
-        metadata = PaykitSubscriptionMetadata(description = null, benefits = emptyList()),
-        acceptedPaymentEndpointIdentifiers = listOf("btc-lightning-bolt11"),
-        lifecycleState = PaymentRequestLifecycleState.ACTIVE_RECURRING,
-        paidPeriods = emptyList(),
-    )
+    private fun setContent(
+        uiState: PaymentRequestsUiState,
+        currencies: CurrencyState = CurrencyState(),
+        onPay: (PaykitIncomingRequest) -> Unit = {},
+        onDismiss: (PaykitIncomingRequest) -> Unit = {},
+        onRequestPayment: () -> Unit = {},
+        onDetails: (String) -> Unit = {},
+        walletPausedCard: (@Composable () -> Unit)? = null,
+    ) = composeTestRule.setContent {
+        PaymentRequestsTestSurface(currencies) {
+            PaymentRequestsContent(
+                uiState = uiState,
+                contacts = persistentListOf(),
+                onBack = {},
+                onPay = onPay,
+                onDismiss = onDismiss,
+                onRequestPayment = onRequestPayment,
+                onDetails = onDetails,
+                walletPausedCard = walletPausedCard,
+            )
+        }
+    }
+
+    private fun setChangingContent(uiState: State<PaymentRequestsUiState>) = composeTestRule.setContent {
+        PaymentRequestsTestSurface {
+            PaymentRequestsContent(
+                uiState = uiState.value,
+                contacts = persistentListOf(),
+                onBack = {},
+                onPay = {},
+                onDismiss = {},
+                onRequestPayment = {},
+                onDetails = {},
+            )
+        }
+    }
 }
 
 @Composable

@@ -44,7 +44,6 @@ import to.bitkit.models.PaykitAsset
 import to.bitkit.models.USat
 import to.bitkit.models.safe
 import to.bitkit.repositories.CurrencyRepo
-import to.bitkit.repositories.PaykitPaymentRequestError
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.UsdtSelfSendError
@@ -57,8 +56,10 @@ import to.bitkit.repositories.paykitRate
 import to.bitkit.repositories.satsToUsdt
 import to.bitkit.repositories.usdtToSats
 import to.bitkit.utils.Logger
+import to.bitkit.viewmodels.PaykitPaymentChangedError
+import to.bitkit.viewmodels.PaykitPaymentRefusedError
+import to.bitkit.viewmodels.PaykitRefusal
 import to.bitkit.viewmodels.SanityWarning
-import to.bitkit.viewmodels.SendUiState
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 
@@ -122,9 +123,6 @@ class UsdtViewModel @Inject constructor(
             field = value
         }
     private var requiresPaymentContext = false
-
-    /** The contact's payment under review, kept while another screen covers the review. */
-    var reviewedSend: SendUiState? = null
     private val _state = MutableStateFlow(UsdtSendState())
     private var maximumQuote: UsdtQuote? = null
     private var preparedQuote: PreparedQuote? = null
@@ -737,7 +735,9 @@ class UsdtViewModel @Inject constructor(
             // A payment from Spending whose outcome is unknown may already pay this recipient.
             sparkRepo.heldUsdtSend(quote.recipient)?.let { throw it }
             val payment = sendPayment
-            if (requiresPaymentContext && payment == null) throw PaykitPaymentRequestError.RequestUnavailable
+            if (requiresPaymentContext && payment == null) {
+                throw PaykitPaymentRefusedError(PaykitRefusal.UNAVAILABLE.description(isRequest = true))
+            }
             if (payment != null) payment(quote) else repo.send(quote).getOrThrow()
         }
             .onSuccess {
@@ -745,6 +745,11 @@ class UsdtViewModel @Inject constructor(
             }
             .onFailure { error ->
                 Logger.warn("Failed to send USDT with '${error.javaClass.simpleName}'", context = TAG)
+                if (error is PaykitPaymentChangedError) {
+                    // Where the payment goes now needs its own quote and swipe. A review on its way out needs none.
+                    _state.update { it.reset(busy = error.leavesReview) }
+                    return@launch
+                }
                 val transfer = wallet.value.transfers.firstOrNull { it.id == quote.id }
                 val recorded = transfer != null
                 submissionFailureGeneration = repo.recoveryGeneration
@@ -856,8 +861,7 @@ internal val UsdtSpendingPayment.isSettled: Boolean
 internal fun Throwable.messageResource(): Int = when (this) {
     is UsdtSpendingError -> messageResource()
     is PaykitAmountError -> messageResource()
-    is PaykitPaymentRequestError.RequestExpired -> R.string.wallet__payment_request_expired
-    is PaykitPaymentRequestError -> R.string.wallet__payment_request_unavailable
+    is PaykitPaymentRefusedError -> description
     is UsdtSelfSendError -> R.string.usdt__error_self_send
     is UsdtException.NotConfigured -> R.string.usdt__error_configuration
     is UsdtException.InvalidAmount -> R.string.usdt__error_amount

@@ -5,18 +5,11 @@ import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.withContext
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
@@ -31,51 +24,37 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
-import to.bitkit.repositories.PaykitPaymentRequestRepo
-import to.bitkit.repositories.PaykitPaymentRequestTarget
-import to.bitkit.repositories.PaykitPaymentRequestTargetCheck
-import to.bitkit.repositories.PrivatePaykitRepo
+import to.bitkit.repositories.PaykitRequestTargetsRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
-import to.bitkit.repositories.PublicPaykitPaymentResult
+import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertTrue
-import kotlin.time.Clock
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContactDetailViewModelTest : BaseUnitTest() {
     companion object {
         private const val TEST_PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        private const val CANONICAL_PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
     }
 
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
-    private val privatePaykitRepo: PrivatePaykitRepo = mock()
-    private val paykitPaymentRequestRepo: PaykitPaymentRequestRepo = mock()
-    private var now = Instant.fromEpochSeconds(1_800_000_000)
-    private val clock = object : Clock {
-        override fun now() = now
-    }
+    private val requestTargetsRepo: PaykitRequestTargetsRepo = mock()
     private val signIn = PubkySignIn(publicKey = "pubkyowner", generation = 0)
-    private val eligibleTargets = MutableStateFlow<List<PaykitPaymentRequestTarget>>(emptyList())
-    private val target = PaykitPaymentRequestTarget(TEST_PUBLIC_KEY)
-    private val openedPayment = PublicPaykitPaymentResult.Opened(
-        paymentRequest = "bitcoin:bcrt1qtest",
-        privatePaymentContext = null,
-    )
+    private val signInFlow = MutableStateFlow<PubkySignIn?>(signIn)
+    private val isRingWalletPending = MutableStateFlow(false)
 
     @Test
     fun `deleting contact emits deleted effect`() = test {
         whenever(context.getString(any())).thenReturn("")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY)).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn)).thenReturn(Result.success(Unit))
         val sut = createSut()
         advanceUntilIdle()
 
@@ -86,10 +65,345 @@ class ContactDetailViewModelTest : BaseUnitTest() {
             sut.deleteContact()
             advanceUntilIdle()
 
-            verify(pubkyRepo).removeContact(TEST_PUBLIC_KEY)
+            verify(pubkyRepo).removeContact(TEST_PUBLIC_KEY, signIn)
             assertFalse(sut.uiState.value.showDeleteDialog)
             assertEquals(ContactDetailEffect.ContactDeleted, awaitItem())
         }
+    }
+
+    @Test
+    fun `a contact can be asked and paid once the wallet of a ring identity opened`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val sut = createSut()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isWalletReady)
+
+        isRingWalletPending.value = true
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isWalletReady)
+
+        isRingWalletPending.value = false
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isWalletReady)
+    }
+
+    @Test
+    fun `pay offers nothing until the wallet of a ring identity opened`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).thenReturn(true)
+        isRingWalletPending.value = true
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.onClickPay()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isPayLoading)
+        assertFalse(sut.uiState.value.showRequestOrPaySheet)
+        verify(requestTargetsRepo, never()).canRequest(any())
+
+        isRingWalletPending.value = false
+        advanceUntilIdle()
+        sut.onClickPay()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.showRequestOrPaySheet)
+    }
+
+    @Test
+    fun `an open request or pay sheet and a check under way end with a wallet that is not ready`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val check = CompletableDeferred<Boolean>()
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).doSuspendableAnswer { check.await() }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.effects.test {
+            sut.onClickPay()
+            runCurrent()
+            isRingWalletPending.value = true
+            check.complete(false)
+            advanceUntilIdle()
+            assertFalse(sut.uiState.value.isPayLoading)
+            expectNoEvents()
+        }
+
+        isRingWalletPending.value = false
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).thenReturn(true)
+        advanceUntilIdle()
+        sut.onClickPay()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.showRequestOrPaySheet)
+        isRingWalletPending.value = true
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.showRequestOrPaySheet)
+    }
+
+    @Test
+    fun `pay tap shows request or pay sheet for an eligible contact`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val check = CompletableDeferred<Boolean>()
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).doSuspendableAnswer { check.await() }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.onClickPay()
+        sut.onClickPay()
+        runCurrent()
+        assertTrue(sut.uiState.value.isPayLoading)
+        assertFalse(sut.uiState.value.showRequestOrPaySheet)
+        check.complete(true)
+        advanceUntilIdle()
+
+        verify(requestTargetsRepo).canRequest(TEST_PUBLIC_KEY)
+        assertFalse(sut.uiState.value.isPayLoading)
+        assertTrue(sut.uiState.value.showRequestOrPaySheet)
+        sut.dismissRequestOrPaySheet()
+        assertFalse(sut.uiState.value.showRequestOrPaySheet)
+    }
+
+    @Test
+    fun `pay tap opens payment when the contact cannot receive requests`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).thenReturn(false)
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.effects.test {
+            sut.onClickPay()
+            advanceUntilIdle()
+
+            assertEquals(ContactDetailEffect.OpenPayment(TEST_PUBLIC_KEY), awaitItem())
+            assertFalse(sut.uiState.value.isPayLoading)
+            assertFalse(sut.uiState.value.showRequestOrPaySheet)
+        }
+    }
+
+    @Test
+    fun `leaving the screen while its request check runs opens nothing later`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        for (canRequest in listOf(true, false)) {
+            val check = CompletableDeferred<Boolean>()
+            whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).doSuspendableAnswer { check.await() }
+            val sut = createSut()
+            advanceUntilIdle()
+
+            sut.effects.test {
+                sut.onClickPay()
+                runCurrent()
+                sut.dismissRequestOrPaySheet()
+                assertFalse(sut.uiState.value.isPayLoading)
+                check.complete(canRequest)
+                advanceUntilIdle()
+
+                assertFalse(sut.uiState.value.showRequestOrPaySheet)
+                expectNoEvents()
+            }
+        }
+    }
+
+    @Test
+    fun `pay tap offers both when the check takes too long`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.onClickPay()
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isPayLoading)
+        assertTrue(sut.uiState.value.showRequestOrPaySheet)
+    }
+
+    @Test
+    fun `a second delete tap while deleting deletes once`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val removal = CompletableDeferred<Result<Unit>>()
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn)).doSuspendableAnswer { removal.await() }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.deleteContact()
+        sut.deleteContact()
+        removal.complete(Result.success(Unit))
+        advanceUntilIdle()
+
+        verify(pubkyRepo, times(1)).removeContact(TEST_PUBLIC_KEY, signIn)
+    }
+
+    @Test
+    fun `a deletion a sign-out stops ends quietly`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.effects.test {
+            sut.deleteContact()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertFalse(sut.uiState.value.isLoading)
+        assertTrue(toasts.isEmpty())
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a contact an active subscription keeps says to end it first`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.contacts__delete_active_subscription)).thenReturn("End it first")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn))
+            .thenReturn(Result.failure(PubkyContactError.ActiveSubscription()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        assertEquals(listOf("End it first"), toasts.map { it.title })
+        assertFalse(sut.uiState.value.isLoading)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a delete belongs to the sign-in the contact loaded under`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(eq(TEST_PUBLIC_KEY), any())).thenReturn(Result.success(Unit))
+        val sut = createSut()
+        advanceUntilIdle()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 1))
+
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).removeContact(TEST_PUBLIC_KEY, signIn)
+    }
+
+    @Test
+    fun `a relaunch onto the screen deletes under the sign-in it restores`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(pubkyRepo.signIn).thenReturn(signInFlow)
+        whenever(pubkyRepo.isRingWalletPending()).thenReturn(isRingWalletPending)
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn.takeIf { initialized.isCompleted } }
+        whenever(pubkyRepo.loadContacts()).doSuspendableAnswer { contacts.value = listOf(createContact()) }
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn)).thenReturn(Result.success(Unit))
+        val sut = ContactDetailViewModel(
+            context = context,
+            pubkyRepo = pubkyRepo,
+            requestTargetsRepo = requestTargetsRepo,
+            savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
+        )
+        runCurrent()
+        initialized.complete(Unit)
+        advanceUntilIdle()
+
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).removeContact(TEST_PUBLIC_KEY, signIn)
+    }
+
+    @Test
+    fun `a contact loaded across a sign-in change is never deleted`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(pubkyRepo.signIn).thenReturn(signInFlow)
+        whenever(pubkyRepo.isRingWalletPending()).thenReturn(isRingWalletPending)
+        var current: PubkySignIn? = signIn
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { current }
+        whenever(pubkyRepo.loadContacts()).doSuspendableAnswer {
+            current = PubkySignIn(publicKey = "pubkyother", generation = 1)
+            contacts.value = listOf(createContact().copy(tags = listOf("next identity's tag")))
+        }
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY))
+            .thenReturn(Result.failure(ContactDetailTestError("offline")))
+        val sut = ContactDetailViewModel(
+            context = context,
+            pubkyRepo = pubkyRepo,
+            requestTargetsRepo = requestTargetsRepo,
+            savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
+        )
+        advanceUntilIdle()
+
+        // The next identity's saved contact never shows here.
+        assertTrue(sut.uiState.value.tags.isEmpty())
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        verify(pubkyRepo, never()).removeContact(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a sign-out closes the delete dialog and the tag sheet and shows nothing of the next identity`() = test {
+        val contacts = MutableStateFlow(listOf(createContact()))
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.showDeleteConfirmation()
+        sut.showAddTagSheet()
+
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 1))
+        contacts.value = listOf(createContact(tags = listOf("other")))
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.showDeleteDialog)
+        assertFalse(sut.uiState.value.showAddTagSheet)
+        assertTrue(sut.uiState.value.tags.isEmpty())
+    }
+
+    @Test
+    fun `a delete refused as another phone goes on with the wallet says so`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
+        whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val paused = pausedWalletError()
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn)).thenReturn(Result.failure(paused))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        assertEquals("Paused" to "Another phone", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.isLoading)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a delete Paykit hasn't confirmed says so and frees the screen`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__pending)).thenReturn("Pending")
+        whenever(context.getString(R.string.subscriptions__unanswered_description)).thenReturn("Not confirmed yet")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn))
+            .thenReturn(Result.failure(PubkyContactError.Unconfirmed()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        assertEquals("Pending" to "Not confirmed yet", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.isLoading)
+        collectJob.cancel()
     }
 
     @Test
@@ -97,7 +411,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         whenever(context.getString(any())).thenReturn("")
         whenever(context.getString(R.string.contacts__delete_error)).thenReturn("Failed to delete contact")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn))
             .thenReturn(Result.failure(ContactDetailTestError("delete failed")))
         val sut = createSut()
         advanceUntilIdle()
@@ -109,13 +423,55 @@ class ContactDetailViewModelTest : BaseUnitTest() {
             sut.deleteContact()
             advanceUntilIdle()
 
-            verify(pubkyRepo).removeContact(TEST_PUBLIC_KEY)
+            verify(pubkyRepo).removeContact(TEST_PUBLIC_KEY, signIn)
             assertFalse(sut.uiState.value.showDeleteDialog)
             assertFalse(sut.uiState.value.isLoading)
             expectNoEvents()
         }
         assertEquals(Toast.ToastType.ERROR, toasts.single().type)
         assertEquals("Failed to delete contact", toasts.single().title)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a tag added to a contact deleted meanwhile closes the sheet with an error and writes nothing`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        val contacts = MutableStateFlow(listOf(createContact(tags = listOf("Friend"))))
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut.showAddTagSheet()
+        contacts.value = emptyList()
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.showAddTagSheet)
+        assertEquals(1, toasts.size)
+        verify(pubkyRepo, never()).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a tag write the repository finds unsaved closes the sheet with an error`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.contacts__not_saved)).thenReturn("Not saved")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.NotSaved))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut.showAddTagSheet()
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.showAddTagSheet)
+        assertEquals("Not saved", toasts.single().description)
         collectJob.cancel()
     }
 
@@ -142,6 +498,32 @@ class ContactDetailViewModelTest : BaseUnitTest() {
             imageUrl = anyOrNull(),
             links = any(),
             tags = eq(listOf("Friend", "Bitcoin")),
+        )
+    }
+
+    @Test
+    fun `a tag change starts from the saved tags, not the ones on screen`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.success(Unit))
+        val sut = createSut()
+        advanceUntilIdle()
+        // Saved tags the screen has not collected yet.
+        val saved = createContact(tags = listOf("Friend", "Saved"))
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(saved)))
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        verify(pubkyRepo).updateContact(
+            signIn = eq(signIn),
+            publicKey = eq(TEST_PUBLIC_KEY),
+            name = any(),
+            bio = any(),
+            imageUrl = anyOrNull(),
+            links = any(),
+            tags = eq(listOf("Friend", "Saved", "Bitcoin")),
         )
     }
 
@@ -174,11 +556,13 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     @Test
     fun `rapid tag removals use stable tag identity`() = test {
         whenever(context.getString(any())).thenReturn("")
-        whenever(pubkyRepo.contacts).thenReturn(
-            MutableStateFlow(listOf(createContact(tags = listOf("Friend", "Bitcoin")))),
-        )
-        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
-            .thenReturn(Result.success(Unit))
+        val contacts = MutableStateFlow(listOf(createContact(tags = listOf("Friend", "Bitcoin"))))
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
+            @Suppress("UNCHECKED_CAST")
+            contacts.value = listOf(createContact(tags = it.arguments[6] as List<String>))
+            Result.success(Unit)
+        }
         val sut = createSut()
         advanceUntilIdle()
 
@@ -196,11 +580,13 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     @Test
     fun `double tag removal does not remove a neighboring tag`() = test {
         whenever(context.getString(any())).thenReturn("")
-        whenever(pubkyRepo.contacts).thenReturn(
-            MutableStateFlow(listOf(createContact(tags = listOf("Friend", "Bitcoin")))),
-        )
-        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
-            .thenReturn(Result.success(Unit))
+        val contacts = MutableStateFlow(listOf(createContact(tags = listOf("Friend", "Bitcoin"))))
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
+            @Suppress("UNCHECKED_CAST")
+            contacts.value = listOf(createContact(tags = it.arguments[6] as List<String>))
+            Result.success(Unit)
+        }
         val sut = createSut()
         advanceUntilIdle()
 
@@ -274,6 +660,29 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a tag change Paykit hasn't confirmed says so and closes the sheet`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__pending)).thenReturn("Pending")
+        whenever(context.getString(R.string.subscriptions__unanswered_description)).thenReturn("Not confirmed yet")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.Unconfirmed()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut.showAddTagSheet()
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        assertEquals("Pending" to "Not confirmed yet", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.showAddTagSheet)
+        assertEquals(listOf("Friend"), sut.uiState.value.tags)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `failed tag addition stays open and can be retried`() = test {
         whenever(context.getString(any())).thenReturn("")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
@@ -300,653 +709,75 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `pay tap shows request or pay sheet for an eligible contact`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(target)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        eligibleTargets.value = listOf(target)
+    fun `a lookup that returns after the saved contact arrived keeps the saved contact and its tags`() = test {
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val lookup = CompletableDeferred<Result<PubkyProfile>>()
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).doSuspendableAnswer { lookup.await() }
         val sut = createSut()
         advanceUntilIdle()
 
-        sut.pendingPayments.test {
-            sut.onClickPay()
-            advanceUntilIdle()
+        val saved = createContact(tags = listOf("vip")).copy(name = "Alice")
+        contacts.value = listOf(saved)
+        advanceUntilIdle()
+        lookup.complete(Result.success(PubkyProfile.placeholder(TEST_PUBLIC_KEY).copy(name = "Remote")))
+        advanceUntilIdle()
 
-            assertTrue(sut.uiState.value.showRequestOrPaySheet)
-            assertEquals(target, sut.uiState.value.paymentRequestTarget)
-            expectNoEvents()
-        }
+        assertEquals(saved, sut.uiState.value.profile)
+        assertEquals(listOf("vip"), sut.uiState.value.tags)
+        assertFalse(sut.uiState.value.isLoading)
     }
 
     @Test
-    fun `pay tap refreshes eligibility when the contact is not a known target`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(target)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
+    fun `a saved contact not yet loaded is read from the wallet with its tags, not looked up`() = test {
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val saved = createContact(tags = listOf("vip")).copy(name = "Alice")
+        whenever(pubkyRepo.loadContacts()).doSuspendableAnswer { contacts.value = listOf(saved) }
         val sut = createSut()
         advanceUntilIdle()
 
-        sut.onClickPay()
-        advanceUntilIdle()
-
-        verify(paykitPaymentRequestRepo, times(1)).refreshEligibleTarget(TEST_PUBLIC_KEY)
-        assertTrue(sut.uiState.value.showRequestOrPaySheet)
+        assertEquals(saved, sut.uiState.value.profile)
+        assertEquals(listOf("vip"), sut.uiState.value.tags)
+        verify(pubkyRepo, never()).fetchContactProfile(any())
     }
 
     @Test
-    fun `pay tap reuses a recent check that found no request support`() = test {
+    fun `a sign-out that leaves the contacts unchanged still closes the delete dialog and the tag sheet`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(null)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
         val sut = createSut()
         advanceUntilIdle()
-        now += 10.seconds
+        sut.showDeleteConfirmation()
+        sut.showAddTagSheet()
 
-        sut.pendingPayments.test {
-            sut.onClickPay()
-            advanceUntilIdle()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(null)
+        signInFlow.value = null
+        advanceUntilIdle()
 
-            assertIs<ContactDetailEffect.OpenPayment>(awaitItem())
-            verify(paykitPaymentRequestRepo, times(1)).refreshEligibleTarget(TEST_PUBLIC_KEY)
-        }
+        assertFalse(sut.uiState.value.showDeleteDialog)
+        assertFalse(sut.uiState.value.showAddTagSheet)
     }
 
     @Test
-    fun `pay tap rechecks eligibility once an earlier empty check is stale`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(null)), Result.success(targetCheck(target)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        val sut = createSut()
-        advanceUntilIdle()
-        now += 31.seconds
-
-        sut.onClickPay()
-        advanceUntilIdle()
-
-        verify(paykitPaymentRequestRepo, times(2)).refreshEligibleTarget(TEST_PUBLIC_KEY)
-        assertTrue(sut.uiState.value.showRequestOrPaySheet)
-        assertEquals(target, sut.uiState.value.paymentRequestTarget)
-    }
-
-    @Test
-    fun `pay tap rechecks eligibility after an incomplete check`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(null, isComplete = false)), Result.success(targetCheck(target)))
-        val sut = createSut()
-        advanceUntilIdle()
-        now += 10.seconds
-
-        sut.onClickPay()
-        advanceUntilIdle()
-
-        verify(paykitPaymentRequestRepo, times(2)).refreshEligibleTarget(TEST_PUBLIC_KEY)
-        assertTrue(sut.uiState.value.showRequestOrPaySheet)
-    }
-
-    @Test
-    fun `pay tap rechecks eligibility after a failed check`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.failure(AppError("linked peers unavailable")), Result.success(targetCheck(target)))
-        val sut = createSut()
-        advanceUntilIdle()
-        now += 10.seconds
-
-        sut.onClickPay()
-        advanceUntilIdle()
-
-        verify(paykitPaymentRequestRepo, times(2)).refreshEligibleTarget(TEST_PUBLIC_KEY)
-        assertTrue(sut.uiState.value.showRequestOrPaySheet)
-    }
-
-    @Test
-    fun `pay tap rechecks eligibility once a checked target leaves the eligible list`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(target)), Result.success(targetCheck(null)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        eligibleTargets.value = listOf(target)
-        val sut = createSut()
-        advanceUntilIdle()
-        eligibleTargets.value = emptyList()
-        advanceUntilIdle()
-
-        sut.pendingPayments.test {
-            sut.onClickPay()
-            advanceUntilIdle()
-
-            assertIs<ContactDetailEffect.OpenPayment>(awaitItem())
-            verify(paykitPaymentRequestRepo, times(2)).refreshEligibleTarget(TEST_PUBLIC_KEY)
-            assertFalse(sut.uiState.value.showRequestOrPaySheet)
-        }
-    }
-
-    @Test
-    fun `request or pay sheet closes when the contact stops being eligible`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(target)))
-        eligibleTargets.value = listOf(target)
-        val sut = createSut()
-        advanceUntilIdle()
-        sut.onClickPay()
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.showRequestOrPaySheet)
-
-        eligibleTargets.value = emptyList()
-        advanceUntilIdle()
-
-        assertFalse(sut.uiState.value.showRequestOrPaySheet)
-    }
-
-    @Test
-    fun `request or pay sheet stays open while paying when the contact stops being eligible`() = test {
-        val paymentStarted = CompletableDeferred<Unit>()
-        val paymentResult = CompletableDeferred<Result<PublicPaykitPaymentResult>>()
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(target)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY)).doSuspendableAnswer {
-            paymentStarted.complete(Unit)
-            paymentResult.await()
-        }
-        eligibleTargets.value = listOf(target)
-        val sut = createSut()
-        advanceUntilIdle()
-        sut.onClickPay()
-        advanceUntilIdle()
-
-        sut.pendingPayments.test {
-            sut.payContact()
-            paymentStarted.await()
-            eligibleTargets.value = emptyList()
-            advanceUntilIdle()
-
-            assertTrue(sut.uiState.value.showRequestOrPaySheet)
-            assertTrue(sut.uiState.value.isPayLoading)
-
-            paymentResult.complete(Result.success(openedPayment))
-            advanceUntilIdle()
-
-            assertIs<ContactDetailEffect.OpenPayment>(awaitItem())
-            assertTrue(sut.uiState.value.showRequestOrPaySheet)
-            sut.onPaymentOpening(null)
-            advanceUntilIdle()
-
-            assertFalse(sut.uiState.value.showRequestOrPaySheet)
-            assertFalse(sut.uiState.value.isPayLoading)
-        }
-    }
-
-    @Test
-    fun `dismissing the sheet while the amount screen opens cancels the scan`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(target)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        eligibleTargets.value = listOf(target)
-        val sut = createSut()
-        advanceUntilIdle()
-        sut.onClickPay()
-        advanceUntilIdle()
-
-        sut.pendingPayments.test {
-            sut.payContact()
-            advanceUntilIdle()
-            assertIs<ContactDetailEffect.OpenPayment>(awaitItem())
-            val scanJob = Job()
-            sut.onPaymentOpening(scanJob)
-
-            sut.dismissRequestOrPaySheet()
-            advanceUntilIdle()
-
-            assertTrue(scanJob.isCancelled)
-            assertFalse(sut.uiState.value.isPayLoading)
-            assertFalse(sut.uiState.value.showRequestOrPaySheet)
-        }
-    }
-
-    @Test
-    fun `dismissing the sheet while paying cancels the payment`() = test {
-        val paymentStarted = CompletableDeferred<Unit>()
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(target)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY)).doSuspendableAnswer {
-            paymentStarted.complete(Unit)
-            awaitCancellation()
-        }
-        eligibleTargets.value = listOf(target)
-        val sut = createSut()
-        advanceUntilIdle()
-        sut.onClickPay()
-        advanceUntilIdle()
-
-        sut.pendingPayments.test {
-            sut.payContact()
-            paymentStarted.await()
-            assertTrue(sut.uiState.value.isPayLoading)
-
-            sut.dismissRequestOrPaySheet()
-            advanceUntilIdle()
-
-            assertFalse(sut.uiState.value.isPayLoading)
-            assertFalse(sut.uiState.value.showRequestOrPaySheet)
-            expectNoEvents()
-        }
-    }
-
-    @Test
-    fun `leaving the screen while paying cancels the payment`() = test {
-        val paymentStarted = CompletableDeferred<Unit>()
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(null)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY)).doSuspendableAnswer {
-            paymentStarted.complete(Unit)
-            awaitCancellation()
-        }
+    fun `a saved contact is found under another form of its key`() = test {
+        val saved = PubkyProfile.placeholder(CANONICAL_PUBLIC_KEY).copy(name = "Alice")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(saved)))
         val sut = createSut()
         advanceUntilIdle()
 
-        sut.pendingPayments.test {
-            sut.onClickPay()
-            paymentStarted.await()
-            assertTrue(sut.uiState.value.isPayLoading)
-
-            sut.onScreenDisposed(isChangingConfigurations = false)
-            advanceUntilIdle()
-
-            assertFalse(sut.uiState.value.isPayLoading)
-            expectNoEvents()
-        }
+        assertEquals(saved, sut.uiState.value.profile)
+        verify(pubkyRepo, never()).fetchContactProfile(any())
     }
 
-    @Test
-    fun `leaving the screen while the amount screen opens cancels the scan`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(null)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        val sut = createSut()
-        advanceUntilIdle()
-
-        sut.pendingPayments.test {
-            sut.onClickPay()
-            advanceUntilIdle()
-            assertIs<ContactDetailEffect.OpenPayment>(awaitItem())
-            val scanJob = Job()
-            sut.onPaymentOpening(scanJob)
-
-            sut.onScreenDisposed(isChangingConfigurations = false)
-            advanceUntilIdle()
-
-            assertTrue(scanJob.isCancelled)
-            assertFalse(sut.uiState.value.isPayLoading)
-        }
-    }
-
-    @Test
-    fun `activity recreation while paying keeps the payment and opens it once`() = test {
-        val paymentStarted = CompletableDeferred<Unit>()
-        val paymentResult = CompletableDeferred<Result<PublicPaykitPaymentResult>>()
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(target)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY)).doSuspendableAnswer {
-            paymentStarted.complete(Unit)
-            paymentResult.await()
-        }
-        eligibleTargets.value = listOf(target)
-        val sut = createSut()
-        advanceUntilIdle()
-        sut.onClickPay()
-        advanceUntilIdle()
-
-        sut.pendingPayments.test {
-            sut.payContact()
-            paymentStarted.await()
-            cancelAndIgnoreRemainingEvents()
-        }
-        sut.onScreenDisposed(isChangingConfigurations = true)
-        paymentResult.complete(Result.success(openedPayment))
-        advanceUntilIdle()
-
-        assertTrue(sut.uiState.value.isPayLoading)
-        assertTrue(sut.uiState.value.showRequestOrPaySheet)
-        sut.pendingPayments.test {
-            val payment = assertIs<ContactDetailEffect.OpenPayment>(awaitItem())
-            assertEquals(openedPayment.paymentRequest, payment.paymentRequest)
-            assertTrue(sut.claimPendingPayment(payment))
-            assertFalse(sut.claimPendingPayment(payment))
-            sut.onPaymentOpening(null)
-            advanceUntilIdle()
-            expectNoEvents()
-        }
-        sut.pendingPayments.test { expectNoEvents() }
-        assertFalse(sut.uiState.value.isPayLoading)
-        assertFalse(sut.uiState.value.showRequestOrPaySheet)
-        verify(privatePaykitRepo, times(1)).beginSavedContactPayment(TEST_PUBLIC_KEY)
-    }
-
-    @Test
-    fun `activity recreation while the amount screen opens keeps the scan`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(null)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        val sut = createSut()
-        advanceUntilIdle()
-        val scanJob = Job()
-
-        sut.pendingPayments.test {
-            sut.onClickPay()
-            advanceUntilIdle()
-            assertTrue(sut.claimPendingPayment(assertIs<ContactDetailEffect.OpenPayment>(awaitItem())))
-            sut.onPaymentOpening(scanJob)
-        }
-        sut.onScreenDisposed(isChangingConfigurations = true)
-        advanceUntilIdle()
-
-        assertFalse(scanJob.isCancelled)
-        assertTrue(sut.uiState.value.isPayLoading)
-        sut.pendingPayments.test { expectNoEvents() }
-
-        scanJob.complete()
-        advanceUntilIdle()
-
-        assertFalse(sut.uiState.value.isPayLoading)
-    }
-
-    @Test
-    fun `payment resolved during recreation is dropped when the screen is then left`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(null)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        val sut = createSut()
-        advanceUntilIdle()
-
-        sut.onScreenDisposed(isChangingConfigurations = true)
-        sut.onClickPay()
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.isPayLoading)
-
-        sut.onScreenDisposed(isChangingConfigurations = false)
-        advanceUntilIdle()
-
-        assertFalse(sut.uiState.value.isPayLoading)
-        sut.pendingPayments.test { expectNoEvents() }
-    }
-
-    @Test
-    fun `dismissing after the payment resolved keeps it from being claimed`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(null)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        val sut = createSut()
-        advanceUntilIdle()
-
-        sut.pendingPayments.test {
-            sut.onClickPay()
-            advanceUntilIdle()
-            val payment = assertIs<ContactDetailEffect.OpenPayment>(awaitItem())
-
-            sut.dismissRequestOrPaySheet()
-
-            assertFalse(sut.claimPendingPayment(payment))
-            assertFalse(sut.uiState.value.isPayLoading)
-            expectNoEvents()
-        }
-    }
-
-    @Test
-    fun `dismissing the sheet after recreation cancels the payment`() = test {
-        val paymentStarted = CompletableDeferred<Unit>()
-        var isPaymentCancelled = false
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(target)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY)).doSuspendableAnswer {
-            paymentStarted.complete(Unit)
-            try {
-                awaitCancellation()
-            } finally {
-                isPaymentCancelled = true
-            }
-        }
-        eligibleTargets.value = listOf(target)
-        val sut = createSut()
-        advanceUntilIdle()
-        sut.onClickPay()
-        advanceUntilIdle()
-        sut.payContact()
-        paymentStarted.await()
-
-        sut.onScreenDisposed(isChangingConfigurations = true)
-        advanceUntilIdle()
-        assertFalse(isPaymentCancelled)
-
-        sut.pendingPayments.test {
-            sut.dismissRequestOrPaySheet()
-            advanceUntilIdle()
-
-            assertTrue(isPaymentCancelled)
-            assertFalse(sut.uiState.value.isPayLoading)
-            assertFalse(sut.uiState.value.showRequestOrPaySheet)
-            expectNoEvents()
-        }
-    }
-
-    @Test
-    fun `failed resolution after recreation shows the error and can be retried`() = test {
-        val paymentResult = CompletableDeferred<Result<PublicPaykitPaymentResult>>()
-        whenever(context.getString(any())).thenReturn("")
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(null)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .doSuspendableAnswer { paymentResult.await() }
-            .thenReturn(Result.success(openedPayment))
-        val sut = createSut()
-        advanceUntilIdle()
-        sut.onClickPay()
-        advanceUntilIdle()
-
-        sut.onScreenDisposed(isChangingConfigurations = true)
-        paymentResult.complete(Result.success(PublicPaykitPaymentResult.NotOpened))
-        advanceUntilIdle()
-
-        assertFalse(sut.uiState.value.isPayLoading)
-        verify(context).getString(R.string.slashtags__error_pay_not_opened_msg)
-        sut.pendingPayments.test {
-            expectNoEvents()
-
-            sut.onClickPay()
-            advanceUntilIdle()
-
-            assertTrue(sut.claimPendingPayment(assertIs<ContactDetailEffect.OpenPayment>(awaitItem())))
-            verify(privatePaykitRepo, times(2)).beginSavedContactPayment(TEST_PUBLIC_KEY)
-        }
-    }
-
-    @Test
-    fun `pay tap times out eligibility without waiting for a native call`() = test {
-        val checkStarted = CompletableDeferred<Job>()
-        val finishNativeCall = CompletableDeferred<Unit>()
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY)).doSuspendableAnswer {
-            checkStarted.complete(currentCoroutineContext().job)
-            withContext(NonCancellable) { finishNativeCall.await() }
-            currentCoroutineContext().ensureActive()
-            Result.success(targetCheck(target))
-        }
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        val sut = createSut()
-        val check = checkStarted.await()
-
-        try {
-            sut.pendingPayments.test {
-                sut.onClickPay()
-                advanceTimeBy(2.seconds)
-
-                verify(privatePaykitRepo, never()).beginSavedContactPayment(any())
-                assertTrue(sut.uiState.value.isPayLoading)
-                runCurrent()
-
-                assertTrue(check.isCancelled)
-                assertFalse(check.isCompleted)
-                verify(privatePaykitRepo).beginSavedContactPayment(TEST_PUBLIC_KEY)
-                assertIs<ContactDetailEffect.OpenPayment>(awaitItem())
-                assertFalse(sut.uiState.value.showRequestOrPaySheet)
-
-                finishNativeCall.complete(Unit)
-                runCurrent()
-
-                assertTrue(check.isCompleted)
-                assertFalse(sut.uiState.value.showRequestOrPaySheet)
-                expectNoEvents()
-            }
-        } finally {
-            finishNativeCall.complete(Unit)
-            runCurrent()
-        }
-    }
-
-    @Test
-    fun `pay tap opens payment when the contact cannot receive requests`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(null)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        val sut = createSut()
-        advanceUntilIdle()
-
-        sut.pendingPayments.test {
-            sut.onClickPay()
-            advanceUntilIdle()
-
-            assertFalse(sut.uiState.value.showRequestOrPaySheet)
-            assertIs<ContactDetailEffect.OpenPayment>(awaitItem())
-            assertTrue(sut.uiState.value.isPayLoading)
-
-            val scanJob = Job()
-            sut.onPaymentOpening(scanJob)
-            scanJob.complete()
-            advanceUntilIdle()
-
-            assertFalse(sut.uiState.value.isPayLoading)
-        }
-    }
-
-    @Test
-    fun `paying from the request or pay sheet opens the payment`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(target)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        val sut = createSut()
-        advanceUntilIdle()
-
-        sut.pendingPayments.test {
-            sut.onClickPay()
-            advanceUntilIdle()
-            sut.payContact()
-            advanceUntilIdle()
-
-            val effect = assertIs<ContactDetailEffect.OpenPayment>(awaitItem())
-            assertEquals(openedPayment.paymentRequest, effect.paymentRequest)
-            val scanJob = Job()
-            sut.onPaymentOpening(scanJob)
-            advanceUntilIdle()
-
-            assertTrue(sut.uiState.value.showRequestOrPaySheet)
-            assertTrue(sut.uiState.value.isPayLoading)
-
-            scanJob.complete()
-            advanceUntilIdle()
-
-            assertFalse(sut.uiState.value.showRequestOrPaySheet)
-            assertFalse(sut.uiState.value.isPayLoading)
-        }
-    }
-
-    @Test
-    fun `pending private link closes request or pay sheet without opening payment`() = test {
-        whenever(context.getString(any())).thenReturn("")
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(paykitPaymentRequestRepo.refreshEligibleTarget(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(targetCheck(target)))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(PublicPaykitPaymentResult.PrivateLinkPending))
-        eligibleTargets.value = listOf(target)
-        val sut = createSut()
-        advanceUntilIdle()
-        sut.onClickPay()
-        advanceUntilIdle()
-
-        sut.pendingPayments.test {
-            sut.payContact()
-            advanceUntilIdle()
-
-            assertFalse(sut.uiState.value.isPayLoading)
-            assertFalse(sut.uiState.value.showRequestOrPaySheet)
-            expectNoEvents()
-        }
-        verify(context).getString(R.string.contacts__pay_private_link_pending)
-    }
-
-    @Test
-    fun `unsaved contact skips the payment request check`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(createContact()))
-        whenever(privatePaykitRepo.beginSavedContactPayment(TEST_PUBLIC_KEY))
-            .thenReturn(Result.success(openedPayment))
-        val sut = createSut()
-        advanceUntilIdle()
-
-        sut.onClickPay()
-        advanceUntilIdle()
-
-        verify(paykitPaymentRequestRepo, never()).refreshEligibleTarget(any())
-        assertFalse(sut.uiState.value.showRequestOrPaySheet)
-    }
-
-    private fun targetCheck(
-        target: PaykitPaymentRequestTarget?,
-        isComplete: Boolean = true,
-    ) = PaykitPaymentRequestTargetCheck(target, isComplete)
-
-    private fun createSut() = ContactDetailViewModel(
+    private suspend fun createSut() = ContactDetailViewModel(
         context = context,
         pubkyRepo = pubkyRepo.also {
             whenever(it.currentSignIn()).thenReturn(signIn)
             whenever(it.isCurrent(signIn)).thenReturn(true)
+            whenever(it.signIn).thenReturn(signInFlow)
+            whenever(it.isRingWalletPending()).thenReturn(isRingWalletPending)
         },
-        privatePaykitRepo = privatePaykitRepo,
-        paykitPaymentRequestRepo = paykitPaymentRequestRepo.also {
-            whenever(it.eligibleTargets).thenReturn(eligibleTargets)
-        },
-        clock = clock,
+        requestTargetsRepo = requestTargetsRepo,
         savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
     )
 

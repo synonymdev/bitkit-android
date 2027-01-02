@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalTime::class)
-
 package to.bitkit.ui.screens.subscriptions
 
 import androidx.compose.material3.Text
@@ -14,26 +12,20 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import com.synonym.paykit.PaymentRequestLifecycleState
+import com.synonym.paykit.Recurrence
+import com.synonym.paykit.RecurrenceUnit
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.persistentSetOf
 import org.junit.Rule
 import org.junit.Test
+import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
-import to.bitkit.models.PaykitRequestPricing
 import to.bitkit.models.PubkyProfile
-import to.bitkit.repositories.MethodId
-import to.bitkit.repositories.PaykitRecurrenceUnit
-import to.bitkit.repositories.PaykitSubscription
-import to.bitkit.repositories.PaykitSubscriptionMetadata
-import to.bitkit.repositories.PaykitSubscriptionRecurrence
+import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.test.annotations.ComposeUi
-import to.bitkit.ui.screens.paymentrequests.PaymentRequestsContent
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import kotlin.test.assertTrue
-import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 @ComposeUi
@@ -44,20 +36,17 @@ class SubscriptionsScreenTest {
     @Test
     fun subscriptionReviewDisclosesAcceptedMethods() {
         val now = Instant.parse("2027-01-15T08:00:00Z")
+        val startsAt = now.toEpochMilliseconds().toULong()
         val subscription = mutableStateOf(
             PaykitSubscription(
-                paymentRequestId = "subscription",
+                id = "subscription",
                 counterparty = "pubky" + "y".repeat(52),
                 amount = PaykitAmount(PaykitAsset.USD, 300uL),
-                paymentReference = "invoice",
-                pricing = PaykitRequestPricing(),
                 note = null,
-                createdAt = now,
                 proposalExpiresAt = Instant.parse("2027-01-22T08:00:00Z"),
-                recurrence = PaykitSubscriptionRecurrence(1, PaykitRecurrenceUnit.Month, now, now, null),
-                metadata = PaykitSubscriptionMetadata(description = null, benefits = emptyList()),
-                acceptedPaymentEndpointIdentifiers = listOf(MethodId.UsdtArbitrum.rawValue),
-                lifecycleState = PaymentRequestLifecycleState.PROPOSED,
+                recurrence = Recurrence(1uL, RecurrenceUnit.MONTH, startsAt, startsAt, endsAt = null),
+                acceptedEndpointIdentifiers = listOf(MethodId.UsdtArbitrum.rawValue),
+                state = PaykitSubscription.State.PROPOSED,
                 paidPeriods = emptyList(),
             )
         )
@@ -68,7 +57,7 @@ class SubscriptionsScreenTest {
                     contact = PubkyProfile.forDisplay(subscription.value.counterparty, "Anna", null),
                     now = now,
                     onDetails = {},
-                    onSubscribe = { true },
+                    onSubscribe = {},
                 )
             }
         }
@@ -81,7 +70,7 @@ class SubscriptionsScreenTest {
         }, "USDT subscription swipe must use the USDT accent")
         composeTestRule.runOnIdle {
             subscription.value = subscription.value.copy(
-                acceptedPaymentEndpointIdentifiers = listOf(MethodId.P2tr.rawValue, MethodId.Lnurl.rawValue),
+                acceptedEndpointIdentifiers = listOf(MethodId.P2tr.rawValue, MethodId.Lnurl.rawValue),
             )
         }
         composeTestRule.onNodeWithText("USDT").assertDoesNotExist()
@@ -95,16 +84,12 @@ class SubscriptionsScreenTest {
         composeTestRule.setContent {
             AppThemeSurface {
                 SubscriptionsContent(
-                    subscriptions = persistentListOf(),
+                    uiState = SubscriptionsUiState(hasLoaded = true),
                     contacts = persistentListOf(),
-                    acceptedAt = { null },
                     now = Instant.parse("2027-01-15T08:00:00Z"),
                     onBack = {},
-                    initialTab = SubscriptionTab.Overview,
-                    pendingPaymentRequestCount = 0,
                     onSubscription = {},
                     onCreateSubscription = { requestedCreation = true },
-                    paymentsContent = {},
                 )
             }
         }
@@ -117,41 +102,25 @@ class SubscriptionsScreenTest {
     }
 
     @Test
-    fun paymentsTabShowsEligibleOneTimeRequestAction() {
-        var requestedPayment = false
+    fun aListThatNeverLoadedWhileAnotherPhoneGoesOnStillShowsTheCard() {
         composeTestRule.setContent {
             AppThemeSurface {
                 SubscriptionsContent(
-                    subscriptions = persistentListOf(),
+                    uiState = SubscriptionsUiState(hasLoaded = false),
                     contacts = persistentListOf(),
-                    acceptedAt = { null },
                     now = Instant.parse("2027-01-15T08:00:00Z"),
                     onBack = {},
-                    initialTab = SubscriptionTab.Payments,
-                    pendingPaymentRequestCount = 0,
                     onSubscription = {},
                     onCreateSubscription = {},
-                    paymentsContent = {
-                        PaymentRequestsContent(
-                            requests = persistentListOf(),
-                            pending = persistentListOf(),
-                            contacts = persistentListOf(),
-                            subscriptions = persistentListOf(),
-                            dismissingRequestIds = persistentSetOf(),
-                            onBack = {},
-                            onRequestPayment = { requestedPayment = true },
-                            onPay = {},
-                            onDismiss = { Result.success(Unit) },
-                            onDetails = {},
-                            showsNavigationBar = false,
-                        )
-                    },
+                    walletPausedCard = { WalletPausedCard(isWorking = false, onClickUseThisPhone = {}) },
                 )
             }
         }
 
-        composeTestRule.onNodeWithTag("PaymentRequestCreate").assertIsDisplayed().performClick()
-        assertTrue(requestedPayment)
+        composeTestRule.onNodeWithText("Payments paused on this phone").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Use This Phone").assertIsDisplayed()
+        composeTestRule.onNodeWithText("At the moment, you don’t have any active subscriptions from any providers.")
+            .assertDoesNotExist()
     }
 
     @Test
@@ -159,9 +128,8 @@ class SubscriptionsScreenTest {
         composeTestRule.setContent {
             AppThemeSurface {
                 SubscriptionsContent(
-                    subscriptions = persistentListOf(),
+                    uiState = SubscriptionsUiState(hasLoaded = true),
                     contacts = persistentListOf(),
-                    acceptedAt = { null },
                     now = Instant.parse("2027-01-15T08:00:00Z"),
                     onBack = {},
                     initialTab = SubscriptionTab.Payments,
@@ -184,9 +152,8 @@ class SubscriptionsScreenTest {
         composeTestRule.setContent {
             AppThemeSurface {
                 SubscriptionsContent(
-                    subscriptions = persistentListOf(),
+                    uiState = SubscriptionsUiState(hasLoaded = true),
                     contacts = persistentListOf(),
-                    acceptedAt = { null },
                     now = Instant.parse("2027-01-15T08:00:00Z"),
                     onBack = {},
                     initialTab = SubscriptionTab.Allowances,

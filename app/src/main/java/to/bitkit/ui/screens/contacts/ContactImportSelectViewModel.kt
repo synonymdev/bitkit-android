@@ -12,17 +12,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.models.PubkyProfile
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.PubkyRepo
 import javax.inject.Inject
 
 @HiltViewModel
 class ContactImportSelectViewModel @Inject constructor(
     private val pubkyRepo: PubkyRepo,
-    private val contactPaymentSettingsRepo: ContactPaymentSettingsRepo,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ContactImportSelectUiState())
@@ -46,6 +45,10 @@ class ContactImportSelectViewModel @Inject constructor(
                     }.toImmutableList(),
                 )
             }
+            // Those of another identity are no longer this import's.
+            pubkyRepo.pendingImportContacts
+                .filter { pubkyRepo.pendingImportProfile.value?.publicKey == profile?.publicKey }
+                .collect(::showFound)
         }
         viewModelScope.launch {
             pubkyRepo.isImportingContacts.collect { isImporting ->
@@ -54,7 +57,19 @@ class ContactImportSelectViewModel @Inject constructor(
         }
     }
 
+    // Each row stays where it is, or the user would tap another one as the profiles come in.
+    private fun showFound(contacts: List<PubkyProfile>) {
+        val found = contacts.associateBy { it.publicKey }
+        _uiState.update { state ->
+            state.copy(
+                contacts = state.contacts.map { it.copy(profile = found[it.profile.publicKey] ?: it.profile) }
+                    .toImmutableList(),
+            )
+        }
+    }
+
     fun toggleContact(publicKey: String) {
+        if (_uiState.value.isImporting) return
         _uiState.update { state ->
             state.copy(
                 contacts = state.contacts.map {
@@ -65,6 +80,7 @@ class ContactImportSelectViewModel @Inject constructor(
     }
 
     fun selectAll() {
+        if (_uiState.value.isImporting) return
         _uiState.update { state ->
             state.copy(
                 contacts = state.contacts.map { it.copy(isSelected = true) }.toImmutableList(),
@@ -73,6 +89,7 @@ class ContactImportSelectViewModel @Inject constructor(
     }
 
     fun selectNone() {
+        if (_uiState.value.isImporting) return
         _uiState.update { state ->
             state.copy(
                 contacts = state.contacts.map { it.copy(isSelected = false) }.toImmutableList(),
@@ -107,12 +124,10 @@ class ContactImportSelectViewModel @Inject constructor(
     }
 
     private suspend fun completeImport() {
-        contactPaymentSettingsRepo.enableForNewProfile()
         _effects.emit(ContactImportSelectEffect.ImportComplete)
     }
 
     private fun redirectToPayContacts() {
-        contactPaymentSettingsRepo.enableForNewProfile()
         _uiState.update { it.copy(shouldRedirectToPayContacts = true) }
     }
 }

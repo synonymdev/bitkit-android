@@ -38,6 +38,61 @@ fun String.sanitizeTag(): String = replace(LINE_BREAK_REGEX, " ")
 private fun String.dropDanglingSurrogate(): String =
     if (isNotEmpty() && last().isHighSurrogate()) dropLast(1) else this
 
+private const val ZERO_WIDTH_JOINER = 0x200D
+private val SKIN_TONES = 0x1F3FB..0x1F3FF
+private val EMOJI_TAGS = 0xE0020..0xE007F
+private val REGIONAL_INDICATORS = 0x1F1E6..0x1F1FF
+private val EMOJI_MARKS = setOf(Character.NON_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt())
+
+/**
+ * One line of at most [maxLength] UTF-16 units: line breaks and other control characters become spaces, and the cut
+ * never leaves part of an emoji.
+ */
+fun String.sanitizeNote(maxLength: Int): String {
+    val line = replace(LINE_BREAK_REGEX, " ").map { if (it.isISOControl()) ' ' else it }.joinToString("")
+    return line.takeWhole(maxLength)
+}
+
+/** The start of the text in at most [maxLength] UTF-16 units, cut so that it never leaves part of an emoji. */
+fun String.takeWhole(maxLength: Int): String {
+    if (length <= maxLength) return this
+    var end = maxLength
+    while (end > 0 && splitsEmoji(end)) end--
+    return substring(0, end)
+}
+
+/** A payment request's note as the text of its invoice: Spark refuses one that holds an unprintable character. */
+fun String.toInvoiceText(): String = buildString {
+    this@toInvoiceText.codePoints().forEach {
+        when (Character.getType(it).toByte()) {
+            Character.CONTROL,
+            Character.SPACE_SEPARATOR,
+            Character.LINE_SEPARATOR,
+            Character.PARAGRAPH_SEPARATOR,
+            -> append(' ')
+
+            Character.FORMAT,
+            Character.PRIVATE_USE,
+            Character.SURROGATE,
+            Character.UNASSIGNED,
+            -> Unit
+
+            else -> appendCodePoint(it)
+        }
+    }
+}
+
+private fun String.splitsEmoji(index: Int): Boolean {
+    if (this[index].isLowSurrogate() && this[index - 1].isHighSurrogate()) return true
+    val next = codePointAt(index)
+    if (next == ZERO_WIDTH_JOINER || codePointBefore(index) == ZERO_WIDTH_JOINER) return true
+    if (next in SKIN_TONES || next in EMOJI_TAGS || Character.getType(next) in EMOJI_MARKS) return true
+    if (next !in REGIONAL_INDICATORS) return false
+    // A flag is a pair of regional indicators, so an odd number of them before the cut is half a flag.
+    val before = substring(0, index).codePoints().toArray()
+    return before.reversed().takeWhile { it in REGIONAL_INDICATORS }.size % 2 == 1
+}
+
 fun String.toLongOrDefault(defaultValue: Long = 0): Long = toLongOrNull() ?: defaultValue
 
 /**

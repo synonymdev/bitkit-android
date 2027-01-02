@@ -44,6 +44,7 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.androidServices.LightningNodeService
 import to.bitkit.androidServices.LightningNodeService.Companion.ACTION_START_SERVICE
@@ -53,7 +54,6 @@ import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.SamRockSetupRequest
 import to.bitkit.nfc.NfcRepeatGuard
 import to.bitkit.repositories.HwWalletRepo
-import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.security.WipeReason
 import to.bitkit.security.WipeState
 import to.bitkit.ui.components.AuthCheckView
@@ -301,28 +301,35 @@ class MainActivity : FragmentActivity() {
                 )
 
                 val transactionSheetDetails by appViewModel.transactionSheet.collectAsStateWithLifecycle()
-                val hideBalance by settingsViewModel.hideBalance.collectAsStateWithLifecycle()
-                if (walletExists && !wipeState.isGateUp && isAuthenticated &&
-                    walletResetRecovery == WalletResetRecovery.Clear &&
-                    transactionSheetDetails != NewTransactionSheetDetails.EMPTY
-                ) {
+                val paymentUnit by settingsViewModel.visiblePaymentUnit.collectAsStateWithLifecycle(initialValue = null)
+                val canShowWallet = walletExists && !wipeState.isGateUp && isAuthenticated &&
+                    walletResetRecovery == WalletResetRecovery.Clear
+                if (canShowWallet && transactionSheetDetails != NewTransactionSheetDetails.EMPTY) {
                     NewTransactionSheet(
                         appViewModel = appViewModel,
                         bottomSheetOverlayState = bottomSheetOverlayState,
-                        hideBalance = hideBalance,
+                        hideBalance = paymentUnit == null,
                     )
                 }
 
                 val currentToast by appViewModel.currentToast.collectAsStateWithLifecycle()
                 ToastOverlay(
                     toast = currentToast,
+                    canShow = { canShowWallet || !it.waitsForUnlock },
+                    onShown = { appViewModel.onToastShown(it) },
+                    paymentLabel = { payment ->
+                        payment.label(paymentUnit.takeIf { canShowWallet }) { key ->
+                            appViewModel.namedContact(key)?.name
+                        }
+                    },
                     hazeState = hazeState,
                     onDismiss = { appViewModel.hideToast() },
                     onDragStart = { appViewModel.pauseToast() },
                     onDragEnd = { appViewModel.resumeToast() }
                 )
 
-                SplashScreen(appViewModel.splashVisible)
+                val isSplashVisible by appViewModel.isSplashVisible.collectAsStateWithLifecycle()
+                SplashScreen(isSplashVisible)
             }
         }
     }
@@ -353,12 +360,9 @@ class MainActivity : FragmentActivity() {
             intent.removeExtra(EXTRA_SPARK_EXIT)
             appViewModel.onSparkExitNotificationTapped()
         }
-        if (intent.getBooleanExtra(EXTRA_PAYKIT_SUBSCRIPTION_PAYMENT_DUE, false)) {
-            intent.removeExtra(EXTRA_PAYKIT_SUBSCRIPTION_PAYMENT_DUE)
-            appViewModel.onPaykitSubscriptionNotificationTapped(
-                payerIdentity = intent.getStringExtra(EXTRA_PAYKIT_PAYER_IDENTITY),
-                requestId = intent.paykitPaymentRequestId(),
-            )
+        intent.getStringExtra(EXTRA_PAYKIT_PAYMENT)?.let {
+            intent.removeExtra(EXTRA_PAYKIT_PAYMENT)
+            appViewModel.onPaykitNotificationTapped(it)
         }
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             handleUsbAttachIntent(intent)
@@ -374,18 +378,6 @@ class MainActivity : FragmentActivity() {
         if (ScreenDeepLinks.detachScreenUri(intent)) {
             setIntent(intent)
         }
-    }
-
-    private fun Intent.paykitPaymentRequestId(): PaykitPaymentRequestId? {
-        val requestId = getStringExtra(EXTRA_PAYKIT_PAYMENT_REQUEST_ID) ?: return null
-        val counterparty = getStringExtra(EXTRA_PAYKIT_COUNTERPARTY) ?: return null
-        val billingPeriodStartsAt = getStringExtra(EXTRA_PAYKIT_BILLING_PERIOD_STARTS_AT) ?: return null
-
-        return PaykitPaymentRequestId(
-            paymentRequestId = requestId,
-            counterparty = counterparty,
-            billingPeriodStartsAt = billingPeriodStartsAt,
-        )
     }
 
     /**
@@ -424,6 +416,11 @@ class MainActivity : FragmentActivity() {
         appViewModel.onAppResumed()
         // A permission dialog launched from a sheet that has since closed loses its result callback.
         settingsViewModel.setNotificationPreference(areNotificationsEnabled())
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        App.currentActivity?.onFocusChanged(this, hasFocus)
     }
 
     override fun onStop() {

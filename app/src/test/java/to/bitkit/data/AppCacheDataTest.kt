@@ -35,6 +35,71 @@ class AppCacheDataTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a backup has no trace of what is known of the node on this phone`() {
+        val backedUp = AppCacheData(
+            knownChannelCount = 0,
+            ldkSendHashesCompleteAt = 1L,
+            ldkFailedSends = setOf("h"),
+            nodeId = "node",
+        ).withoutDeviceOnlyFields()
+
+        assertNull(backedUp.knownChannelCount)
+        assertNull(backedUp.ldkSendHashesCompleteAt)
+        assertEquals(emptySet(), backedUp.ldkFailedSends)
+        assertNull(backedUp.nodeId)
+        val stored = json.encodeToString(backedUp)
+        assertFalse("nodeId" in stored)
+        assertFalse("knownChannelCount" in stored)
+        assertFalse("ldkSendHashesCompleteAt" in stored)
+        assertFalse("ldkFailedSends" in stored)
+    }
+
+    @Test
+    fun `a backup holds which of the node's sends may be out`() {
+        val backedUp = AppCacheData(ldkSendHashes = listOf("h"), ldkUncertainSends = setOf("h"))
+            .withoutDeviceOnlyFields()
+
+        val restored = json.decodeFromString<AppCacheData>(json.encodeToString(backedUp)).withoutDeviceOnlyFields()
+
+        assertEquals(listOf("h"), restored.ldkSendHashes)
+        assertEquals(setOf("h"), restored.ldkUncertainSends)
+        assertEquals(emptySet(), json.decodeFromString<AppCacheData>("{}").ldkUncertainSends)
+    }
+
+    @Test
+    fun `which of the node's sends failed is kept on this phone`() {
+        val stored = json.encodeToString(AppCacheData(ldkFailedSends = setOf("h")))
+
+        assertEquals(setOf("h"), json.decodeFromString<AppCacheData>(stored).ldkFailedSends)
+        assertEquals(emptySet(), json.decodeFromString<AppCacheData>("{}").ldkFailedSends)
+    }
+
+    @Test
+    fun `when the node's sends were complete is kept on this phone`() {
+        val stored = json.encodeToString(AppCacheData(ldkSendHashesCompleteAt = 1L))
+
+        assertEquals(1L, json.decodeFromString<AppCacheData>(stored).ldkSendHashesCompleteAt)
+        assertNull(json.decodeFromString<AppCacheData>("{}").ldkSendHashesCompleteAt)
+    }
+
+    @Test
+    fun `the node id is kept on this phone`() {
+        val stored = json.encodeToString(AppCacheData(nodeId = "node"))
+
+        assertEquals("node", json.decodeFromString<AppCacheData>(stored).nodeId)
+        assertNull(json.decodeFromString<AppCacheData>("{}").nodeId)
+    }
+
+    @Test
+    fun `the known channel count is kept on this phone, zero too`() {
+        for (count in listOf(null, 0, 2)) {
+            val stored = json.encodeToString(AppCacheData(knownChannelCount = count))
+
+            assertEquals(count, json.decodeFromString<AppCacheData>(stored).knownChannelCount)
+        }
+    }
+
+    @Test
     fun `AppCacheSerializer reads a legacy receive invoice without a stored payment hash`() = test {
         val cachedReceive = AppCacheSerializer.readFrom(
             """{"bolt11":"$LEGACY_BOLT11","bip21":"bitcoin:bc1qtest?lightning=$LEGACY_BOLT11"}"""

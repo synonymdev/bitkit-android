@@ -1,11 +1,10 @@
 package to.bitkit.models
 
-import kotlinx.serialization.json.Json
-import to.bitkit.models.PubkyAuthClaim.Item
+import com.synonym.paykit.AppRequestView
+import com.synonym.paykit.AppScope
 import java.net.URLEncoder
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -14,106 +13,113 @@ import kotlin.test.assertTrue
 class PubkyAuthRequestTest {
     companion object {
         private const val SIGNER = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
+        private const val SHOP_CAPABILITIES = "/pub/pubky-dispatch/v1/apps/0707.json:rw"
         private const val OTHER_SIGNER = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
     }
 
     @Test
-    fun `optional USDT omission preserves delegated Paykit authority`() {
-        val claim = requireNotNull(PubkyAuthClaim.fromWireValue("paykit-access-v1.usdt-address-v1"))
-        val payload = PubkyAuthClaimCodec.encode(claim, "{}".encodeToByteArray(), 3uL, ByteArray(32) { 11 })
-        val actual = Json.parseToJsonElement(payload.decodeToString())
-        val expected = Json.parseToJsonElement(
-            """{"paykit_access":{"key_generation":3,"secret":"CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws"}}"""
-        )
-        assertEquals(expected, actual)
-        assertTrue(claim.sharesUsdt)
-        assertFalse(claim.sharesBitcoin)
-    }
-
-    @Test
-    fun `parse preserves each companion selection and received item order`() {
+    fun `a claim asks for the bitcoin account alone or with the usdt address after it`() {
         val expected = mapOf(
-            "watch-only-account-v1" to listOf(Item.WATCH_ONLY_ACCOUNT_V1),
-            "paykit-access-v1" to listOf(Item.PAYKIT_ACCESS_V1),
-            "paykit-access-v1.watch-only-account-v1" to listOf(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
-            "watch-only-account-v1.paykit-access-v1" to listOf(Item.WATCH_ONLY_ACCOUNT_V1, Item.PAYKIT_ACCESS_V1),
+            "watch-only-account-v1" to PubkyAuthClaim.WatchOnlyAccount,
+            "watch-only-account-v1.usdt-address-v1" to PubkyAuthClaim.WatchOnlyAccountAndUsdt,
         )
-        for ((wireValue, items) in expected) {
-            val claim = requireNotNull(
-                PubkyAuthRequest.parseBitkitClaim(
-                    authUrl("/pub/paykit/:rw", wireValue),
-                    "/pub/paykit/:rw",
-                ).getOrThrow(),
-            )
-            assertEquals(items, claim.items)
+        for ((wireValue, claim) in expected) {
+            val request = parse(authUrl(SHOP_CAPABILITIES, wireValue), SHOP_CAPABILITIES, appRequest()).getOrThrow()
+            assertEquals(claim, request.bitkitClaim)
             assertEquals(wireValue, claim.wireValue)
-            assertEquals(Item.PAYKIT_ACCESS_V1 in items, claim.includesPaykitAccess)
-            assertEquals(Item.WATCH_ONLY_ACCOUNT_V1 in items, claim.includesWatchOnlyAccount)
         }
     }
 
     @Test
-    fun `constructor copies items in canonical order and rejects empty or duplicate selections`() {
-        val items = arrayOf(Item.WATCH_ONLY_ACCOUNT_V1, Item.PAYKIT_ACCESS_V1)
-        val claim = PubkyAuthClaim(*items)
-        items[0] = Item.PAYKIT_ACCESS_V1
-
-        assertEquals(listOf(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1), claim.items)
-        assertEquals("paykit-access-v1.watch-only-account-v1", claim.wireValue)
-        assertFailsWith<IllegalArgumentException> { PubkyAuthClaim() }
-        for (item in Item.entries) {
-            assertFailsWith<IllegalArgumentException> { PubkyAuthClaim(item, item) }
-        }
-    }
-
-    @Test
-    fun `parse rejects empty duplicate unknown and combined identifiers`() {
+    fun `every other claim is refused`() {
         val invalid = listOf(
-            "", ".", ".paykit-access-v1", "paykit-access-v1.",
-            "paykit-access-v1..watch-only-account-v1",
-            "paykit-access-v1.paykit-access-v1", "watch-only-account-v1.watch-only-account-v1",
-            "paykit-access-v1.watch-only-account-v1.paykit-access-v1",
-            "unknown-v1", "paykit-access-v1.unknown-v1", "unknown-v1.watch-only-account-v1",
-            "paykit-access-and-watch-only-account-v1", "PAYKIT-ACCESS-V1", "paykit-access-v1%20",
+            "usdt-address-v1", "usdt-address-v1.watch-only-account-v1", "watch-only-account-v1.watch-only-account-v1",
+            "watch-only-account-v1.usdt-address-v1.watch-only-account-v1",
+            "paykit-access-v1", "paykit-access-v1.watch-only-account-v1", "watch-only-account-v1.paykit-access-v1",
+            "paykit-access-v1.usdt-address-v1", "paykit-access-v1.watch-only-account-v1.usdt-address-v1",
+            "", ".", ".watch-only-account-v1", "watch-only-account-v1.", "watch-only-account-v1..usdt-address-v1",
+            "unknown-v1", "watch-only-account-v1.unknown-v1", "WATCH-ONLY-ACCOUNT-V1", "watch-only-account-v1%20",
         )
         for (wireValue in invalid) {
-            assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(
-                PubkyAuthRequest.parseBitkitClaim(authUrl("/pub/paykit/:rw", wireValue), "/pub/paykit/:rw")
-                    .exceptionOrNull(),
-                wireValue,
-            )
+            val result = parse(authUrl(SHOP_CAPABILITIES, wireValue), SHOP_CAPABILITIES, appRequest())
+            assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(result.exceptionOrNull(), wireValue)
         }
     }
 
     @Test
     fun `parse rejects duplicate mixed or encoded companion parameters`() {
-        for (claim in companionSelections()) {
-            for (other in companionSelections()) {
-                val url = authUrl("/pub/paykit/:rw", claim.wireValue) + "&x-bitkit-%63laim=${other.wireValue}"
+        for (claim in PubkyAuthClaim.entries) {
+            for (other in PubkyAuthClaim.entries) {
+                val url = authUrl(SHOP_CAPABILITIES, claim.wireValue) + "&x-bitkit-%63laim=${other.wireValue}"
                 assertIs<PubkyAuthRequestError.DuplicateBitkitClaim>(
-                    PubkyAuthRequest.parseBitkitClaim(url, "/pub/paykit/:rw").exceptionOrNull(),
+                    PubkyAuthRequest.parseBitkitClaim(url).exceptionOrNull(),
                 )
             }
         }
     }
 
     @Test
-    fun `all companion claims require the exact Paykit scope`() {
-        val invalidCapabilities = listOf(
-            "/pub/paykit/:r",
-            "/pub/paykit/v0/:rw",
-            "/pub/:rw",
-            "/pub/paykit/:rw,/pub/other/:rw",
-            "/pub/paykit/:rw,/pub/paykit/:rw",
-        )
-        for (claim in companionSelections()) {
-            for (capabilities in invalidCapabilities) {
+    fun `a claim without an app request is refused whatever access it asks for`() {
+        val capabilities = listOf("/pub/paykit/:rw", "/pub/paykit/:r", "/pub/paykit/v0/:rw", SHOP_CAPABILITIES)
+        for (claim in PubkyAuthClaim.entries) {
+            for (access in capabilities) {
                 assertIs<PubkyAuthRequestError.InvalidBitkitClaimCapabilities>(
-                    PubkyAuthRequest.parseBitkitClaim(authUrl(capabilities, claim.wireValue), capabilities)
-                        .exceptionOrNull(),
+                    parse(authUrl(access, claim.wireValue), access).exceptionOrNull(),
                 )
             }
         }
+    }
+
+    @Test
+    fun `a shop is recognized with and without a claim`() {
+        for (url in listOf(authUrl(SHOP_CAPABILITIES), authUrl(SHOP_CAPABILITIES, "watch-only-account-v1"))) {
+            val request = parse(url, SHOP_CAPABILITIES, appRequest()).getOrThrow()
+
+            val shop = PubkyAuthShop(appId = "07".repeat(16), label = "shop-1", requestHash = "0a".repeat(32))
+            assertEquals(shop, request.shop)
+            assertEquals(listOf("paykit"), request.serviceNames)
+            assertEquals(SHOP_CAPABILITIES, request.capabilities)
+        }
+    }
+
+    @Test
+    fun `an app asking for anything but a shop's rights is refused as a whole`() {
+        val shop = listOf(AppScope.RequestLabel("shop-1"), AppScope.Settlements, AppScope.Contacts)
+        val refused = shop.map { shop - it } +
+            listOf(AppScope.Pay, AppScope.Recovery, AppScope.ManageContacts, AppScope.Other("new")).map { shop + it } +
+            listOf(
+                shop + AppScope.RequestLabel("shop-2"),
+                shop + AppScope.RequestLabel("shop-1"),
+                shop + AppScope.Settlements,
+                shop + AppScope.Request,
+                listOf(AppScope.Request, AppScope.Settlements, AppScope.Contacts),
+                emptyList(),
+            )
+        for (scopes in refused) {
+            assertIs<PubkyAuthRequestError.InvalidBitkitClaimCapabilities>(
+                parse(authUrl(SHOP_CAPABILITIES), SHOP_CAPABILITIES, appRequest(scopes)).exceptionOrNull(),
+                "$scopes",
+            )
+        }
+        val reordered = parse(authUrl(SHOP_CAPABILITIES), SHOP_CAPABILITIES, appRequest(shop.reversed()))
+        assertEquals("shop-1", reordered.getOrThrow().shop?.label)
+    }
+
+    @Test
+    fun `any part of an app request is found in a link, however it is written`() {
+        val found = listOf(
+            "x-pubky-dispatch-request=a",
+            "x-pubky-dispatch-claim=",
+            "x-pubky-dispatch-origin",
+            "x-pubky-dispatch-later=a",
+            "%78-pubky-dispatch-request=a",
+            "x%2Dpubky%2Ddispatch%2Drequest=a",
+        )
+        for (parameter in found) {
+            assertTrue(PubkyAuthRequest.hasAppRequest(grantSigninUrl(parameter)), parameter)
+        }
+        assertFalse(PubkyAuthRequest.hasAppRequest(grantSigninUrl()))
+        assertFalse(PubkyAuthRequest.hasAppRequest(grantSigninUrl("x-bitkit-claim=x-pubky-dispatch-request")))
     }
 
     @Test
@@ -196,19 +202,6 @@ class PubkyAuthRequestTest {
         invalidUrls.forEach { url ->
             assertIs<PubkyAuthRequestError.InvalidUrl>(PubkyAuthRequest.parseSignup(url).exceptionOrNull())
         }
-    }
-
-    @Test
-    fun `parse recognizes watch-only account claim`() {
-        val capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES
-        val request = PubkyAuthRequest.parse(
-            rawUrl = authUrl(capabilities, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue),
-            clientId = "paykit.test",
-            relay = "https://httprelay.pubky.app/inbox/",
-            capabilities = capabilities,
-        ).getOrThrow()
-
-        assertEquals(PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1), request.bitkitClaim)
     }
 
     @Test
@@ -478,13 +471,6 @@ class PubkyAuthRequestTest {
     }
 
     @Test
-    fun `matcher recognizes the Paykit scope with surrounding whitespace`() {
-        val capabilities = " ${PubkyAuthClaim.REQUIRED_CAPABILITIES} "
-
-        assertTrue(PubkyAuthClaim.matchesRequiredCapabilities(capabilities))
-    }
-
-    @Test
     fun `parse preserves normal auth without Bitkit claim`() {
         val request = PubkyAuthRequest.parse(
             rawUrl = authUrl("/pub/bitkit.to/:rw"),
@@ -531,7 +517,7 @@ class PubkyAuthRequestTest {
 
     @Test
     fun `parse permits Paykit authorization without a companion claim`() {
-        val capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES
+        val capabilities = "/pub/paykit/:rw"
         val result = PubkyAuthRequest.parse(
             rawUrl = authUrl(capabilities),
             clientId = "paykit.test",
@@ -540,76 +526,6 @@ class PubkyAuthRequestTest {
         )
 
         assertEquals(null, result.getOrThrow().bitkitClaim)
-    }
-
-    @Test
-    fun `parse rejects duplicate Bitkit claim`() {
-        val capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES
-        val result = PubkyAuthRequest.parse(
-            rawUrl = authUrl(
-                capabilities,
-                PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue,
-                PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue,
-            ),
-            clientId = "paykit.test",
-            relay = "https://httprelay.pubky.app/inbox/",
-            capabilities = capabilities,
-        )
-
-        assertIs<PubkyAuthRequestError.DuplicateBitkitClaim>(result.exceptionOrNull())
-    }
-
-    @Test
-    fun `parse rejects unknown Bitkit claim`() {
-        val capabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES
-        val result = PubkyAuthRequest.parse(
-            rawUrl = authUrl(capabilities, "unknown-v1"),
-            clientId = "paykit.test",
-            relay = "https://httprelay.pubky.app/inbox/",
-            capabilities = capabilities,
-        )
-
-        val error = assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(result.exceptionOrNull())
-        assertEquals("unknown-v1", error.value)
-    }
-
-    @Test
-    fun `parse rejects watch-only claim with other capabilities`() {
-        val capabilities = "/pub/paykit/v0/:rw"
-        val result = PubkyAuthRequest.parse(
-            rawUrl = authUrl(capabilities, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue),
-            clientId = "paykit.test",
-            relay = "https://httprelay.pubky.app/inbox/",
-            capabilities = capabilities,
-        )
-
-        assertIs<PubkyAuthRequestError.InvalidBitkitClaimCapabilities>(result.exceptionOrNull())
-    }
-
-    @Test
-    fun `parse rejects watch-only claim without write capability`() {
-        val capabilities = "/pub/paykit/:r"
-        val result = PubkyAuthRequest.parse(
-            rawUrl = authUrl(capabilities, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue),
-            clientId = "paykit.test",
-            relay = "https://httprelay.pubky.app/inbox/",
-            capabilities = capabilities,
-        )
-
-        assertIs<PubkyAuthRequestError.InvalidBitkitClaimCapabilities>(result.exceptionOrNull())
-    }
-
-    @Test
-    fun `parse rejects watch-only claim with empty capability`() {
-        val capabilities = "${PubkyAuthClaim.REQUIRED_CAPABILITIES},"
-        val result = PubkyAuthRequest.parse(
-            rawUrl = authUrl(capabilities, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue),
-            clientId = "paykit.test",
-            relay = "https://httprelay.pubky.app/inbox/",
-            capabilities = capabilities,
-        )
-
-        assertIs<PubkyAuthRequestError.InvalidBitkitClaimCapabilities>(result.exceptionOrNull())
     }
 
     @Test
@@ -699,11 +615,23 @@ class PubkyAuthRequestTest {
         )
     }
 
-    private fun companionSelections() = listOf(
-        PubkyAuthClaim(Item.PAYKIT_ACCESS_V1),
-        PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-        PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
-        requireNotNull(PubkyAuthClaim.fromWireValue("watch-only-account-v1.paykit-access-v1")),
+    private fun parse(rawUrl: String, capabilities: String, appRequest: AppRequestView? = null) =
+        PubkyAuthRequest.parse(
+            rawUrl = rawUrl,
+            clientId = "paykit.test",
+            relay = "https://httprelay.pubky.app/inbox/",
+            capabilities = capabilities,
+            appRequest = appRequest,
+        )
+
+    private fun appRequest(
+        scopes: List<AppScope> = listOf(AppScope.RequestLabel("shop-1"), AppScope.Settlements, AppScope.Contacts),
+    ) = AppRequestView(
+        appId = ByteArray(16) { 7 },
+        clientId = "paykit.test",
+        scopes = scopes,
+        expectedSigner = null,
+        requestHash = ByteArray(32) { 10 },
     )
 
     private fun authUrl(capabilities: String, vararg claimValues: String): String {

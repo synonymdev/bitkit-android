@@ -9,8 +9,11 @@ import com.synonym.bitkitcore.IcJitEntry
 import com.synonym.bitkitcore.PreActivityMetadata
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.HwWalletRename
+import to.bitkit.data.PaykitGivenAddress
+import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsData
 import to.bitkit.data.WatchOnlyAccountAllocationState
 import to.bitkit.data.WidgetsData
@@ -23,12 +26,48 @@ data class WalletBackupV1(
     val transfers: List<TransferEntity>,
     val privatePaykitHighestReservedReceiveIndexByAddressType: Map<String, Int>? = null,
     val publicPaykitLegacyAddresses: List<String>? = null,
+    /**
+     * Every address each contact got, by public key, so a payment to one is still theirs after a restore. Both apps
+     * write it.
+     */
+    val paykitGivenAddresses: Map<String, List<PaykitGivenAddress>>? = null,
+    /** Paykit v0.1's SDK backup, carried unchanged until the v0.2 restore flow migrates it. */
     val paykitSdkBackupState: String? = null,
     val watchOnlyAccounts: List<WatchOnlyAccountRecord>? = null,
     val watchOnlyAccountAllocationState: WatchOnlyAccountAllocationState? = null,
     val usdtWallet: String? = null,
     val paykitPaymentState: PaykitPaymentStateBackup? = null,
+    val paykitWallet: PaykitWalletBackup? = null,
 )
+
+/**
+ * The on-chain send guard, which rides in the Paykit v0.1 payment state. The v0.1 fields this build no longer reads
+ * are carried unchanged ([PaykitLegacyBackup]) until the v0.2 restore flow migrates them.
+ */
+@Serializable
+data class PaykitPaymentStateBackup(
+    val subscriptions: Map<String, JsonElement> = emptyMap(),
+    val pendingProofs: List<JsonElement> = emptyList(),
+    val activeOnchainAttempt: ActiveOnchainAttemptBackup? = null,
+    val usdt: JsonElement? = null,
+    val acceptedOneTimeRequests: JsonElement? = null,
+    val allowances: JsonElement? = null,
+    val sentReceipts: JsonElement? = null,
+)
+
+/** The Paykit v0.1 parts of the wallet backup, as the last backup or restore held them. */
+@Serializable
+data class PaykitLegacyBackup(
+    val paykitSdkBackupState: String? = null,
+    val paymentState: PaykitPaymentStateBackup? = null,
+) {
+    companion object {
+        fun from(backup: WalletBackupV1?) = PaykitLegacyBackup(
+            paykitSdkBackupState = backup?.paykitSdkBackupState,
+            paymentState = backup?.paykitPaymentState?.copy(activeOnchainAttempt = null),
+        )
+    }
+}
 
 @Serializable
 data class MetadataBackupV1(
@@ -37,7 +76,20 @@ data class MetadataBackupV1(
     val tagMetadata: List<PreActivityMetadata>,
     val cache: AppCacheData,
     val pubkySession: PubkySessionBackupV1? = null,
+    /** The edits an older version reads: the signed-in identity's and those of none known, by contact. */
     val pubkyContactProfileOverrides: Map<String, PubkyProfileData>? = null,
+    /**
+     * Every identity's edits of its contacts. Null with none, and in envelopes written before this field. Shared with
+     * bitkit-ios, which spells the key the same way.
+     */
+    val pubkyContactEdits: PubkyContactEdits? = null,
+    /** Pubky Ring identities' contacts, keyed by identity, as `PubkyStoreData.ringContacts`. Null with none. */
+    val pubkyRingContacts: Map<String, List<RingContact>>? = null,
+    /**
+     * The contacts each identity deleted, keyed by its pubky, so the Shop import brings none back on another device.
+     * Null in envelopes written before this field. Shared with bitkit-ios, which spells the key the same way.
+     */
+    val pubkyDeletedContacts: Map<String, Set<String>>? = null,
     /** User-set hardware wallet names, keyed by wallet id. Null in envelopes written before this field. */
     val hwWalletNames: Map<String, String>? = null,
     /**
@@ -65,6 +117,9 @@ data class MetadataBackupV1(
 fun List<PreActivityMetadata>.tagRowIds(): Set<String> =
     filter { row -> row.walletId == WalletScope.default && row.tags.any { it.isNotBlank() } }
         .mapTo(mutableSetOf()) { "${it.walletId}/${it.paymentId}" }
+
+/** The ids that hold the contacts dropped for these payments, by hash or txid: never one of [tagRowIds]. */
+fun Set<String>.contactRowIds(): Set<String> = mapTo(mutableSetOf()) { "contact:$it" }
 
 /**
  * An earlier Spark exit address as both apps back it up. [kind] is `keptChange` or `cancelledFunding`; a reader skips

@@ -1,35 +1,22 @@
 <journey name="Automatic Payment Request Presentation">
   <description>
-    Verifies that a newly received request opens automatically in the foreground, waits for another sheet to close, and does not reopen a request the payer already reviewed. Requires two Bitkit instances with separate Pubky identities, saved as each other's contacts and linked, with the payer funded for 21,000 sats; see README.md.
+    Verifies that a newly received request opens automatically while the app is in use and when it comes to the foreground, waits for another sheet to close, and is not presented again, even after a relaunch, once the payer has seen it. Requires two Bitkit instances with separate Pubky identities, saved as each other's contacts, with the payer funded for 21,000 sats; see README.md. Requests are presented after unlock, when the app comes to the foreground, when another sheet closes, and on every requests change once the Paykit wallet has read its feed, so a request that arrives while the app is in use opens by itself. A request whose sheet was shown, by itself or from the bell, never opens by itself again, after a relaunch or an identity switch too. An open drawer holds them back until it closes.
   </description>
   <actions>
     <action>On the payer, leave Bitkit unlocked and in the foreground on Home</action>
-    <action>Background and reopen the payer app, complete app unlock if needed, and leave Home visible while automatic contact and Payment Request refreshes resume</action>
     <action>On the requester, send the payer contact a Payment Request for 21,000 sats with the note "First request"</action>
-    <action>While the payer prepares the request, verify the existing Payment Request confirmation sheet (id "PaymentRequestConfirm") shows the requester's contact name, 21,000 sats and "First request", with the payment swipe control (id "GRAB") disabled and showing progress</action>
-    <action>Close the confirmation while preparation is still pending</action>
-    <action>Allow preparation and another private-message sync to finish; verify the request does not reopen automatically</action>
-    <action>Open Payment Requests, verify "First request" is still pending, and tap Pay on it</action>
-    <action>Verify the existing Payment Request confirmation sheet shows the same sender, amount and note with its payment control disabled and showing progress</action>
-    <action>Wait for fresh validation and wallet preparation to finish; verify that the same sheet remains open and its payment swipe control becomes available without dismissing and reopening the sheet</action>
-    <action>Close the confirmation without paying</action>
+    <action>On the payer, without leaving Home, verify the Payment Request confirmation (testTag "PaymentRequestConfirm") appears with From (testTag "PaymentRequestFrom") showing the requester's contact name, 21,000 sats and For (testTag "PaymentRequestFor") showing "First request"</action>
+    <action>Verify its payment swipe control (testTag "GRAB") is enabled, or becomes so on the same sheet once preparation finishes, then close the confirmation with Back without paying</action>
+    <action>Background and reopen the payer app; verify the request does not open again by itself</action>
+    <action>Tap the Payment Requests bell (testTag "PaymentRequestsBell"), verify "First request" is listed on the Payment Requests sheet (testTag "PaymentRequestsSheet"), and tap its Pay (testTag "PaymentRequestPay-&lt;requestHash&gt;")</action>
+    <action>Verify the same confirmation opens with the same sender, amount and note, then close it without paying</action>
     <action>On the payer, open Receive and leave its sheet open</action>
     <action>On the requester, send the payer contact another Payment Request for 5,000 sats with the note "Second request"</action>
-    <action>Wait for the requester's send operation to finish and for the payer to synchronize its pending requests</action>
-    <action>On the payer, verify Receive stays open without being replaced by confirmation</action>
-    <action>Verify no preparing payment sheet or confirmation covers Receive</action>
-    <action>Close Receive</action>
-    <action>Verify Payment Request confirmation (id "PaymentRequestConfirm") appears automatically with 5,000 sats and For shows "Second request"</action>
-    <action>Close the confirmation without paying</action>
-    <action>Open Payment Requests and verify "First request" and "Second request" each appear once with their original amounts and remain unpaid, then close the list</action>
-    <action>Open Receive and close it again</action>
-    <action>Verify Home remains visible and neither reviewed request reopens automatically</action>
-    <action>On the payer, open the Home menu (id "HeaderMenu") before the next request arrives</action>
-    <action>On the requester, send a Payment Request above the payer's available balance with the note "Unaffordable request"</action>
-    <action>Wait for the payer to synchronize the request and verify no preparing payment sheet or confirmation covers the open drawer</action>
-    <action>Close the drawer and verify the existing Payment Request confirmation sheet shows the request metadata with its payment control disabled and showing progress</action>
-    <action>On the payer, verify an insufficient-balance toast appears once and the preparing confirmation closes without enabling payment</action>
-    <action>Allow another pending-request sync, then open Receive and close it; verify the unaffordable request does not automatically prepare again or repeat its toast</action>
-    <action>Open Payment Requests and tap Pay on "Unaffordable request"; verify this explicit retry shows the insufficient-balance toast again</action>
+    <action>On the payer, verify Receive stays open and no Payment Request confirmation covers it</action>
+    <action>Close Receive; verify the Payment Request confirmation appears by itself with 5,000 sats and For shows "Second request"; close it without paying</action>
+    <action>Open the bell and verify "First request" and "Second request" each appear once with their original amounts and remain unpaid</action>
+    <action>On the payer, open the Home menu (testTag "HeaderMenu"); on the requester, send a Payment Request above the payer's available balance with the note "Unaffordable request"; verify nothing covers the open drawer</action>
+    <action>Close the drawer; verify the request opens by itself, one toast says the balance is too low, and its payment swipe control stays disabled, or the amount screen shows with Continue disabled when Spending is the source; close it and verify no payment was made</action>
+    <action>Force-stop and relaunch the payer; verify none of the requests shown before opens by itself again after unlock</action>
   </actions>
 </journey>

@@ -105,7 +105,7 @@ class TimedSheetManager(private val scope: CoroutineScope) {
                 checkJob = null
                 currentTimedSheet = sheet
                 _currentSheet.update { sheet.type }
-                registeredSheets.remove(sheet)
+                if (!sheet.canShowAgain) registeredSheets.remove(sheet)
                 showSheet(sheet.type)
                 sheet.onShown()
                 return

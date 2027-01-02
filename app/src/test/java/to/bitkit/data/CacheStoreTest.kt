@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -12,13 +15,21 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.di.json
 import to.bitkit.ext.scopedActivityId
+import to.bitkit.models.BackupCategory
+import to.bitkit.models.BackupItemStatus
+import to.bitkit.models.QuickPayLedger
+import to.bitkit.models.QuickPayLedgerRecord
+import to.bitkit.models.QuickPayRecordPhase
+import to.bitkit.models.contactRowIds
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -58,6 +69,129 @@ class CacheStoreTest : BaseUnitTest() {
         assertEquals(MAX_SPARK_OWN_INVOICES, kept.size)
         assertFalse("first" in kept)
         assertTrue("hash0" in kept)
+    }
+
+    @Test
+    fun `forgetting the node id also forgets one that is just being written`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        val isWritten = CompletableDeferred<Unit>()
+        val slow = object : DataStore<AppCacheData> by data {
+            override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData): AppCacheData =
+                data.updateData { before -> transform(before).also { if (it.nodeId != null) isWritten.await() } }
+        }
+        val store = CacheStore(slow)
+
+        val keeping = async { store.setNodeId("node") }
+        val forgetting = async { store.setNodeId(null) }
+        isWritten.complete(Unit)
+        awaitAll(keeping, forgetting)
+
+        assertNull(data.data.first().nodeId)
+    }
+
+    @Test
+    fun `a hardware payment's contact from another device never replaces this one's choice`() = test {
+        val removed = scopedActivityId("trezor:wallet", "removed")
+        val waiting = scopedActivityId("trezor:wallet", "waiting")
+        sut.setActivityContact("removed", "trezor:wallet", contact = null)
+        sut.keepHwActivityContacts(mapOf(waiting to "first"))
+
+        sut.keepHwActivityContacts(mapOf(removed to "theirs", waiting to "theirs"))
+        assertEquals(mapOf(waiting to "first"), sut.data.first().hwActivityContacts)
+
+        sut.setActivityContact("waiting", "trezor:wallet", contact = null)
+        assertEquals(emptyMap(), sut.data.first().hwActivityContacts)
+    }
+
+    @Test
+    fun `a contact removed on another device is kept no longer`() = test {
+        val (removed, replaced, other) = listOf("removed", "replaced", "other").map {
+            scopedActivityId("trezor:wallet", it)
+        }
+        sut.keepHwActivityContacts(mapOf(removed to "alice", replaced to "alice", other to "alice"))
+
+        sut.keepHwActivityContacts(mapOf(replaced to "bob"), removed = setOf(removed, replaced))
+        assertEquals(mapOf(replaced to "bob", other to "alice"), sut.data.first().hwActivityContacts)
+
+        sut.keepHwActivityContacts(emptyMap(), removed = setOf(other))
+        assertEquals(mapOf(replaced to "bob"), sut.data.first().hwActivityContacts)
+    }
+
+    @Test
+    fun `a kept contact follows the one the user sets on its payment`() = test {
+        val kept = scopedActivityId("trezor:wallet", "kept")
+        sut.keepHwActivityContacts(mapOf(kept to "theirs"))
+
+        sut.setActivityContact("kept", "trezor:wallet", contact = "mine")
+        sut.setActivityContact("other", "trezor:wallet", contact = "mine")
+
+        assertEquals(mapOf(kept to "mine"), sut.data.first().hwActivityContacts)
+    }
+
+    @Test
+    fun `the contacts kept for paykit payments stay until a first metadata backup told what is held`() = test {
+        for (id in listOf("HASH", "txid")) sut.addPaykitPaymentContact(id, "contact")
+
+        val neverBackedUp = sut.data.first()
+        sut.removePaykitPaymentContacts(setOf("hash", "txid"))
+        assertEquals(mapOf("hash" to "contact", "txid" to "contact"), neverBackedUp.paykitPaymentContacts)
+        assertEquals(neverBackedUp, sut.data.first())
+
+        sut.updateBackupStatus(BackupCategory.METADATA) { it.copy(required = 5) }
+        val unknown = sut.data.first()
+        sut.removePaykitPaymentContacts(setOf("hash", "txid"))
+        assertEquals(unknown, sut.data.first())
+    }
+
+    @Test
+    fun `dropping a kept contact holds it for the next metadata backup`() = test {
+        sut.updateBackupStatus(BackupCategory.METADATA) { it.copy(synced = 5, heldRowIds = setOf("wallet0/tagged")) }
+        for (id in listOf("HASH", "txid", "other")) sut.addPaykitPaymentContact(id, "contact")
+
+        sut.removePaykitPaymentContacts(setOf("hash", "txid"))
+
+        assertEquals(mapOf("other" to "contact"), sut.data.first().paykitPaymentContacts)
+        val status = sut.data.first().backupStatuses.getValue(BackupCategory.METADATA)
+        assertEquals(setOf("wallet0/tagged") + setOf("hash", "txid").contactRowIds(), status.heldRowIds)
+        assertTrue(status.isRequired)
+    }
+
+    @Test
+    fun `the held rows of an older version are read`() {
+        val status = json.decodeFromString<BackupItemStatus>("""{"heldTagRowIds":["wallet0/tagged"]}""")
+
+        assertEquals(setOf("wallet0/tagged"), status.heldRowIds)
+    }
+
+    @Test
+    fun `the contacts kept under a jade's older id move in one write`() = test {
+        val ids = listOf("waiting", "kept", "shown", "removed")
+        val (waiting, kept, shown) = ids.map { scopedActivityId("jade:new", it) }
+        val removed = scopedActivityId("jade:new", "removed")
+        val other = scopedActivityId("jade:other", "waiting")
+        sut.keepHwActivityContacts(ids.associate { scopedActivityId("jade:old", it) to "older" })
+        sut.keepHwActivityContacts(mapOf(kept to "newer", removed to "newer", other to "other"))
+        sut.setActivityContact("removed", "jade:new", contact = null)
+
+        assertTrue(sut.moveHwActivityContacts("jade:old", "jade:new", shown = mapOf(shown to "own")))
+
+        val moved = mapOf(waiting to "older", kept to "newer", shown to "own", other to "other")
+        assertEquals(moved, sut.data.first().hwActivityContacts)
+        assertFalse(sut.moveHwActivityContacts("jade:old", "jade:new", shown = emptyMap()))
+    }
+
+    @Test
+    fun `a removed wallet's kept contacts are replaced in one write`() = test {
+        val waiting = scopedActivityId("jade:old", "waiting")
+        val (shown, removed) = listOf("shown", "removed").map { scopedActivityId("jade:new", it) }
+        sut.keepHwActivityContacts(mapOf(waiting to "older", shown to "theirs"))
+        sut.setActivityContact("removed", "jade:new", contact = null)
+
+        sut.replaceHwActivityContacts("jade:old", mapOf(shown to "own", removed to "own"))
+        assertEquals(mapOf(shown to "own"), sut.data.first().hwActivityContacts)
+
+        sut.replaceHwActivityContacts("jade:new", emptyMap())
+        assertEquals(emptyMap(), sut.data.first().hwActivityContacts)
     }
 
     @Test
@@ -195,21 +329,138 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pending node send behind the cap of paid ones stays kept`() = test {
-        val paid = settledHashes()
-        sut.seedLdkSendHashes(listOf("pending") + paid)
+    fun `sends whose invoice's expiry isn't known stay kept, however many they are`() = test {
+        val sends = manySends()
+        val paid = sends.drop(sends.size / 2).toSet()
+        sends.forEach {
+            sut.addLdkSendHash(it)
+            sut.addSparkSendHash(it)
+        }
 
-        sut.trimLdkSendHashes(
-            paid = paid.toSet(),
-            failed = emptySet(),
-            listed = paid.toSet() + "pending",
-            live = setOf("pending"),
+        // A listing shows the later half as paid, and the rest not at all.
+        sut.trimLdkSendHashes(paid = paid, failed = emptySet(), listed = paid, live = emptySet())
+        sut.trimSparkSendHashes(paid = paid, failed = emptySet(), listed = paid, live = emptySet())
+
+        assertEquals(sends, sut.data.first().ldkSendHashes)
+        assertEquals(sends, sut.data.first().sparkSendHashes)
+    }
+
+    @Test
+    fun `a node's send is kept as failed until the next one of it or until it is dropped`() = test {
+        val store = expiringStore()
+        store.addLdkFailedSend("H")
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "It isn't kept")
+        store.addLdkSendHash("h")
+        store.addLdkFailedSend("H") { false }
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "It isn't the last one")
+        store.addLdkFailedSend("H")
+        assertEquals(setOf("h"), store.data.first().ldkFailedSends)
+
+        store.addLdkSendHash("H")
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "Sent again")
+
+        store.addLdkFailedSend("h")
+        store.trimLdkSendHashes(paid = emptySet(), failed = setOf("h"), listed = setOf("h"), live = emptySet())
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "Listed")
+
+        store.addLdkSendHash("h")
+        store.addLdkFailedSend("h")
+        store.trimLdkSendHashes(paid = emptySet(), failed = emptySet(), listed = setOf("h"), live = setOf("h"))
+        assertEquals(setOf("h"), store.data.first().ldkFailedSends, "Under way as the listing began")
+        store.trimOpenAgain(isLive = true)
+        assertEquals(setOf("h"), store.data.first().ldkFailedSends, "Recorded since")
+        store.trimOpenAgain()
+        assertEquals(listOf("h"), store.data.first().ldkSendHashes)
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "Open again")
+
+        store.addLdkSendHash("h")
+        store.addLdkFailedSend("h")
+        store.removeLdkSendHash("h")
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "Removed")
+    }
+
+    @Test
+    fun `a node's uncertain send listed as failed is kept until its invoice expired long ago`() = test {
+        for ((expiresAt, left) in listOf(
+            NOW - UNLISTED_SEND_SETTLE_SECS + 1 to setOf("h"),
+            NOW - UNLISTED_SEND_SETTLE_SECS to emptySet(),
+        )) {
+            val store = expiringStore()
+            store.addLdkSendHash("h", expiresAt)
+            store.addLdkUncertainSend("H")
+            store.addLdkFailedSend("h")
+            assertEquals(emptySet(), store.data.first().ldkFailedSends, "The failure can be an earlier one's")
+
+            store.trimLdkSendHashes(paid = emptySet(), failed = setOf("h"), listed = setOf("h"), live = emptySet())
+
+            assertEquals(left.toList(), store.data.first().ldkSendHashes)
+            assertEquals(left, store.data.first().ldkUncertainSends)
+        }
+    }
+
+    @Test
+    fun `a node's send is uncertain until it is listed as open, settled or dropped`() = test {
+        val store = expiringStore()
+        store.addLdkUncertainSend("h")
+        assertEquals(emptySet(), store.data.first().ldkUncertainSends, "It isn't kept")
+        store.addLdkSendHash("h")
+        store.addLdkUncertainSend("H")
+        store.addLdkSendHash("h")
+        store.trimOpenAgain(isLive = true)
+        store.removeLdkUncertainSend("h") { false }
+        assertEquals(setOf("h"), store.data.first().ldkUncertainSends)
+
+        val ends = mapOf<String, suspend () -> Unit>(
+            "listed" to { store.trimOpenAgain() },
+            "settled" to { store.removeLdkUncertainSend("H") },
+            "dropped" to { store.removeLdkSendHash("h") },
         )
+        for ((name, end) in ends) {
+            store.addLdkUncertainSend("h")
+            end()
+            assertEquals(emptySet(), store.data.first().ldkUncertainSends, name)
+        }
+    }
 
-        val kept = sut.data.first().ldkSendHashes
-        assertTrue("pending" in kept)
-        assertEquals(MAX_SPARK_SEND_HASHES, kept.size)
-        assertFalse(paid.first() in kept, "The oldest paid send was kept over the cap")
+    /** A listing that shows the node's send "h" as pending. */
+    private suspend fun CacheStore.trimOpenAgain(isLive: Boolean = false) = trimLdkSendHashes(
+        paid = emptySet(),
+        failed = emptySet(),
+        listed = setOf("h"),
+        live = setOf("h"),
+        reopened = setOf("h"),
+    ) { isLive }
+
+    @Test
+    fun `of two invoices with one payment hash the later expiry counts`() = test {
+        val store = expiringStore()
+        for (expiresAt in listOf(NOW - 1, NOW + 1, NOW - 1)) {
+            store.addLdkSendHash("kept", expiresAt)
+            store.addSparkSendHash("kept", expiresAt)
+        }
+        store.addLdkSendHash("listed", expiresAt = NOW - 1)
+
+        store.trimListed(mapOf("kept" to NOW - 1, "listed" to NOW + 1))
+        store.trimSparkSendHashes(paid = setOf("kept"), failed = emptySet(), listed = setOf("kept"), live = emptySet())
+
+        val data = store.data.first()
+        assertEquals(mapOf("kept" to NOW + 1, "listed" to NOW + 1), data.ldkSendExpiries)
+        assertEquals(setOf("kept", "listed"), data.ldkSendHashes.toSet())
+        assertEquals(listOf("kept"), data.sparkSendHashes)
+    }
+
+    @Test
+    fun `of two invoices with one payment hash the later expiry counts after a restore too`() = test {
+        val restored = AppCacheData(
+            sparkHistoryUnseededSince = NOW,
+            sparkSendHashes = listOf("kept", "listed"),
+            sparkSendExpiries = mapOf("kept" to NOW + 1, "listed" to NOW - 1),
+        )
+        val store = expiringStore(restored)
+
+        store.seedSparkSendHashes(listOf("kept", "listed"), mapOf("kept" to NOW - 1, "listed" to NOW + 1)) { true }
+
+        assertEquals(mapOf("kept" to NOW + 1, "listed" to NOW + 1), store.data.first().sparkSendExpiries)
     }
 
     @Test
@@ -224,33 +475,7 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a node send still pending behind the cap of later sends stays kept`() = test {
-        sut.addLdkSendHash("pending")
-        settledHashes().forEach { sut.addLdkSendHash(it) }
-
-        assertTrue("pending" in sut.data.first().ldkSendHashes)
-    }
-
-    @Test
-    fun `a spark send still pending behind the cap of later sends stays kept`() = test {
-        sut.addSparkSendHash("pending")
-        val paid = settledHashes()
-        paid.forEach { sut.addSparkSendHash(it) }
-
-        sut.trimSparkSendHashes(
-            paid = paid.toSet(),
-            failed = emptySet(),
-            listed = paid.toSet() + "pending",
-            live = setOf("pending"),
-        )
-
-        val kept = sut.data.first().sparkSendHashes
-        assertTrue("pending" in kept)
-        assertEquals(MAX_SPARK_SEND_HASHES, kept.size)
-    }
-
-    @Test
-    fun `node sends listed failed only are dropped under the cap too, a pending one stays`() = test {
+    fun `node sends listed failed only are dropped, a pending one stays`() = test {
         sut.addLdkSendHash("pending")
         sut.addLdkSendHash("failed")
 
@@ -265,7 +490,34 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a paid spark send whose invoice expired is dropped under the cap, an unexpired one stays`() = test {
+    fun `a paid send of an expired invoice is kept for as long as QuickPay has it open`() = test {
+        val record = QuickPayLedgerRecord(
+            id = "record",
+            amountCents = 100,
+            dayKey = "2027-01-15",
+            invoicePaymentHash = "OPEN",
+            phase = QuickPayRecordPhase.SUBMITTED,
+        )
+        val ledger = QuickPayLedger(version = 1, dayKey = "2027-01-15", spentCents = 100, records = listOf(record))
+        val store = expiringStore(AppCacheData(quickPayLedger = ledger))
+        val paid = setOf("open", "settled")
+        paid.forEach {
+            store.addLdkSendHash(it, expiresAt = NOW)
+            store.addSparkSendHash(it, expiresAt = NOW)
+        }
+
+        for (kept in listOf(listOf("open"), emptyList())) {
+            store.trimLdkSendHashes(paid = paid, failed = emptySet(), listed = paid, live = emptySet())
+            store.trimSparkSendHashes(paid = paid, failed = emptySet(), listed = paid, live = emptySet())
+
+            assertEquals(kept, store.data.first().ldkSendHashes)
+            assertEquals(kept, store.data.first().sparkSendHashes)
+            store.update { it.copy(quickPayLedger = ledger.copy(records = emptyList())) }
+        }
+    }
+
+    @Test
+    fun `a paid spark send whose invoice expired is dropped, an unexpired one stays`() = test {
         val store = expiringStore()
         store.addSparkSendHash("expired", expiresAt = NOW)
         store.addSparkSendHash("unexpired", expiresAt = NOW + 1)
@@ -280,10 +532,10 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a paid node send whose invoice is unexpired stays past the cap of newer paid ones`() = test {
+    fun `a paid node send whose invoice is unexpired stays as newer paid ones are dropped`() = test {
         val store = expiringStore()
         store.addLdkSendHash("unexpired", expiresAt = NOW + 3_600)
-        val paid = settledHashes()
+        val paid = manySends()
         paid.forEach { store.addLdkSendHash(it, expiresAt = NOW - 1) }
 
         val listed = paid.toSet() + "unexpired"
@@ -295,17 +547,17 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a paid spark send whose invoice expired is trimmed past the cap with its expiry`() = test {
+    fun `a paid spark send whose invoice expired is dropped with its expiry, among many that aren't`() = test {
         val store = expiringStore()
         store.addSparkSendHash("expired", expiresAt = NOW - 1)
-        val paid = settledHashes()
+        val paid = manySends()
         paid.forEach { store.addSparkSendHash(it, expiresAt = NOW + 3_600) }
 
         val listed = paid.toSet() + "expired"
         store.trimSparkSendHashes(paid = listed, failed = emptySet(), listed = listed, live = emptySet())
 
         val data = store.data.first()
-        assertFalse("expired" in data.sparkSendHashes, "The expired paid send stayed past the cap")
+        assertFalse("expired" in data.sparkSendHashes, "The expired paid send stayed")
         assertFalse("expired" in data.sparkSendExpiries)
     }
 
@@ -336,23 +588,130 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `sends no listing shows with no known expiry are dropped oldest first past the cap`() = test {
-        val unlisted = (0..MAX_SPARK_SEND_HASHES).map { "unlisted$it" }
-        unlisted.forEach { sut.addLdkSendHash(it) }
+    fun `a node's sends are complete once a listing keeps them all, however many`() = test {
+        val store = expiringStore()
+        val sends = manySends()
 
-        sut.trimLdkSendHashes(paid = emptySet(), failed = emptySet(), listed = emptySet(), live = emptySet())
-
-        assertEquals(unlisted.drop(1), sut.data.first().ldkSendHashes)
+        store.trimListed(sends.associateWith { null })
+        assertEquals(sends, store.data.first().ldkSendHashes)
+        assertEquals(NOW, store.data.first().ldkSendHashesCompleteAt)
     }
 
-    private fun expiringStore() = CacheStore(
-        InMemoryDataStore(AppCacheData()),
+    @Test
+    fun `a listing keeps again what an older install dropped, with the expiry its invoice has`() = test {
+        val kept = manySends()
+        val store = expiringStore(AppCacheData(ldkSendHashesSeeded = true, ldkSendHashes = kept))
+        val expiries = kept.associateWith { NOW - 1 }
+
+        store.trimListed(mapOf("expired" to NOW, "unexpired" to NOW + 1, "unknown" to null) + expiries)
+
+        val data = store.data.first()
+        assertEquals(listOf("unexpired", "unknown"), data.ldkSendHashes)
+        assertEquals(mapOf("unexpired" to NOW + 1), data.ldkSendExpiries)
+        assertEquals(NOW, data.ldkSendHashesCompleteAt)
+    }
+
+    @Test
+    fun `a node's sends stay complete as settled ones are dropped and many more are paid`() = test {
+        val store = expiringStore()
+        store.trimListed(mapOf("unknown" to null, "failed" to null))
+        store.addLdkSendHash("expired", expiresAt = NOW)
+
+        store.trimLdkSendHashes(
+            paid = setOf("unknown", "expired"),
+            failed = setOf("failed"),
+            listed = setOf("unknown", "expired", "failed"),
+            live = emptySet(),
+        )
+        assertEquals(listOf("unknown"), store.data.first().ldkSendHashes)
+        assertEquals(NOW, store.data.first().ldkSendHashesCompleteAt)
+
+        val paid = manySends()
+        paid.forEach { store.addLdkSendHash(it) }
+        val listed = paid.toSet() + "unknown"
+        store.trimLdkSendHashes(paid = listed, failed = emptySet(), listed = listed, live = emptySet())
+        assertEquals(listOf("unknown") + paid, store.data.first().ldkSendHashes)
+        assertEquals(NOW, store.data.first().ldkSendHashesCompleteAt)
+    }
+
+    @Test
+    fun `a listing of the later sends alone keeps a node's sends complete but never makes them so`() = test {
+        val store = expiringStore()
+        store.trimListed(mapOf("later" to null), isWhole = false)
+        assertEquals(listOf("later"), store.data.first().ldkSendHashes)
+        assertNull(store.data.first().ldkSendHashesCompleteAt)
+
+        store.trimListed(mapOf("earlier" to null, "later" to null))
+        store.trimListed(mapOf("latest" to null), listedAt = NOW + 60, isWhole = false)
+        assertEquals(setOf("earlier", "later", "latest"), store.data.first().ldkSendHashes.toSet())
+        assertEquals(NOW + 60, store.data.first().ldkSendHashesCompleteAt)
+    }
+
+    @Test
+    fun `a send is dropped unless the cache inside the write says to keep it, and the others stay complete`() = test {
+        for ((listedAt, left) in listOf(NOW to emptyList(), NOW + 1 to listOf("h"))) {
+            val data = InMemoryDataStore(AppCacheData(ldkSendHashes = listOf("h"), ldkSendHashesCompleteAt = NOW))
+            val listedBeforeWrite = object : DataStore<AppCacheData> by data {
+                override suspend fun updateData(transform: suspend (t: AppCacheData) -> AppCacheData): AppCacheData {
+                    data.updateData { it.copy(ldkSendHashesCompleteAt = listedAt) }
+                    return data.updateData(transform)
+                }
+            }
+
+            CacheStore(listedBeforeWrite).removeLdkSendHash("h") { it.ldkSendHashesCompleteAt != NOW }
+
+            assertEquals(left, data.data.first().ldkSendHashes)
+            assertEquals(listedAt, data.data.first().ldkSendHashesCompleteAt)
+        }
+    }
+
+    @Test
+    fun `a trim without the listed sends never makes a node's sends complete`() = test {
+        sut.addLdkSendHash("paid")
+
+        sut.trimLdkSendHashes(paid = setOf("paid"), failed = emptySet(), listed = setOf("paid"), live = emptySet())
+
+        assertNull(sut.data.first().ldkSendHashesCompleteAt)
+    }
+
+    @Test
+    fun `a number of channels already kept isn't written again`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        var writes = 0
+        val store = CacheStore(
+            object : DataStore<AppCacheData> by data {
+                override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData) =
+                    data.updateData(transform).also { writes++ }
+            },
+        )
+
+        for (count in listOf(1, 1, 0, 0)) store.setKnownChannelCount(count) { true }
+
+        assertEquals(0, store.data.first().knownChannelCount)
+        assertEquals(2, writes)
+    }
+
+    /** A listing that shows [sends] as paid, with their invoices' expiries. */
+    private suspend fun CacheStore.trimListed(
+        sends: Map<String, Long?>,
+        listedAt: Long = NOW,
+        isWhole: Boolean = true,
+    ) = trimLdkSendHashes(
+        paid = sends.keys,
+        failed = emptySet(),
+        listed = sends.keys,
+        live = emptySet(),
+        sends = ListedLdkSends(sends, listedAt, isWhole),
+    )
+
+    private fun expiringStore(data: AppCacheData = AppCacheData()) = CacheStore(
+        InMemoryDataStore(data),
         object : Clock {
             override fun now() = Instant.fromEpochSeconds(NOW)
         },
     )
 
-    private fun settledHashes() = (1..MAX_SPARK_SEND_HASHES).map { "paid$it" }
+    private fun manySends() = List(200) { "paid$it" }
 
     private companion object {
         const val NOW = 1_800_000_000L

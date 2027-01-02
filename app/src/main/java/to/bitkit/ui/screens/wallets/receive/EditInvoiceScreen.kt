@@ -71,11 +71,11 @@ fun EditInvoiceScreen(
     onClickAddTag: () -> Unit,
     onClickTag: (String) -> Unit,
     onDescriptionUpdate: (String) -> Unit,
-    showPaymentRequestButton: Boolean,
-    onClickPaymentRequest: (amountSats: ULong, note: String) -> Unit,
     onBack: () -> Unit,
     onchainOnly: Boolean = false,
     updateOnchainInvoice: (ULong?) -> Unit = {},
+    showPaymentRequestButton: Boolean = false,
+    onClickPaymentRequest: (amountSats: ULong, note: String) -> Unit = { _, _ -> },
     currencies: CurrencyState = LocalCurrencies.current,
 ) {
     var keyboardVisible by remember { mutableStateOf(false) }
@@ -107,11 +107,11 @@ fun EditInvoiceScreen(
         },
         onClickAddTag = onClickAddTag,
         onClickTag = onClickTag,
+        onchainOnly = onchainOnly,
         showPaymentRequestButton = showPaymentRequestButton,
         onClickPaymentRequest = {
             onClickPaymentRequest(amountInputUiState.sats.toULong(), walletUiState.bip21Description)
         },
-        onchainOnly = onchainOnly,
     )
 }
 
@@ -132,9 +132,9 @@ fun EditInvoiceContent(
     onClickAddTag: () -> Unit,
     onTextChanged: (String) -> Unit,
     onClickTag: (String) -> Unit,
+    isLoading: Boolean = false,
     showPaymentRequestButton: Boolean = false,
     onClickPaymentRequest: () -> Unit = {},
-    isLoading: Boolean = false,
     currencies: CurrencyState = LocalCurrencies.current,
 ) {
     val amountInputUiState by amountInputViewModel.uiState.collectAsStateWithLifecycle()

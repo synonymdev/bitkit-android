@@ -59,6 +59,7 @@ import kotlinx.coroutines.sync.withLock
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.env.Env
@@ -76,6 +77,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import breez_sdk_spark.Network as SparkNetwork
 
+/** An [event] of Spark with the wallet that it belongs to, as it can wait in line until that wallet was wiped. */
+data class SparkEvent(val event: SdkEvent, val walletGeneration: Long?)
+
 /**
  * Wraps the Breez SDK on Spark, which keeps Lightning available without channels after Blocktank stopped
  * selling them. The Spark wallet derives its keys from the Bitkit seed on its own path (`m/8797555'`).
@@ -84,6 +88,7 @@ import breez_sdk_spark.Network as SparkNetwork
 class SparkService @Inject constructor(
     private val keychain: Keychain,
     private val profileRemovalStore: ProfileRemovalStore,
+    private val connectionRecovery: WalletConnectionRecovery,
 ) {
     companion object {
         /** When an invoice made at [timestamp] with [expiry] seconds to live expires, in epoch seconds. */
@@ -198,8 +203,8 @@ class SparkService @Inject constructor(
     @Volatile
     private var sendKeySecret: ByteArray? = null
 
-    private val _events = MutableSharedFlow<SdkEvent>(extraBufferCapacity = 64)
-    val events: SharedFlow<SdkEvent> = _events.asSharedFlow()
+    private val _events = MutableSharedFlow<SparkEvent>(extraBufferCapacity = 64)
+    val events: SharedFlow<SparkEvent> = _events.asSharedFlow()
 
     /** Spark runs on mainnet with a Breez API key, and on Lightspark's hosted regtest, which needs none. */
     val isSupported: Boolean
@@ -250,10 +255,14 @@ class SparkService @Inject constructor(
             }
             builder.build()
         }
+        val connectedFor = connectionRecovery.currentGeneration()
         listenerId = connected.addEventListener(
             object : EventListener {
                 override suspend fun onEvent(event: SdkEvent) {
-                    _events.emit(event)
+                    // A wipe that ended before it disconnected Spark leaves it to the wallet that is still there. What
+                    // Spark tells only after it was disconnected isn't the next wallet's.
+                    val current = connectionRecovery.currentGeneration()
+                    _events.emit(SparkEvent(event, if (sdk === connected) current else connectedFor))
                 }
             },
         )
@@ -264,6 +273,9 @@ class SparkService @Inject constructor(
         Logger.info("Connected Spark wallet on '$network' with chain '$chain' and exit '$isExiting'", context = TAG)
         true
     }
+
+    /** Runs [block] unless the Spark wallet is connected, which can connect only after it. */
+    suspend fun runWhileDisconnected(block: suspend () -> Unit) = mutex.withLock { if (sdk == null) block() }
 
     suspend fun disconnect() = mutex.withLock {
         val current = sdk ?: return@withLock
@@ -485,11 +497,8 @@ sealed class SparkError(message: String, cause: Throwable? = null) : AppError(me
     /** The withdrawal fee rose above the fee the user confirmed. */
     class WithdrawalFeeChanged : SparkError("Spark withdrawal fee changed since it was confirmed")
 
-    /** An earlier contact withdrawal, to [address] for [contact] where its journal records them, is still settling. */
-    class WithdrawalPending(
-        val address: String? = null,
-        val contact: String? = null,
-    ) : SparkError("An earlier Spark withdrawal is still settling")
+    /** An earlier contact withdrawal is still settling. */
+    class WithdrawalPending : SparkError("An earlier Spark withdrawal is still settling")
 
     /** Spark could withdraw to the contact, but its balance can't cover the amount plus the withdrawal fee. */
     class WithdrawalOverBalance : SparkError("Spark balance can't cover the withdrawal and its fee")
@@ -510,6 +519,10 @@ sealed class SparkError(message: String, cause: Throwable? = null) : AppError(me
     /** Spark refused to pay an expired Lightning invoice, before anything left the wallet. */
     class InvoiceExpired(cause: Throwable? = null) : SendRefused("The Lightning invoice has expired", cause)
 
-    /** Refused a still-valid invoice created before the restore, as Spark can't show it didn't pay it then. */
-    class RestoredInvoiceUnverified : SendRefused("Spark can't show it didn't pay this invoice before the restore")
+    /**
+     * Refused a still-valid invoice created before the restore, as Spark can't show it didn't pay it then.
+     * [operatorStatus] is that of the send the Spark operators show, null when they show none or can't be asked.
+     */
+    class RestoredInvoiceUnverified(val operatorStatus: PaymentStatus? = null) :
+        SendRefused("Spark can't show it didn't pay this invoice before the restore")
 }

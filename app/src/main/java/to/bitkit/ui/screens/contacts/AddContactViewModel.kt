@@ -18,18 +18,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyProfile
-import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
-import to.bitkit.repositories.Endpoint
-import to.bitkit.repositories.PrivatePaykitPaymentContext
-import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.PublicPaykitPaymentResult
-import to.bitkit.repositories.PublicPaykitRepo
+import to.bitkit.services.paykit.PaykitContactPayment
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
-import to.bitkit.usecases.RefreshContactPaykitLinkUseCase
+import to.bitkit.ui.utils.sendPaused
+import to.bitkit.ui.utils.sendUnconfirmed
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -37,9 +36,7 @@ import javax.inject.Inject
 class AddContactViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
-    private val publicPaykitRepo: PublicPaykitRepo,
-    private val privatePaykitRepo: PrivatePaykitRepo,
-    private val refreshContactPaykitLink: RefreshContactPaykitLinkUseCase,
+    private val requests: PaykitWalletRequests,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -58,14 +55,9 @@ class AddContactViewModel @Inject constructor(
     val effects = _effects.asSharedFlow()
 
     private var profileJob: Job? = null
-    private var payJob: Job? = null
 
     init {
         fetchProfile(publicKey)
-    }
-
-    fun onPublicKeyChange(value: String) {
-        _uiState.update { it.copy(publicKeyInput = value, error = null) }
     }
 
     fun fetchProfile(publicKey: String) {
@@ -75,11 +67,14 @@ class AddContactViewModel @Inject constructor(
                 it.copy(
                     isLoading = true,
                     fetchedProfile = null,
+                    hasPayableEndpoint = false,
                     error = null,
                     publicKeyInput = publicKey,
-                    hasPublicPaymentEndpoint = false,
                 )
             }
+            // A relaunch onto this screen checks the key against the identity and contacts only once the identity is
+            // restored and its wallet's contacts are read, so a saved contact is never offered to add again.
+            pubkyRepo.awaitContactsRead()
             pubkyRepo.fetchContactProfile(publicKey)
                 .onSuccess { profile ->
                     currentCoroutineContext().ensureActive()
@@ -89,9 +84,8 @@ class AddContactViewModel @Inject constructor(
                             isLoading = false,
                         )
                     }
-                    val hasEndpoint = loadPaymentEndpoint(profile.publicKey)
-                    currentCoroutineContext().ensureActive()
-                    _uiState.update { it.copy(hasPublicPaymentEndpoint = hasEndpoint) }
+                    val canPay = PaykitFeatureFlags.arePaymentsAvailable && PaykitFeatureFlags.canPayWithoutRequest
+                    if (canPay) loadPayableEndpoint(profile.publicKey)
                 }
                 .onFailure { error ->
                     currentCoroutineContext().ensureActive()
@@ -110,99 +104,42 @@ class AddContactViewModel @Inject constructor(
                             },
                         )
                     }
-                    if (error == PubkyContactError.AlreadyExists) {
-                        refreshContactPaykitLink(publicKey)
-                    }
                 }
         }
     }
 
-    private suspend fun loadPaymentEndpoint(publicKey: String): Boolean {
-        return publicPaykitRepo.hasPayablePublicEndpoint(publicKey)
-            .onFailure {
-                Logger.warn(
-                    "Failed to load public Paykit endpoint for '${PubkyPublicKeyFormat.redacted(publicKey)}'",
-                    it,
-                    context = TAG,
-                )
-            }
-            .getOrDefault(false)
-    }
-
-    fun payContact() {
-        val profile = _uiState.value.fetchedProfile ?: return
-        if (payJob?.isActive == true || _uiState.value.isPayLoading) return
-        // A profile that is already a saved contact pays the way a saved contact does; others pay publicly.
-        payJob = viewModelScope.launch {
-            _uiState.update { it.copy(isPayLoading = true) }
-            if (!openPayment(profile)) _uiState.update { it.copy(isPayLoading = false) }
-        }
-    }
-
-    private suspend fun openPayment(profile: PubkyProfile): Boolean {
-        var isOpened = false
-        privatePaykitRepo.beginSavedContactPayment(profile.publicKey)
-            .onSuccess { result ->
-                when (result) {
-                    is PublicPaykitPaymentResult.Opened -> {
-                        isOpened = true
-                        _effects.emit(
-                            AddContactEffect.OpenPayment(
-                                paymentRequest = result.paymentRequest,
-                                publicKey = profile.publicKey,
-                                privatePaymentContext = result.privatePaymentContext,
-                                endpoints = result.endpoints,
-                            )
-                        )
-                    }
-                    PublicPaykitPaymentResult.NoEndpoint ->
-                        showPayError(R.string.slashtags__error_pay_empty_msg)
-                    PublicPaykitPaymentResult.NotOpened ->
-                        showPayError(R.string.slashtags__error_pay_not_opened_msg)
-                    PublicPaykitPaymentResult.PrivateLinkPending ->
-                        showPayError(R.string.contacts__pay_private_link_pending)
-                    PublicPaykitPaymentResult.WaitingForUpdatedPaymentList ->
-                        showPayError(R.string.slashtags__error_pay_waiting_msg)
-                }
-            }
-            .onFailure {
-                val redactedPublicKey = PubkyPublicKeyFormat.redacted(profile.publicKey)
-                Logger.warn(
-                    "Failed to begin Paykit payment for '$redactedPublicKey'",
-                    it,
-                    context = TAG,
-                )
-                showPayError(R.string.slashtags__error_pay_not_opened_msg)
-            }
-        return isOpened
-    }
-
-    private suspend fun showPayError(messageRes: Int) {
-        ToastEventBus.send(
-            type = Toast.ToastType.WARNING,
-            title = context.getString(R.string.slashtags__error_pay_title),
-            description = context.getString(messageRes),
-        )
+    private suspend fun loadPayableEndpoint(publicKey: String) {
+        val hasEndpoint = PaykitContactPayment.hasPublicDestinations(requests, publicKey)
+        currentCoroutineContext().ensureActive()
+        _uiState.update { it.copy(hasPayableEndpoint = hasEndpoint) }
     }
 
     fun saveContact() {
         if (_uiState.value.isLoading) return
         val profile = _uiState.value.fetchedProfile ?: return
+        // A key opened while signed out fails to save with an error; only a sign-out mid-save ends quietly.
+        val wasSignedIn = pubkyRepo.currentSignIn() != null
         _uiState.update { it.copy(isLoading = true) }
         viewModelScope.launch {
             pubkyRepo.addContact(profile.publicKey, profile)
                 .onSuccess {
-                    refreshContactPaykitLink(profile.publicKey)
                     _effects.emit(AddContactEffect.ContactSaved(profile.publicKey))
                 }
                 .onFailure {
-                    Logger.error("Failed to save contact", it, context = TAG)
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            error = context.getString(R.string.common__error_body),
-                        )
+                    _uiState.update { state -> state.copy(isLoading = false) }
+                    if (it == PubkyContactError.SignInChanged && wasSignedIn) {
+                        Logger.info("Stopped saving a contact after a sign-out", context = TAG)
+                        return@onFailure
                     }
+                    Logger.error("Failed to save contact", it, context = TAG)
+                    if (ToastEventBus.sendPaused(it, context)) return@onFailure
+                    if (it is PubkyContactError.Unconfirmed) return@onFailure ToastEventBus.sendUnconfirmed(context)
+                    ToastEventBus.send(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.contacts__edit_save_error),
+                        // The sign-in error's message is internal; its localized title says enough.
+                        description = if (it == PubkyContactError.SignInChanged) null else it.toastDescription(context),
+                    )
                 }
         }
     }
@@ -213,17 +150,11 @@ data class AddContactUiState(
     val publicKeyInput: String = "",
     val fetchedProfile: PubkyProfile? = null,
     val isLoading: Boolean = false,
-    val hasPublicPaymentEndpoint: Boolean = false,
-    val isPayLoading: Boolean = false,
     val error: String? = null,
+    /** The contact publishes a public endpoint this wallet can pay, so it can be paid before it's saved. */
+    val hasPayableEndpoint: Boolean = false,
 )
 
 sealed interface AddContactEffect {
     data class ContactSaved(val publicKey: String) : AddContactEffect
-    data class OpenPayment(
-        val paymentRequest: String,
-        val publicKey: String,
-        val privatePaymentContext: PrivatePaykitPaymentContext? = null,
-        val endpoints: List<Endpoint> = emptyList(),
-    ) : AddContactEffect
 }

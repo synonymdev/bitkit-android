@@ -9,7 +9,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,11 +19,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.coroutines.Job
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
-import to.bitkit.repositories.Endpoint
-import to.bitkit.repositories.PrivatePaykitPaymentContext
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PubkyContactRow
@@ -36,32 +32,24 @@ import to.bitkit.ui.theme.Colors
 @Composable
 fun SendContactSelectScreen(
     viewModel: SendContactSelectViewModel,
+    openingContact: String?,
     onBack: () -> Unit,
-    onOpenPayment: (String, String, PrivatePaykitPaymentContext?, List<Endpoint>) -> Job?,
+    onContactClick: (String) -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) {
-        viewModel.effects.collect {
-            when (it) {
-                is SendContactSelectEffect.OpenPayment ->
-                    viewModel.onPaymentOpening(
-                        onOpenPayment(it.paymentRequest, it.publicKey, it.privatePaymentContext, it.endpoints)
-                    )
-            }
-        }
-    }
-
     SendContactSelectContent(
         uiState = uiState,
+        openingContact = openingContact,
         onBack = onBack,
-        onContactClick = viewModel::payContact,
+        onContactClick = onContactClick,
     )
 }
 
 @Composable
 internal fun SendContactSelectContent(
     uiState: SendContactSelectUiState,
+    openingContact: String? = null,
     onBack: () -> Unit = {},
     onContactClick: (String) -> Unit = {},
 ) {
@@ -78,7 +66,7 @@ internal fun SendContactSelectContent(
         )
 
         when {
-            uiState.isLoading && uiState.contacts.isEmpty() -> {
+            !uiState.isIdentityChecked || uiState.isLoading && uiState.contacts.isEmpty() -> {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.fillMaxSize()
@@ -103,7 +91,7 @@ internal fun SendContactSelectContent(
 
             else -> SendContactList(
                 contacts = uiState.contacts,
-                resolvingPublicKey = uiState.resolvingPublicKey,
+                openingContact = openingContact,
                 onContactClick = onContactClick,
             )
         }
@@ -113,7 +101,7 @@ internal fun SendContactSelectContent(
 @Composable
 private fun SendContactList(
     contacts: ImmutableList<PubkyProfile>,
-    resolvingPublicKey: String?,
+    openingContact: String?,
     onContactClick: (String) -> Unit,
 ) {
     LazyColumn(
@@ -124,8 +112,8 @@ private fun SendContactList(
         items(contacts, key = { it.publicKey }) { contact ->
             PubkyContactRow(
                 profile = contact,
-                isEnabled = resolvingPublicKey == null,
-                isLoading = resolvingPublicKey == contact.publicKey,
+                isEnabled = openingContact == null,
+                isLoading = openingContact == contact.publicKey,
                 onClick = { onContactClick(contact.publicKey) },
                 modifier = Modifier.testTag("SendContact_${contact.publicKey}")
             )
@@ -141,6 +129,7 @@ private fun Preview() {
         SendContactSelectContent(
             uiState = SendContactSelectUiState(
                 contacts = persistentListOf(PubkyProfile.placeholder("pubky1")),
+                isIdentityChecked = true,
             ),
         )
     }

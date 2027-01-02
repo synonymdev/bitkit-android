@@ -42,6 +42,16 @@ fun List<ChannelDetails>?.totalNextOutboundHtlcLimitSats(): ULong = this?.filter
     ?.sumOf { msatFloorOf(it.nextOutboundHtlcLimitMsat) }
     ?: 0u
 
+/**
+ * Whether a payment waits for these channels to be usable: none is yet, or those that are can't send [amountSats] but
+ * can together with the ready ones whose peer isn't back. A payment is split over channels, so their limits add up.
+ */
+fun List<ChannelDetails>.awaitsUsable(amountSats: ULong?): Boolean {
+    if (none { it.isUsable }) return isNotEmpty()
+    if (amountSats == null || totalNextOutboundHtlcLimitSats() >= amountSats) return false
+    return filterOpen().sumOf { msatFloorOf(it.nextOutboundHtlcLimitMsat) } >= amountSats
+}
+
 /** Calculates the total remote balance (inbound capacity) from open channels. */
 fun List<ChannelDetails>.calculateRemoteBalance(): ULong = this
     .filterOpen()

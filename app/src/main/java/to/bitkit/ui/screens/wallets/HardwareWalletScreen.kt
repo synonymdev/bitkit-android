@@ -56,6 +56,7 @@ import to.bitkit.ui.components.illustrationRotation
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.screens.wallets.activity.components.activityListGroupedItems
+import to.bitkit.ui.screens.wallets.activity.components.rememberActivityContacts
 import to.bitkit.ui.screens.wallets.activity.utils.previewOnchainActivityItems
 import to.bitkit.ui.shared.util.blockPointerInputPassthrough
 import to.bitkit.ui.theme.AppThemeSurface
@@ -160,6 +161,7 @@ private fun HardwareWalletContent(
                 .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Vertical))
         )
 
+        val contacts by rememberActivityContacts()
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -202,6 +204,7 @@ private fun HardwareWalletContent(
                     onEmptyActivityRowClick = {},
                     showFooter = false,
                     hardwareIds = hardwareIds,
+                    contacts = contacts,
                     footerContent = {
                         RemoveHardwareWalletButton(
                             walletName = wallet.name,

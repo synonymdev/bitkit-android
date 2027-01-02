@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.utils.AppError
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Instant
 
 /** Rust converts sat/vB to sat/kwu by multiplying by 250; validate before the unchecked FFI factory. */
@@ -32,22 +33,30 @@ class PreparedOnchainSend(
 ) {
     private val mutex = Mutex()
     private var result: Result<OnchainSendOutcome>? = null
-
-    @Volatile
-    private var isReleased = false
+    private val isReleased = AtomicBoolean(false)
 
     /** Whether the node and wallet that signed this transaction can still submit it. */
-    val isUsable: Boolean get() = !isReleased && isCurrent()
+    val isUsable: Boolean get() = !isReleased.get() && isCurrent()
 
     /** Drops the native transaction of a send that was never submitted, while its node can still cancel it. */
     fun release() {
-        isReleased = true
-        discard()
+        if (isReleased.compareAndSet(false, true)) discard()
+    }
+
+    /** Runs [block], what comes before this send is submitted, and drops the send when that fails. */
+    internal inline fun <T> orRelease(block: () -> T): T {
+        var isDone = false
+        try {
+            return block().also { isDone = true }
+        } finally {
+            // Its change address is free again now, not when its handle is collected.
+            if (!isDone) release()
+        }
     }
 
     suspend fun broadcast(beforeDispatch: suspend () -> Unit = {}): OnchainSendOutcome = withContext(NonCancellable) {
         mutex.withLock {
-            if (isReleased) throw PreparedOnchainSendRefused(OnchainSendReviewInterruptedError())
+            if (isReleased.get()) throw PreparedOnchainSendRefused(OnchainSendReviewInterruptedError())
             val cached = result ?: runSuspendCatching { submit(beforeDispatch) }.also { result = it }
             cached.getOrThrow()
         }
@@ -154,12 +163,14 @@ class OnchainSendCoordinator(
         }
     }
 
+    /** Tells [onAccepted] of an accepted send, with its txid, before this returns. */
     suspend fun retryOriginal(
         attemptId: String,
         walletId: String,
         feeRateSatsPerVByte: ULong,
-        paymentDeadlineAt: Instant? = null,
+        recheckBeforeSubmission: suspend () -> Unit = {},
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
+        onAccepted: (String, OnchainSendAttempt) -> Unit = { _, _ -> },
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): Result<OnchainSendOutcome> = withContext(ioDispatcher) {
         val result = runSuspendCatching {
@@ -170,6 +181,7 @@ class OnchainSendCoordinator(
                 }
                 if (attempt.hasPositiveEvidence) {
                     return@withLock OnchainSendOutcome.Accepted(requireNotNull(attempt.txid))
+                        .also { onAccepted(it.txid, attempt) }
                 }
                 if (!attempt.isUnresolved || attempt.originalInputs.isNullOrEmpty() ||
                     attempt.candidateTxids.isEmpty()
@@ -177,21 +189,29 @@ class OnchainSendCoordinator(
                     throw OnchainSendBlockedError(attempt)
                 }
                 require(OnchainRecoveryFeeRate.isValid(feeRateSatsPerVByte))
-                val prepared = sender.prepareRecovery(attempt, feeRateSatsPerVByte, paymentDeadlineAt)
-                approvePrepared(prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte))
-                val retained = store.retainPreparedReceipt(
-                    attempt.attemptId,
-                    attempt.walletIndex,
-                    prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte),
-                    isRecovery = true,
-                )
-                try {
-                    authorizeOriginal(retained)
-                } catch (error: Throwable) {
-                    store.discardUnsubmittedRetryCandidate(attempt, prepared.receipt.txid)
-                    throw error
+                val prepared = sender.prepareRecovery(attempt, feeRateSatsPerVByte)
+                val retained = prepared.orRelease {
+                    approvePrepared(prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte))
+                    store.retainPreparedReceipt(
+                        attempt.attemptId,
+                        attempt.walletIndex,
+                        prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte),
+                        isRecovery = true,
+                    ).also {
+                        try {
+                            authorizeOriginal(it)
+                        } catch (error: Throwable) {
+                            store.discardUnsubmittedRetryCandidate(attempt, prepared.receipt.txid)
+                            throw error
+                        }
+                    }
                 }
-                submit(retained, prepared, recoveryOriginal = attempt)
+                // What comes of its broadcast is saved and told though the caller leaves meanwhile.
+                withContext(NonCancellable) {
+                    submit(retained, prepared, attempt, recheckBeforeSubmission).also {
+                        if (it is OnchainSendOutcome.Accepted) onAccepted(it.txid, retained)
+                    }
+                }
             }
         }
         if (result.isFailure) {
@@ -203,7 +223,9 @@ class OnchainSendCoordinator(
                 }
             }.getOrNull()
             if (winner?.attemptId == attemptId && winner.walletId == walletId && winner.hasPositiveEvidence) {
-                return@withContext Result.success(OnchainSendOutcome.Accepted(requireNotNull(winner.txid)))
+                val accepted = OnchainSendOutcome.Accepted(requireNotNull(winner.txid))
+                onAccepted(accepted.txid, winner)
+                return@withContext Result.success(accepted)
             }
         }
         result
@@ -213,6 +235,7 @@ class OnchainSendCoordinator(
         attempt: OnchainSendAttempt,
         prepared: PreparedOnchainSend,
         recoveryOriginal: OnchainSendAttempt? = null,
+        recheckBeforeSubmission: suspend () -> Unit = {},
     ): OnchainSendOutcome {
         var nativeDispatchEntered = false
         val outcome = runSuspendCatching {
@@ -223,11 +246,14 @@ class OnchainSendCoordinator(
             ) { beforeDispatch ->
                 prepared.broadcast {
                     beforeDispatch()
+                    // Saving and the wait for the node's queue suspend, so the caller is asked once more, last.
+                    recheckBeforeSubmission()
                     nativeDispatchEntered = true
                 }
             }
         }.getOrElse { error ->
             if (!nativeDispatchEntered && recoveryOriginal != null) {
+                prepared.release()
                 store.discardUnsubmittedRetryCandidate(recoveryOriginal, prepared.receipt.txid)
             }
             val winner = runSuspendCatching { store.current() }.getOrNull()

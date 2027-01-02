@@ -187,7 +187,7 @@ private fun Content(
                             iconResId = R.drawable.ic_lock_key,
                             text = identity.name,
                             onClick = { onIdentityClick(identity.pubky) },
-                            enabled = uiState.adoptingPubky == null,
+                            enabled = uiState.adoptingPubky == null || uiState.isWaitingFor(identity.pubky),
                             isLoading = isAdopting,
                             caption = identity.caption,
                             trailing = {
