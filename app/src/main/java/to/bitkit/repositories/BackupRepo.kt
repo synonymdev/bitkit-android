@@ -283,6 +283,10 @@ class BackupRepo @Inject constructor(
     @Volatile
     private var markedPaykitStoreChange = 0L
 
+    /** The contacts' photos were looked for since the app started, so a restart of the observers doesn't repeat it. */
+    @Volatile
+    private var hasCheckedContactPhotos = false
+
     private val _isRestoring = MutableStateFlow(false)
     val isRestoring: StateFlow<Boolean> = _isRestoring.asStateFlow()
 
@@ -361,6 +365,7 @@ class BackupRepo @Inject constructor(
         _isWiping.update { isWiping }
         if (isWiping) {
             hasBackedUpSparkConnection = false
+            hasCheckedContactPhotos = false
             cancelMerge()
         }
     }
@@ -505,7 +510,10 @@ class BackupRepo @Inject constructor(
             }.onSuccess {
                 currentCoroutineContext().ensureActive()
                 if (!_isWiping.value && startupImport.get() === session) {
-                    owner.scope.launch { mergeStoredCopiesWithRetry(owner.generation, session) }
+                    owner.scope.launch {
+                        mergeStoredCopiesWithRetry(owner.generation, session)
+                        checkContactPhotos(owner.generation)
+                    }
                 } else {
                     endStartupImport(session)
                 }
@@ -1791,6 +1799,38 @@ class BackupRepo @Inject constructor(
         }
     }
 
+    /**
+     * Looks for the contacts' photos in the backup once per app start, if this phone has one that is in use, and
+     * uploads those missing there. An older Bitkit on the other phone may have deleted one after this phone found it,
+     * and nothing else starts a backup for that. Tries again until it succeeds or the observers stop. A slow server can
+     * take minutes, so only each upload holds the other backups up.
+     */
+    private suspend fun checkContactPhotos(owner: BackupOwner) {
+        var retryDelay = STARTUP_MERGE_RETRY_DELAY
+        while (!hasCheckedContactPhotos) {
+            runSuspendCatching {
+                if (!canCheckContactPhotos(owner)) return@runSuspendCatching
+                for (reference in contactPhotos.missingInBackup()) {
+                    walletBackupMutex.withLock {
+                        // A restore, wipe or other wallet can have come since the last one.
+                        if (!canCheckContactPhotos(owner)) return@runSuspendCatching
+                        contactPhotos.upload(reference)
+                    }
+                }
+                if (canCheckContactPhotos(owner)) hasCheckedContactPhotos = true
+            }.onFailure {
+                Logger.warn("Failed to look for the contacts' photos in the backup", it, context = TAG)
+            }
+            if (hasCheckedContactPhotos) return
+            delay(retryDelay)
+            retryDelay = minOf(retryDelay * 2, CONTACT_PHOTOS_MAX_RETRY_DELAY)
+        }
+    }
+
+    private suspend fun canCheckContactPhotos(owner: BackupOwner): Boolean =
+        !shouldSkipBackup(BackupCategory.METADATA) && !hasPendingWalletRestore() &&
+            synchronized(lifecycleLock) { !resetting && ownsState(owner) }
+
     private fun endStartupImport(session: Any?) {
         if (session != null && startupImport.compareAndSet(session, null)) reservationImports.update { it - session }
     }
@@ -1921,7 +1961,7 @@ class BackupRepo @Inject constructor(
         // Another device's removal of a Jade must hold here too, and survive this device's next upload.
         hwWalletStore.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds.orEmpty())
         pubkyRepo.mergeStoredContacts(payload).getOrThrow()
-        contactPhotos.checkAgain(dataBytes)
+        contactPhotos.checkAgain()
         val cache = payload.cache
         activityRepo.keepHardwareContacts(cache.hwActivityContacts, cache.detachedActivityContacts).getOrThrow()
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
@@ -2494,7 +2534,7 @@ class BackupRepo @Inject constructor(
                 Logger.warn("Failed to restore pubky session backup state", it, context = TAG)
             }
             .isSuccess
-        runSuspendCatching { contactPhotos.checkAgain(dataBytes) }
+        runSuspendCatching { contactPhotos.checkAgain() }
             .onFailure { Logger.warn("Failed to have the stored contact photos checked", it, context = TAG) }
         val editsRestored = pubkyRepo.restoreContactEdits(parsed)
             .onFailure {
@@ -2800,6 +2840,9 @@ class BackupRepo @Inject constructor(
 
         /** The first wait before a failed startup merge is retried; each later wait doubles it. */
         private val STARTUP_MERGE_RETRY_DELAY = 10.seconds
+
+        /** The longest wait before a failed look for the contacts' photos is retried. */
+        private val CONTACT_PHOTOS_MAX_RETRY_DELAY = 5.minutes
 
         /**
          * How long one import of another device's reservations can hold a new receive address, so an offline VSS
