@@ -733,6 +733,25 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a list is replaced when the invoice paykit may hold was paid while the app was closed`() = test {
+        val wallet = wallet()
+        refusals += "transport"
+        val first = createSut()
+        val job = open(first, wallet = wallet)
+        doSuspendableAnswer { awaitCancellation() }.whenever(wallet).queueLists(any())
+        now += 1.days + 1.seconds
+        read(first)
+        close(job)
+        assertEquals(2, invoices)
+
+        paidInvoices += "hash1"
+        now += 1.days + 1.seconds
+        open(createSut())
+
+        assertEquals(listOf(ALICE to listOf(list(3).first(), onchain(2))), seen())
+    }
+
+    @Test
     fun `a new channel replaces a list only once paykit answered for its fresh invoice`() = test {
         makeOnChannel()
         val wallet = wallet()

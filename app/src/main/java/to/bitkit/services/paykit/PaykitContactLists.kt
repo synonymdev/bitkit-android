@@ -1101,7 +1101,9 @@ class PaykitContactLists internal constructor(
         val unchecked = mutableSetOf<String>()
         lists.forEach { (contact, list) ->
             val isAddressPaid = areUsed[list.address]
-            val isInvoicePaid = if (list.invoice == null) false else isPaid(list.invoice)
+            // Paykit may still hold the earlier one, and would get it back unchanged.
+            val invoices = listOfNotNull(list.invoice, list.earlierInvoice).map { isPaid(it) }
+            val isInvoicePaid = if (true in invoices) true else false.takeUnless { null in invoices }
             when {
                 isAddressPaid == true -> reasons[contact] = ADDRESS_PAID
                 isInvoicePaid == true -> reasons[contact] = "invoice_paid"
