@@ -444,7 +444,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
     private var readClock: () -> Instant = Clock.System::now
     private val paymentNews = MutableStateFlow(PaykitPaymentNews())
+    private val dismissedRequests = MutableStateFlow<List<String>>(emptyList())
     private val paykitRequests = mock<PaykitWalletRequests> {
+        on { dismissed } doReturn dismissedRequests
         on { isUsdtEnabled } doReturn { false }
         on { receivedLists } doReturn MutableStateFlow(emptyMap())
         on { isContact(any()) } doReturn false
@@ -21070,6 +21072,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         assertEquals(request, assertIs<Sheet.Send>(sut.currentSheet.value).request)
         assertEquals(1, sheets.distinctBy { (it as Sheet.Send).request }.size)
+        sut.hideSheet()
+    }
+
+    @Test
+    fun `a request dismissed while the wallet is asked doesn't open, and another one does`() = test {
+        val request = incomingRequest()
+        stubDestinations { refuse("waiting_for_list") }
+        sut.setIsAuthenticated(true)
+        val sheets = mutableListOf<Sheet>()
+        backgroundScope.launch { sut.currentSheet.collect { sheet -> sheet?.let(sheets::add) } }
+        suspend fun openWhileDismissing(key: String) {
+            val restoreRead = CompletableDeferred<Boolean>()
+            whenever { backupRepo.hasPendingWalletRestore() }.doSuspendableAnswer { restoreRead.await() }
+            sut.openPaymentRequest(request, persistentListOf(), known = null, opensByItself = true)
+            runCurrent()
+            dismissedRequests.update { it + key }
+            restoreRead.complete(false)
+            runCurrent()
+        }
+
+        openWhileDismissing(request.key)
+        assertEquals(emptyList(), sheets)
+
+        openWhileDismissing("another")
+        assertEquals(request, assertIs<Sheet.Send>(sut.currentSheet.value).request)
         sut.hideSheet()
     }
 

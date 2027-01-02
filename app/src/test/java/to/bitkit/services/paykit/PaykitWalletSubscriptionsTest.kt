@@ -1917,6 +1917,23 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a period dismissed before a wipe isn't held back in the wallet restored after it`() = runTest {
+        withDays {
+            nowMs = 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+            val due = sut.duePayments().single()
+            sut.dismiss(due)
+            assertEquals(listOf(due.key), sut.dismissed.value)
+
+            walletBackup.update { PaykitWalletBackup() }
+            sut.forgetPayments()
+
+            assertEquals(listOf(due.key), sut.duePayments().map { it.key })
+            assertTrue(sut.dismissed.value.isEmpty())
+        }
+    }
+
+    @Test
     fun `a period dismissed as its wallet closes isn't kept for the next wallet`() = runTest {
         withDays {
             nowMs = 1

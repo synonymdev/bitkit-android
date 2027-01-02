@@ -287,10 +287,12 @@ class PaymentRequestsViewModel @Inject constructor(
     )
 
     // As the next read lists them: a request declined, and no longer the due period of a subscription. First as they
-    // are now: one read while its payment was under way, which was never made, would be open again after this.
+    // are now: one read while its payment was under way, which was never made, would be open again after this. So would
+    // one whose payment is still under way, once that turns out never made.
     private fun List<PaykitIncomingRequest>.withDismissed(keys: List<String>) = asOfNow().mapNotNull {
         when {
-            it.key !in keys || !it.isOpen -> it
+            it.key !in keys -> it
+            !it.isOpen -> it.copy(statusBeforePayment = null)
             it.isDuePeriod -> null
             else -> it.copy(status = PaykitIncomingRequest.Status.DECLINED, awaitsAutomaticPayment = false)
         }

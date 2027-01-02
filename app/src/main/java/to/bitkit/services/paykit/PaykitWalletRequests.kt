@@ -697,8 +697,8 @@ class PaykitWalletRequests internal constructor(
     private val _dismissed = MutableStateFlow<List<String>>(emptyList())
 
     /**
-     * The keys of what the user dismissed since the app started, in order, so every screen takes it off at once. What
-     * was read before one was added can still list it as open.
+     * The keys of what the user dismissed in this store since the app started, in order, so every screen takes it off
+     * at once. What was read before one was added can still list it as open.
      */
     val dismissed: StateFlow<List<String>> = _dismissed.asStateFlow()
 
@@ -2466,9 +2466,10 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The store was deleted: the payments that went out were that store's, and the next one may list their requests as
-     * open again and holds none of the receipts asked for.
+     * open again and holds none of the receipts asked for. A wallet restored next says itself what was dismissed.
      */
     fun forgetPayments() {
+        _dismissed.update { emptyList() }
         synchronized(sentOutLock) {
             sentOut.clear()
             failedAttempts.clear()

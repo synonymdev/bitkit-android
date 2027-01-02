@@ -1438,6 +1438,47 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `what is dismissed during a payment that was never made can't be paid again, and the others can`() = test {
+        val kept = incoming(3)
+        val subscription = OTHER.copy(isSubscribed = true, duePeriods = listOf(BillingPeriod(0uL, 10uL)))
+        val due = subscription.duePayments().single()
+        val paying = MutableStateFlow(emptySet<String>())
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.paying).thenReturn(paying)
+        whenever(requests.wasNeverMade(any())).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        stubDismissals()
+        var reads = 0
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            if (++reads > 1) awaitCancellation()
+            listOf(OPEN, kept)
+        }
+        var periodReads = 0
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            if (++periodReads > 1) awaitCancellation()
+            listOf(subscription)
+        }
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        fun open() = sut.uiState.value.incoming.filter { it.isOpen }.map { it.key }.toSet()
+        advanceUntilIdle()
+        val all = setOf(OPEN.key, due.key, kept.key)
+        assertEquals(all, open())
+        paying.value = all
+        runCurrent()
+        assertEquals(emptySet(), open())
+
+        assertTrue(sut.dismiss(OPEN))
+        assertTrue(sut.dismiss(due))
+        runCurrent()
+        paying.value = emptySet()
+        runCurrent()
+
+        assertEquals(setOf(kept.key), open())
+        sut.viewModelScope.cancel()
+    }
+
+    @Test
     fun `a request dismissed from its details leaves the list before any read of it ends`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))

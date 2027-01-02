@@ -3415,11 +3415,13 @@ class AppViewModel @Inject constructor(
             isFirstPayment = isFirstPayment,
         )
         val walletGeneration = connectionRecovery.currentGeneration()
+        val dismissedBefore = paykitRequests.dismissed.value.size
         paymentRequestJob?.cancel()
         paymentRequestJob = viewModelScope.launch {
             showSheet(sheet) {
-                // The deletion and the sheet before it last, as they can change while the wallet is asked.
-                isWalletReadyForSend(walletGeneration) && !(opensByItself && isProfileDeletionOpen) && isWanted()
+                // What can change while the wallet is asked last: the deletion, a dismissal and the sheet before it.
+                isWalletReadyForSend(walletGeneration) && !(opensByItself && isProfileDeletionOpen) &&
+                    request.key !in paykitRequests.dismissed.value.drop(dismissedBefore) && isWanted()
             }
             // From now on no read that only fills a list stands in front of this payment.
             viewModelScope.launch {
