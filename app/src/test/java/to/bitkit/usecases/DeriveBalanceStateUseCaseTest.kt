@@ -596,7 +596,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         val beforeSync = lightningRepo.getBalancesAsync().getOrThrow()
         val afterSync = beforeSync.copy(totalOnchainBalanceSats = beforeSync.totalOnchainBalanceSats + 90_000uL)
         var isSynced = false
-        whenever(lightningRepo.getBalancesAsync()).thenAnswer {
+        whenever(lightningRepo.getBalancesAsync()).doSuspendableAnswer {
             Result.success(if (isSynced) afterSync else beforeSync)
         }
         whenever(lightningRepo.listPaymentsOrNull()).thenAnswer {

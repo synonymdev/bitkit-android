@@ -877,6 +877,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { migrationService.isMigrationChecked() }.thenReturn(true)
         whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
         whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(false))
+        whenever(sparkExitRepo.state).thenReturn(MutableStateFlow(SparkExitState()))
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.adoptedSourceLost).thenReturn(adoptedSourceLost)
