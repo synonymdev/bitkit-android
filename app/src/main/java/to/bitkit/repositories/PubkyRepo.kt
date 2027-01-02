@@ -204,6 +204,7 @@ data object PubkySignInEndedError : AppError("Pubky Ring has to approve Bitkit a
  * those. [signIn] is the sign-in it was read under, which its save belongs to; none when nobody was signed in.
  * [keepsDeletion] is set for a save that never creates a profile again whose deletion is still open, as for a tag.
  * [triedTags] are those the edit's failed saves added or removed, which can be stored all the same.
+ * [deletionGeneration] is the one its save began at: a profile deletion sent since keeps it from writing anything.
  */
 data class ProfileEditBase(
     val profile: PubkyProfile?,
@@ -212,6 +213,7 @@ data class ProfileEditBase(
     val signIn: PubkySignIn? = null,
     val keepsDeletion: Boolean = false,
     val triedTags: Set<String> = emptySet(),
+    val deletionGeneration: Long = 0L,
 )
 
 /** The pubky.app profile changed since Bitkit loaded it, so the save was not applied. */
@@ -391,6 +393,9 @@ class PubkyRepo @Inject constructor(
         private const val PUBKY_SCHEME = "pubky://"
         private const val AVATAR_MAX_SIZE = 400
         private const val AVATAR_QUALITY = 80
+
+        /** The deletion generation each sign-in begins with. */
+        private const val NO_DELETION_SENT = 0L
 
         /** How long a contact profile resolved in this session is shown without being looked up again. */
         internal val CONTACT_PROFILE_FRESHNESS = 10.minutes
@@ -2036,9 +2041,9 @@ class PubkyRepo @Inject constructor(
                     withContext(ioDispatcher) {
                         val fetched = pubkyService.fetchPubkyProfileWithRevision(signIn.publicKey)
                             ?: return@withContext null
-                        val avatarPending = signIn.publicKey in pubkyStore.data.first().pubkyAppAvatarPending
-                        val pendingAvatar = if (avatarPending) {
-                            readCopyForLoad(signIn.publicKey).getOrNull()?.image?.takeIf { it.isPaykitStorage() }
+                        val stored = pubkyStore.data.first()
+                        val pendingAvatar = if (signIn.publicKey in stored.pubkyAppAvatarPending) {
+                            stored.avatarToMove(signIn.publicKey, readCopyForLoad(signIn.publicKey).getOrNull())
                         } else {
                             null
                         }
@@ -2137,8 +2142,7 @@ class PubkyRepo @Inject constructor(
                     restoreBase = RestoreBase(prefixedKey, it, revision = null, copy = copyData)
                 }
             }
-            val avatarPending = prefixedKey in pubkyStore.data.first().pubkyAppAvatarPending
-            val pendingAvatar = copyData?.image?.takeIf { avatarPending && it.isPaykitStorage() }
+            val pendingAvatar = pubkyStore.data.first().avatarToMove(prefixedKey, copyData)
             PubkyProfile.fromPubkyProfile(prefixedKey, snapshot.profile).let {
                 it.copy(tags = copyData?.tags.orEmpty(), imageUrl = it.imageUrl ?: pendingAvatar)
             }.also {
@@ -2235,7 +2239,9 @@ class PubkyRepo @Inject constructor(
                 withTimeoutOrNull(NEW_PROFILE_COPY_TIMEOUT) {
                     profileWrites(signIn.publicKey).run { copyOrder.withLock { pendingCopy } }?.join()
                     // An edit made meanwhile has a copy of its own.
-                    copyWithoutPhoto?.let { launchProfileCopy(it, signIn, onlyIfMissing = true) }?.join()
+                    copyWithoutPhoto?.let {
+                        launchProfileCopy(it, signIn, onlyIfMissing = true, deletionAtStart = NO_DELETION_SENT)
+                    }?.join()
                     // From here on a load or an edit reads the stored copy, also while the removal goes on. A newer
                     // creation of the same pubky has a missing copy of its own, which stays to come.
                     missingCopy?.isTried = true
@@ -2331,7 +2337,14 @@ class PubkyRepo @Inject constructor(
         creation: IdentityCreation,
     ): Throwable? {
         val profile = created.profile
-        val base = ProfileEditBase(profile, created.revision, created.tagsUnread == true, signIn)
+        // The profile can be deleted while the avatar goes out.
+        val base = ProfileEditBase(
+            profile,
+            created.revision,
+            tagsUnread = created.tagsUnread == true,
+            signIn = signIn,
+            deletionGeneration = NO_DELETION_SENT,
+        )
         return runSuspendCatching {
             val imageUrl = uploadAvatar(avatarBytes, signIn = signIn).getOrThrow()
             saveProfile(profile.name, profile.bio, profile.links, tags, imageUrl, base).getOrThrow()
@@ -2490,7 +2503,14 @@ class PubkyRepo @Inject constructor(
      * against that revision and fails once that sign-in has ended.
      */
     fun profileEditBase() = synchronized(profileStateLock) {
-        ProfileEditBase(_profile.value, ownProfileRevision.value, tagsUnavailable || isCopyUnseen, currentSignIn())
+        val signIn = currentSignIn()
+        ProfileEditBase(
+            _profile.value,
+            ownProfileRevision.value,
+            tagsUnread = tagsUnavailable || isCopyUnseen,
+            signIn = signIn,
+            deletionGeneration = profileDeletionGeneration(signIn),
+        )
     }
 
     suspend fun saveProfile(
@@ -2536,6 +2556,7 @@ class PubkyRepo @Inject constructor(
                         keepsDeletion = editBase.keepsDeletion && editBase.revision == null,
                         openedTags = editBase.profile?.tags.orEmpty(),
                         triedTags = editBase.triedTags,
+                        deletionAtStart = editBase.deletionGeneration,
                     )
                 }.getOrElse {
                     if (!it.isPubkyConcurrentUpdate()) throw it
@@ -2551,7 +2572,11 @@ class PubkyRepo @Inject constructor(
                     throw PubkyProfileChangedError(it)
                 }
                 // A session change while the save ran leaves the new session's profile alone, and the save reports it.
-                if (!installSavedProfile(saved, signIn)) throw PubkyContactError.SignInChanged
+                if (!installSavedProfile(saved, signIn, editBase.deletionGeneration)) {
+                    requireCurrent(signIn)
+                    // A profile deletion was sent meanwhile, and what is left of the profile is for a load to show.
+                    throw saved.tagError ?: PubkyProfileDeletionOpenError
+                }
                 cacheMetadata(saved.profile) { isCurrent(signIn) }
                 notifyBackupStateChanged()
                 saved.tagError?.let { throw it }
@@ -2687,6 +2712,8 @@ class PubkyRepo @Inject constructor(
             // Asked once, before anything goes.
             val isRings = whileSignedIn(signIn) { readsRingAdoptedIdentity() }
             progress.isRings = isRings
+            // Before anything goes, as one that can't be looked up can't be deleted either.
+            if (!isRings) whileSignedIn(signIn) { fetchProfileRevision(signIn) }
             // Opening the wallet here can restore an enrollment the screen never saw.
             val hasWallet = whileSignedIn(signIn) {
                 // Known also while the wallet is closed, as while the user goes on with it here.
@@ -2717,11 +2744,13 @@ class PubkyRepo @Inject constructor(
             whileDeleting(_contacts.value.map { it.publicKey }) { deleteAllContacts(signIn) }
             profileWrites(signIn.publicKey).mutex.withLock {
                 // First, so a deletion that fails or is cancelled before its request leaves nothing of it open.
-                // The one known here can be outdated, and its refused request would leave the deletion open.
+                // Looked up again, as an outdated one is refused, which would leave the deletion open.
                 val revision = if (isRings) null else whileSignedIn(signIn) { fetchProfileRevision(signIn) }
                 currentCoroutineContext().ensureActive()
                 whileSignedIn(signIn) { moveProfileDeletionGeneration(signIn) }
                 try {
+                    // An avatar still to be moved never goes to the next profile. Bitkit's copy has it where it stays.
+                    withContext(NonCancellable) { forgetAvatarToMove(signIn) }
                     if (!isRings) {
                         progress.mayBeDeleted = true
                         // Before the sign-in is checked, so a creation that ends it sees this or stops it.
@@ -2829,7 +2858,8 @@ class PubkyRepo @Inject constructor(
         profileDeletions.first { it.isEmpty() }
     }
 
-    private fun profileDeletionGeneration(signIn: PubkySignIn?): Long =
+    /** Moves on as a request that deletes the profile goes out, and once more as it is over. */
+    fun profileDeletionGeneration(signIn: PubkySignIn?): Long =
         synchronized(profileDeletionGenerations) { profileDeletionGenerations[signIn] ?: 0L }
 
     /** Whether no request that deletes the profile was under way at the generation [startedAt], or went out since. */
@@ -3021,10 +3051,10 @@ class PubkyRepo @Inject constructor(
         keepsDeletion: Boolean = false,
         openedTags: List<String> = base?.tags.orEmpty(),
         triedTags: Set<String> = emptySet(),
+        deletionAtStart: Long = profileDeletionGeneration(signIn),
     ): SavedProfile {
         profileSaveEpoch.incrementAndGet()
         profileSavesRunning.incrementAndGet()
-        val deletionAtStart = profileDeletionGeneration(signIn)
         try {
             val saved = writeProfileOnce(
                 publicKey,
@@ -3094,6 +3124,10 @@ class PubkyRepo @Inject constructor(
             links = links.takeIf { base == null || it != base.links }
                 ?.map { CorePubkyProfileLink(title = it.label, url = it.url) },
         )
+        // Recorded before the profile is saved without it, so an app stopped before it is moved still moves it.
+        if (paykitAvatar != null) {
+            updateStoreWhile(signIn) { it.withAvatarPending(publicKey) }
+        }
         var deletionsSent = 0L
         val snapshot = profileWrite(publicKey, generation, signIn) {
             deletionsSent = profileWrites(publicKey).deletionsSent
@@ -3103,24 +3137,19 @@ class PubkyRepo @Inject constructor(
         // A save whose sign-in ended meanwhile writes nothing more: the store and revision are the next session's.
         signIn?.let { requireCurrent(it) }
         // Signing up has no sign-in yet: it installs the revision once signed in.
-        synchronized(profileStateLock) {
-            if (signIn != null && isCurrent(signIn)) ownProfileRevision.value = snapshot.revision
-        }
+        signIn?.let { installSavedRevision(snapshot.revision, it, generation) }
         // After a save whose tags failed, the next one counts as changing them, as they can be stored all the same.
         val unchangedTags = openedTags.takeIf { triedTags.isEmpty() }
         val stored = storedCopy(publicKey, copyUnread, openedTags)
-        val wasPending = publicKey in pubkyStore.data.first().pubkyAppAvatarPending
+        val storedData = pubkyStore.data.first()
+        val wasPending = publicKey in storedData.pubkyAppAvatarPending
         // Where the form could not show an avatar still to move, as the copy was unread, it stays pending.
         val hadShownAvatar = base?.imageUrl?.isPaykitStorage() == true
         val keepPending = snapshot.profile.image == null && copyUnread && wasPending && !hadShownAvatar
-        val keptAvatar = stored?.image?.takeIf { keepPending }
+        val keptAvatar = (stored?.image ?: storedData.pubkyAppAvatarUris[publicKey]).takeIf { keepPending }
         val pendingAvatar = pendingAvatar(snapshot.profile.image, paykitAvatar, keptAvatar)
         val avatarPending = pendingAvatar != null || keepPending
-        updateStoreWhile(signIn) {
-            val keys = it.pubkyAppAvatarPending
-            val pending = if (avatarPending) keys + publicKey else keys - publicKey
-            it.copy(pubkyAppProfileOwners = it.pubkyAppProfileOwners + publicKey, pubkyAppAvatarPending = pending)
-        }
+        noteSavedProfile(publicKey, signIn, generation, pendingAvatar, avatarPending)
         val keptTags = stored?.let { copy -> copy.tags?.let { mergedTags(it, openedTags, triedTags, tags) } ?: tags }
         val profile = PubkyProfile.fromPubkyProfile(publicKey, snapshot.profile).let {
             it.copy(tags = keptTags ?: openedTags, imageUrl = pendingAvatar ?: it.imageUrl)
@@ -3145,7 +3174,14 @@ class PubkyRepo @Inject constructor(
             unreadTagsAfterCopy(copyUnread, isCopyMissing, copySaved, stored?.tags != null, wroteTags)
         val triedNow = triedTags + changedTags(openedTags, tags)
         val tagError = PubkyProfileTagsNotSavedError(
-            ProfileEditBase(saved, snapshot.revision, tagsUnread = copyUnread, signIn = signIn, triedTags = triedNow),
+            ProfileEditBase(
+                saved,
+                snapshot.revision,
+                tagsUnread = copyUnread,
+                signIn = signIn,
+                triedTags = triedNow,
+                deletionGeneration = generation,
+            ),
             copyError
         ).takeIf { !copySaved && tags != unchangedTags }
         return SavedProfile(
@@ -3160,6 +3196,26 @@ class PubkyRepo @Inject constructor(
         )
     }
 
+    private fun installSavedRevision(revision: String, signIn: PubkySignIn, generation: Long) =
+        synchronized(profileStateLock) {
+            if (isCurrent(signIn) && isUndeletedSince(signIn, generation)) ownProfileRevision.value = revision
+        }
+
+    private suspend fun noteSavedProfile(
+        publicKey: String,
+        signIn: PubkySignIn?,
+        generation: Long,
+        pendingAvatar: String?,
+        isAvatarPending: Boolean,
+    ) = updateStoreWhile(signIn) {
+        val data = it.copy(pubkyAppProfileOwners = it.pubkyAppProfileOwners + publicKey)
+        when {
+            !isUndeletedSince(signIn, generation) -> data
+            isAvatarPending -> data.withAvatarPending(publicKey, pendingAvatar)
+            else -> data.withoutAvatarPending(publicKey)
+        }
+    }
+
     // The Bitkit avatar of a profile saved with [image] that is still to be moved to pubky.app.
     private fun pendingAvatar(image: String?, paykitAvatar: String?, keptAvatar: String?): String? = when {
         image != null -> null
@@ -3171,13 +3227,13 @@ class PubkyRepo @Inject constructor(
         copy: PubkyProfileData,
         signIn: PubkySignIn,
         onlyIfMissing: Boolean = false,
+        deletionAtStart: Long = profileDeletionGeneration(signIn),
     ): Job? {
-        val generation = profileDeletionGeneration(signIn)
         val writes = profileWrites(signIn.publicKey)
         return writes.copyOrder.withLock {
             writes.pendingCopy?.join()
             if (onlyIfMissing && !isStoredCopyMissing(signIn.publicKey)) return@withLock null
-            scope.launch { publishProfileCopy(copy, signIn.publicKey, generation, signIn) }
+            scope.launch { publishProfileCopy(copy, signIn.publicKey, deletionAtStart, signIn) }
                 .also { writes.pendingCopy = it }
         }
     }
@@ -3340,6 +3396,7 @@ class PubkyRepo @Inject constructor(
         if (fetched == null) paykitRead.getOrThrow()
         val stored = pubkyStore.data.first()
         val hadPubkyAppProfile = publicKey in stored.pubkyAppProfileOwners
+        if (fetched == null && publicKey in stored.pubkyAppAvatarUris) forgetAvatarToMove(signIn)
         // A surviving copy keeps deletion reachable after a restart. It cannot prove the public profile still exists.
         val deleting = fetched == null && settingsStore.deletedPubkyProfile.first() == publicKey
         val migrating = fetched == null && !hadPubkyAppProfile && !deleting
@@ -3349,12 +3406,13 @@ class PubkyRepo @Inject constructor(
             LoadedProfile(it.toPubkyProfile(publicKey), revision = null, tagsUnread = false)
         }
         val pendingAvatar = paykitData?.image?.takeIf { it.isPaykitStorage() }
+            ?: stored.avatarToMove(publicKey, paykitData).takeIf { fetched != null }
         var retryingAvatar = fetched != null && publicKey in stored.pubkyAppAvatarPending
         val avatarMoveSettled = fetched?.profile?.image != null || (paykitRead.isSuccess && pendingAvatar == null)
         if (retryingAvatar && avatarMoveSettled) {
             // An avatar set on pubky.app meanwhile wins, and only an avatar on Paykit storage is moved. An unread copy
             // settles nothing, so the move is retried on a later load.
-            updateStoreWhile(signIn) { it.copy(pubkyAppAvatarPending = it.pubkyAppAvatarPending - publicKey) }
+            updateStoreWhile(signIn) { it.withoutAvatarPending(publicKey) }
         }
         if (pendingAvatar == null || avatarMoveSettled) retryingAvatar = false
         if (retryingAvatar) {
@@ -3433,7 +3491,7 @@ class PubkyRepo @Inject constructor(
             // Recorded before the profile is created without it, so an app stopped before the move still retries it.
             // A failed create keeps it too: the create may have landed, and the next load or save handles either case.
             if (image != null) {
-                updateStoreWhile(signIn) { it.copy(pubkyAppAvatarPending = it.pubkyAppAvatarPending + publicKey) }
+                updateStoreWhile(signIn) { it.withAvatarPending(publicKey) }
             }
             val snapshot = profileWrite(publicKey, generation, signIn) {
                 withPubkyAppScope(signIn) { pubkyService.publishPubkyProfile(update, null, publicKey) }
@@ -3450,6 +3508,11 @@ class PubkyRepo @Inject constructor(
         generation: Long,
     ): PubkyProfileSnapshot? = runSuspendCatching {
         val publicKey = signIn.publicKey
+        // Another phone can save Bitkit's copy without it before it is moved. A save can have removed it meanwhile.
+        updateStoreWhile(signIn) {
+            val isPending = publicKey in it.pubkyAppAvatarPending && isUndeletedSince(signIn, generation)
+            if (isPending) it.withAvatarPending(publicKey, uri) else it
+        }
         val bytes = pubkyService.fetchFile(uri, PUBKY_IMAGE_MAX_BYTES)
         val contentType = when (uri.substringAfterLast('.').lowercase()) {
             "png" -> "image/png"
@@ -3469,11 +3532,18 @@ class PubkyRepo @Inject constructor(
             }
         }
     }.onSuccess {
-        updateStoreWhile(signIn) { it.copy(pubkyAppAvatarPending = it.pubkyAppAvatarPending - signIn.publicKey) }
-    }.onFailure {
-        Logger.warn("Failed to move avatar to pubky.app", it, context = TAG)
-        updateStoreWhile(signIn) { it.copy(pubkyAppAvatarPending = it.pubkyAppAvatarPending + signIn.publicKey) }
-    }.getOrNull()
+        updateStoreWhile(signIn) { it.withoutAvatarPending(signIn.publicKey) }
+    }.onFailure { Logger.warn("Failed to move avatar to pubky.app", it, context = TAG) }.getOrNull()
+
+    /** Forgets which avatar was still to be moved, as its profile is gone, so the next one only gets its copy's. */
+    private suspend fun forgetAvatarToMove(signIn: PubkySignIn) =
+        updateStoreWhile(signIn) { it.copy(pubkyAppAvatarUris = it.pubkyAppAvatarUris - signIn.publicKey) }
+
+    /** The avatar still to be moved: the one in Bitkit's [copy], or the one noted where that one has none. */
+    private fun PubkyStoreData.avatarToMove(publicKey: String, copy: PubkyProfileData?): String? {
+        if (publicKey !in pubkyAppAvatarPending) return null
+        return (copy?.image ?: pubkyAppAvatarUris[publicKey])?.takeIf { it.isPaykitStorage() }
+    }
 
     private fun String.isPaykitStorage() = "/pub/paykit/" in this
 
@@ -5318,8 +5388,11 @@ class PubkyRepo @Inject constructor(
     private fun installSavedProfile(
         saved: SavedProfile,
         signIn: PubkySignIn? = null,
+        deletionAtStart: Long = NO_DELETION_SENT,
     ): Boolean = synchronized(profileStateLock) {
-        if (signIn != null && !isCurrent(signIn)) return@synchronized false
+        if (signIn != null && !(isCurrent(signIn) && isUndeletedSince(signIn, deletionAtStart))) {
+            return@synchronized false
+        }
         ownProfileRevision.value = saved.revision
         saved.tagsUnread?.let { unread ->
             // A completed copy write has the installed tags. A read alone must respect any newer load.

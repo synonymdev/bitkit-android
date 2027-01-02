@@ -689,6 +689,28 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a save with a new photo counts the profile deletions from before the upload`() = test {
+        val saved = mutableListOf<Long>()
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any())).doSuspendableAnswer {
+            saved += it.getArgument<ProfileEditBase>(5).deletionGeneration
+            Result.success(Unit)
+        }
+        var generation = 2L
+        whenever(pubkyRepo.profileDeletionGeneration(SIGN_IN)).thenAnswer { generation }
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).doSuspendableAnswer {
+            generation = 4L
+            Result.success("pubky://avatar")
+        }
+        val sut = createSut()
+        selectAvatar(sut)
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(listOf(2L), saved)
+    }
+
+    @Test
     fun `a retry after a sign-out that kept the identity deletes on its new sign-in, never another identity's`() =
         test {
             val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)

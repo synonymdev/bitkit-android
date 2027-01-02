@@ -360,7 +360,11 @@ class EditProfileViewModel @Inject constructor(
             }
 
             look.fold(
-                onSuccess = { save(state, editBase.copy(signIn = signIn)) },
+                onSuccess = {
+                    // Taken before a photo goes out, which the profile can be deleted during.
+                    val generation = pubkyRepo.profileDeletionGeneration(signIn)
+                    save(state, editBase.copy(signIn = signIn, deletionGeneration = generation))
+                },
                 onFailure = { Result.failure(it) },
             ).onSuccess {
                 _uiState.update { it.copy(isSaving = false) }
@@ -409,7 +413,8 @@ class EditProfileViewModel @Inject constructor(
 
         // pubky.app takes an avatar only for a profile it has, so one it doesn't have yet is saved without it first.
         val created = when (val error = save(edited, base).exceptionOrNull()) {
-            null -> pubkyRepo.profileEditBase().copy(signIn = base.signIn)
+            null -> pubkyRepo.profileEditBase()
+                .copy(signIn = base.signIn, deletionGeneration = base.deletionGeneration)
             is PubkyProfileTagsNotSavedError -> error.base
             else -> return Result.failure(error)
         }

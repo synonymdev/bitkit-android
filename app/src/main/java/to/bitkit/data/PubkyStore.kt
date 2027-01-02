@@ -68,6 +68,11 @@ data class PubkyStoreData(
     val pubkyAppProfileOwners: Set<String> = emptySet(),
     /** Identities whose Bitkit avatar is still to be moved to pubky.app, retried on each profile load. */
     val pubkyAppAvatarPending: Set<String> = emptySet(),
+    /**
+     * The avatars of those, as another phone can save Bitkit's copy of the profile without them. An earlier version
+     * noted none.
+     */
+    val pubkyAppAvatarUris: Map<String, String> = emptyMap(),
     /** Identities whose Paykit v0.1 payment endpoints were removed after the update, so it runs once for each. */
     val legacyPaykitEndpointsRemoved: Set<String> = emptySet(),
     /** Identities whose removal the user asked for, as by a sign-out, until it is done: it waits for nothing. */
@@ -101,6 +106,7 @@ data class PubkyStoreData(
     fun signedOut() = PubkyStoreData(
         pubkyAppProfileOwners = pubkyAppProfileOwners,
         pubkyAppAvatarPending = pubkyAppAvatarPending,
+        pubkyAppAvatarUris = pubkyAppAvatarUris,
         contactEdits = contactEdits,
         ringContacts = ringContacts,
         deletedContacts = deletedContacts,
@@ -114,6 +120,17 @@ data class PubkyStoreData(
     fun cachedProfile(): PubkyCachedProfile? = cachedProfileOwner?.let {
         PubkyCachedProfile(publicKey = it, name = cachedName.orEmpty(), imageUri = cachedImageUri)
     }
+
+    /** With the avatar of [publicKey] still to be moved, and its [uri] once the profile was saved without it. */
+    fun withAvatarPending(publicKey: String, uri: String? = null) = copy(
+        pubkyAppAvatarPending = pubkyAppAvatarPending + publicKey,
+        pubkyAppAvatarUris = if (uri == null) pubkyAppAvatarUris else pubkyAppAvatarUris + (publicKey to uri),
+    )
+
+    fun withoutAvatarPending(publicKey: String) = copy(
+        pubkyAppAvatarPending = pubkyAppAvatarPending - publicKey,
+        pubkyAppAvatarUris = pubkyAppAvatarUris - publicKey,
+    )
 
     /** Whether they were removed once and the user didn't ask for it again since. */
     fun hasRemovedLegacyPaykitEndpoints(publicKey: String): Boolean =
