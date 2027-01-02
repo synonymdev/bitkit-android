@@ -1292,6 +1292,18 @@ class PaykitWalletRequestsTest {
         )
     }
 
+    @Test
+    fun `a request declined during its payment isn't open again when that is never made`() {
+        for (status in listOf(OneTimeRequestStatus.OPEN, OneTimeRequestStatus.HELD)) {
+            val paying = PaykitIncomingRequest.from(request(9, status), PAYER, nowMs = 0L, isBeingPaid = true)
+
+            val declined = paying.declined()
+
+            assertEquals(PaykitIncomingRequest.Status.BEING_PAID, declined.status)
+            assertNull(declined.statusBeforePayment)
+        }
+    }
+
     private suspend fun createList(
         requests: PaykitWalletRequests,
         clock: Clock = Clock.System,

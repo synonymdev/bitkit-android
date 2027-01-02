@@ -3415,7 +3415,9 @@ class AppViewModel @Inject constructor(
             isFirstPayment = isFirstPayment,
         )
         val walletGeneration = connectionRecovery.currentGeneration()
-        val dismissedBefore = paykitRequests.dismissed.value.size
+        // A dismissed period is never due again, so none opens by itself. Paykit can open a dismissed request again,
+        // and the user can still choose to pay either.
+        val dismissedBefore = if (opensByItself && request.isDuePeriod) 0 else paykitRequests.dismissed.value.size
         paymentRequestJob?.cancel()
         paymentRequestJob = viewModelScope.launch {
             showSheet(sheet) {

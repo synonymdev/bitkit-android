@@ -430,9 +430,12 @@ data class PaykitIncomingRequest(
         return copy(status = if (isOutOfDate) Status.PAYABLE else status, mayBeBehind = !hadExpired)
     }
 
-    /** A one-time request as it is while Paykit keeps its decline, unless it is over or a payment may have gone out. */
+    /**
+     * A one-time request as it is while Paykit keeps its decline, unless it is over or a payment may have gone out. One
+     * being paid isn't open again when that payment is never made.
+     */
     fun declined(): PaykitIncomingRequest =
-        if (isOpen) copy(status = Status.DECLINED, isEndKept = true) else this
+        if (isOpen) copy(status = Status.DECLINED, isEndKept = true) else copy(statusBeforePayment = null)
 
     /** Whether it can't be paid any more, or not by this wallet. */
     val isOver: Boolean
