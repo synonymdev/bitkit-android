@@ -2854,28 +2854,6 @@ class LightningRepo @Inject constructor(
         lightningService.sentPayment(key)?.let { it.status != PaymentStatus.FAILED } == true
 
     /**
-     * Whether a node send that ended in this error may be out without a record of it, which the node saves only after
-     * sending. The errors below come before that. A repeat it refuses can be one of a send it has no record of, and a
-     * cancelled caller can miss the node's answer, so those may be out too.
-     */
-    private fun Throwable.mayBeOut(): Boolean {
-        val isBeforeSend = generateSequence(this) { it.cause }.any {
-            it is ServiceError || it is WalletBackupRestorePendingError
-        }
-        return !isBeforeSend && !isRefusedUnrecorded() && asNodeException() !is NodeException.PaymentSendingFailed
-    }
-
-    /** Whether the node refused a send before it made a record of it, so nothing tells later that it failed. */
-    private fun Throwable.isRefusedUnrecorded(): Boolean = when (asNodeException()) {
-        is NodeException.NotRunning,
-        is NodeException.InvalidInvoice,
-        is NodeException.InvalidAmount,
-        -> true
-
-        else -> false
-    }
-
-    /**
      * The error that says the node never got the payment, as it was stopped, the node was gone right before, or another
      * phone's send of it is held.
      */
@@ -3001,7 +2979,7 @@ class LightningRepo @Inject constructor(
             // Ended while it still counts as in flight, so nothing takes the failure before it for its own.
             val isOwn = error?.asNodeException() is NodeException.DuplicatePayment && lightningService.isOwnInvoice(key)
             val isRepeat = error != null && !isOwn && isRecordedRepeat(key, error, wasOpen)
-            val isUncertain = isHeld && error != null && error.mayBeOut() && !isOwn && !isRepeat
+            val isUncertain = isHeld && error != null && error.mayNodeHaveSent() && !isOwn && !isRepeat
             val beforeNode = error?.beforeNodeGotIt()
             when {
                 !isHeld || isUncertain -> Unit
@@ -5189,6 +5167,28 @@ private data class PaymentRoutingRefreshStatus(
 }
 
 class RecoveryModeError : AppError("App in recovery mode, skipping node start")
+
+/**
+ * Whether a node send that ended in this error may be out without a record of it, which the node saves only after
+ * sending. The errors below come before that. A repeat it refuses can be one of a send it has no record of, and a
+ * cancelled caller can miss the node's answer, so those may be out too.
+ */
+fun Throwable.mayNodeHaveSent(): Boolean {
+    val isBeforeSend = generateSequence(this) { it.cause }.any {
+        it is ServiceError || it is WalletBackupRestorePendingError
+    }
+    return !isBeforeSend && !isRefusedUnrecorded() && asNodeException() !is NodeException.PaymentSendingFailed
+}
+
+/** Whether the node refused a send before it made a record of it, so nothing tells later that it failed. */
+private fun Throwable.isRefusedUnrecorded(): Boolean = when (asNodeException()) {
+    is NodeException.NotRunning,
+    is NodeException.InvalidInvoice,
+    is NodeException.InvalidAmount,
+    -> true
+
+    else -> false
+}
 
 class WipeInProgressError : AppError("Wallet wipe in progress, refusing node start")
 class NodeSetupError : AppError("Unknown node setup error")
