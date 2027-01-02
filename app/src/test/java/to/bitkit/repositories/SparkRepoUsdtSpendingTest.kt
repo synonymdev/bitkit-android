@@ -640,6 +640,20 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a quote is refused when an emergency exit starts while it is asked for`() = test {
+        val sut = createSut()
+        whenever(sparkService.prepareCrossChain(any(), any(), any(), anyOrNull())).thenAnswer {
+            sut.holdForExit()
+            UsdtSpendingFixtures.prepared(amountIn = 9_997, transferFeeSats = 3uL)
+        }
+
+        assertIs<SparkError.SendRefused>(
+            sut.quoteUsdt(RECIPIENT, UsdtDestination.ARBITRUM, UsdtSpendingFixtures.route(), 1_000_000uL, 10_000uL)
+                .exceptionOrNull()
+        )
+    }
+
+    @Test
     fun `a maximum quote spends its amount with the fees included`() = test {
         whenever { sparkService.prepareCrossChain(any(), any(), any(), anyOrNull()) }
             .thenReturn(UsdtSpendingFixtures.prepared())

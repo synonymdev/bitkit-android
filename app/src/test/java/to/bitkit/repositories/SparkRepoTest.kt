@@ -1772,6 +1772,24 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `offers no withdrawal to a Paykit contact during an emergency exit`() = test {
+        val sut = readySpark(balanceSats = 50_000uL)
+        assertTrue(sut.canWithdraw(20_500uL))
+        val prepared = sparkService.prepareSend(contactEndpoint.value, 20_000uL)
+        // It starts while the withdrawal is quoted.
+        whenever { sparkService.prepareSend(eq(contactEndpoint.value), eq(20_000uL), anyOrNull()) }.thenAnswer {
+            sut.holdForExit()
+            prepared
+        }
+
+        assertNull(sut.withdrawalRouteLeg(contactEndpoint, 20_000uL).getOrThrow())
+        assertFalse(sut.canWithdraw(1uL))
+        clearInvocations(sparkService)
+        assertNull(sut.withdrawalRouteLeg(contactEndpoint, 20_000uL).getOrThrow())
+        verify(sparkService, never()).prepareSend(any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
     fun `quotes a withdrawal to a Paykit contact as a route leg`() = test {
         val sut = readySpark(balanceSats = 50_000uL)
 
@@ -6472,6 +6490,23 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `starting spark again keeps the hold of an exit about to start, until that fails or runs`() = test {
+        val sut = createSut()
+        listOf<suspend () -> Unit>(
+            { sut.releaseExitHold() },
+            { sut.setExiting(true) },
+        ).forEach { endHold ->
+            sut.holdForExit()
+            sut.start(0)
+            assertTrue(sut.state.value.isExiting, "coming back to the app let Spark send while an exit starts")
+
+            endHold()
+            sut.start(0)
+            assertFalse(sut.state.value.isExiting, "the ended hold still blocks Spark")
+        }
+    }
+
+    @Test
     fun `an exit start that failed before saving keeps the kept balance`() = test {
         val sut = keptAfterFailedSync()
 
@@ -7739,6 +7774,22 @@ class SparkRepoTest : BaseUnitTest() {
 
         verify(sparkService, times(1)).prepareSend(any(), anyOrNull(), anyOrNull())
         verify(sparkService).send(held)
+    }
+
+    @Test
+    fun `a spark withdrawal is not priced once an emergency exit started`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
+        val sut = createSut()
+        val held = withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL)
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenAnswer {
+            sut.holdForExit()
+            held
+        }
+
+        assertIs<SparkError.SendRefused>(sut.estimateWithdrawAllFeeSats(ADDRESS).exceptionOrNull())
+        assertIs<SparkError.SendRefused>(sut.estimateWithdrawAllFeeSats("bcrt1qother").exceptionOrNull())
+        verify(sparkService, times(1)).prepareSend(any(), anyOrNull(), anyOrNull())
     }
 
     @Test

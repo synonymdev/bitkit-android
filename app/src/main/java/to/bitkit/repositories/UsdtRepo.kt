@@ -296,10 +296,21 @@ class UsdtRepo @Inject constructor(
         return receivedIds
     }
 
+    /**
+     * Asks for the payment [id] until it isn't pending anymore, for five seconds. A refresh that held the wallet for
+     * all of them, or until too late for an answer, can have asked before the payment was confirmed, so it is then
+     * asked for once after that, which nothing waits for.
+     */
     suspend fun waitForTransfer(id: String): Result<Unit> = withContext(ioDispatcher) {
-        withTimeoutOrNull(5.seconds) {
+        var isAsked = false
+        val waited = withTimeoutOrNull(5.seconds) {
             var seen: Int? = null
-            var isPending = operation { checkPending(id).also { seen = checks[id] } }
+            var isPending = operation {
+                checkPending(id).also {
+                    isAsked = true
+                    seen = checks[id]
+                }
+            }
             while (isPending.getOrDefault(false)) {
                 // Without the lock, so the payment's proof and other wallet work can go on in between.
                 val settled = withTimeoutOrNull(1.seconds) { state.first { !it.transfers.isSendPending(id) } }
@@ -312,7 +323,14 @@ class UsdtRepo @Inject constructor(
                 }
             }
             isPending.map {}
-        } ?: Result.success(Unit)
+        }
+        if (waited != null || isAsked) return@withContext waited ?: Result.success(Unit)
+        repoScope.launch {
+            // Not of a wallet that was wiped meanwhile.
+            operation { state.value.transfers.isSendPending(id) && checkPending(id) }
+                .onFailure { Logger.warn("Failed to check USDT payment '$id'", it, context = TAG) }
+        }
+        Result.success(Unit)
     }
 
     private suspend fun UsdtService.checkPending(id: String): Boolean {

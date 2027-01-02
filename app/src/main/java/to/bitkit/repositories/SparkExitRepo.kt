@@ -838,9 +838,10 @@ class SparkExitRepo @Inject constructor(
         }
         // Spark stops paying and receiving in the same step the transfer counts its balance, before any wait.
         sparkRepo.holdForExit()
-        val transferId = transferRepo.createTransfer(TransferType.SPARK_EXIT, quote.incomingSats.toLong())
-            .onFailure { sparkRepo.releaseExitHold() }
-            .getOrThrow()
+        // Released also when this start is cancelled, as nothing else ends the hold.
+        val transferId = runCatching {
+            transferRepo.createTransfer(TransferType.SPARK_EXIT, quote.incomingSats.toLong()).getOrThrow()
+        }.onFailure { sparkRepo.releaseExitHold() }.getOrThrow()
         // A send that passed its exit check before the hold may still spend leaves. One still sending after the wait
         // refuses the start before anything is saved, so the user starts again once it ended.
         runCatching { sparkRepo.awaitSpendsIdle() }.onFailure {
@@ -868,7 +869,7 @@ class SparkExitRepo @Inject constructor(
         // Saved with its transfer in one write, so no running exit is ever stored without the transfer counting it. A
         // failed save settles the transfer again; one a killed start left behind is settled as an orphan on load.
         runCatching { saveRecord(record) }.onFailure {
-            transferRepo.markSettled(transferId)
+            withContext(NonCancellable) { transferRepo.markSettled(transferId) }
             sparkRepo.releaseExitHold()
         }.getOrThrow()
         // Once saved, the start runs to its end even when its screen goes away: an exit left half started would keep
