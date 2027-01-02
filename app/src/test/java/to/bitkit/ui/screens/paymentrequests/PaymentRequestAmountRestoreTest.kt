@@ -5,9 +5,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
@@ -68,8 +69,11 @@ class PaymentRequestAmountRestoreTest {
 
     private fun assertAmount(value: String) {
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("PaymentRequestAmountField", useUnmergedTree = true)
-            .assertTextContains(value, substring = true)
+        // The field of the other denomination is laid out as well, without this text.
+        composeRule.onNode(
+            hasTestTag("PaymentRequestAmountField") and hasAnyDescendant(hasText(value, substring = true)),
+            useUnmergedTree = true,
+        ).assertExists()
     }
 
     private fun draft(dollars: String) = PaykitPaymentRequestDraft(
