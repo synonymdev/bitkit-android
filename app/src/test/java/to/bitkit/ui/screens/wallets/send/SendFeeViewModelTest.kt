@@ -18,6 +18,8 @@ import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.NodeException
+import org.lightningdevkit.ldknode.OutPoint
+import org.lightningdevkit.ldknode.SpendableUtxo
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -78,6 +80,7 @@ class SendFeeViewModelTest : BaseUnitTest() {
 
         whenever { lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any()) }
             .thenReturn(Result.success(fee))
+        whenever { lightningRepo.determineUtxosToSpend(any(), any()) }.thenReturn(emptyList())
 
         whenever(walletRepo.balanceState)
             .thenReturn(MutableStateFlow(BalanceState(totalOnchainSats = balance)))
@@ -649,6 +652,73 @@ class SendFeeViewModelTest : BaseUnitTest() {
         assertEquals(FeeRate.FAST, sut.uiState.value.pickedRate)
     }
 
+    @Test
+    fun `a custom rate of savings goes by its own fee when no change is left`() = test {
+        whenever(context.getString(R.string.wallet__send_fee_total)).thenReturn("{feeSats}")
+        whenever(walletRepo.balanceState).thenReturn(MutableStateFlow(BalanceState(totalOnchainSats = 2_000uL)))
+        // One coin of 2,000, whose change would be below the minimum from 6 sats per byte on
+        var feeAt: (ULong) -> ULong = { if (it < 6uL) 141uL * it else 1_080uL }
+        stubSavingsFee { feeAt(it) }
+        val withChange = createSendUiState(amount = 920uL)
+        assertCustomRate(withChange, rate = "5", fee = "705", isAccepted = true)
+        assertCustomRate(withChange, rate = "6", fee = "1080", isAccepted = false)
+
+        whenever(walletRepo.balanceState).thenReturn(MutableStateFlow(BalanceState(totalOnchainSats = 10_300uL)))
+        feeAt = { 300uL }
+        assertCustomRate(createSendUiState(amount = 10_000uL), rate = "2", fee = "300", isAccepted = true)
+    }
+
+    @Test
+    fun `a custom rate of savings goes by the coins that pay at it`() = test {
+        whenever(context.getString(R.string.wallet__send_fee_total)).thenReturn("{feeSats}")
+        val small = SpendableUtxo(OutPoint("aa".repeat(32), 0u), 11_000uL)
+        val large = SpendableUtxo(OutPoint("bb".repeat(32), 0u), 89_000uL)
+        whenever(lightningRepo.determineUtxosToSpend(10_000uL, 9uL)).thenReturn(listOf(large))
+        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any())).doSuspendableAnswer {
+            if (it.getArgument<List<SpendableUtxo>>(3) == listOf(large)) {
+                Result.success(1_269uL)
+            } else {
+                Result.failure(LdkError(NodeException.InsufficientFunds("insufficient funds")))
+            }
+        }
+        val state = createSendUiState(amount = 10_000uL).copy(selectedUtxos = persistentListOf(small))
+
+        assertCustomRate(state, rate = "9", fee = "1269", isAccepted = true)
+
+        // Coins the user picked stay at any rate
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
+        assertCustomRate(state, rate = "9", fee = "", isAccepted = false)
+    }
+
+    @Test
+    fun `the total of the rate or payment before doesn't show while the next one is looked up`() = test {
+        whenever(context.getString(R.string.wallet__send_fee_total)).thenReturn("{feeSats}")
+        val answers = mutableListOf<CompletableDeferred<ULong>>()
+        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any())).doSuspendableAnswer {
+            Result.success(CompletableDeferred<ULong>().also { answer -> answers += answer }.await())
+        }
+        val state = createSendUiState().copy(speed = TransactionSpeed.Custom(3u))
+        sut.init(state)
+        answers.last().complete(423uL)
+        assertEquals("423", sut.uiState.value.totalFeeText)
+
+        sut.onKeyPress("9")
+        assertEquals("", sut.uiState.value.totalFeeText)
+        answers.last().complete(1_269uL)
+        assertEquals("1269", sut.uiState.value.totalFeeText)
+
+        sut.init(state.copy(amount = 20_000uL))
+        assertEquals("", sut.uiState.value.totalFeeText)
+        answers.last().complete(500uL)
+        assertEquals("500", sut.uiState.value.totalFeeText)
+    }
+
+    private fun stubSavingsFee(feeAt: (ULong) -> ULong) {
+        whenever { lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any()) }.doSuspendableAnswer {
+            Result.success(feeAt(it.getArgument<TransactionSpeed.Custom>(2).satsPerVByte.toULong()))
+        }
+    }
+
     private fun assertCustomRate(state: SendUiState, rate: String, fee: String, isAccepted: Boolean) {
         sut.init(state)
         rate.forEach { sut.onKeyPress("$it") }
@@ -674,6 +744,7 @@ class SendFeeViewModelTest : BaseUnitTest() {
 
     @Test
     fun `validateCustomFee should return false when exceeding max rate`() = test {
+        stubSavingsFee { it * fee }
         sut.init(createSendUiState())
         sut.onKeyPress(KEY_DELETE)
         sut.onKeyPress("1")
