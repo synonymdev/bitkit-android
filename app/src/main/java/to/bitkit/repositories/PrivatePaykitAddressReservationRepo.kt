@@ -2,7 +2,9 @@ package to.bitkit.repositories
 
 import com.synonym.bitkitcore.AddressType
 import dagger.Lazy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -378,11 +380,12 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     /**
      * As [newContactAddress] for each of [contacts], with one reveal and one store write for all. It ends at the first
-     * failure, or once [shouldContinue] says no, and saves the addresses made until then. None is returned unsaved.
+     * failure, once [shouldContinue] says no or when it is cancelled, and saves the addresses made until then. None is
+     * returned unsaved.
      *
-     * The node hands out all addresses before they are saved together. So when this is cancelled, the app ends or the
-     * save fails in between, those addresses aren't noted anywhere. Nobody was given them, and the node goes on
-     * with the ones after them.
+     * The node hands out all addresses before they are saved together. So when the app ends or the save fails in
+     * between, those addresses aren't noted anywhere. Nobody was given them, and the node goes on with the ones after
+     * them.
      */
     suspend fun newContactAddresses(
         contacts: List<String>,
@@ -439,7 +442,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         val iterator = contacts.iterator()
         while (iterator.hasNext() && failure == null && shouldContinue()) {
             val contact = iterator.next()
-            val derived = runSuspendCatching {
+            val derived = runCatching {
                 val contactKey = normalizedPublicKey(contact)
                 val info = nextAvailableAddressPrepared(
                     addressType = setup.addressType,
@@ -458,18 +461,27 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 allocated += contactKey to PaykitGivenAddress(setup.addressTypeKey, info.index, info.address)
                 results[contact] = Result.success(info.address)
             }.onFailure { error ->
-                Logger.warn("Failed to give '${redacted(contact)}' a new address", error, context = TAG)
+                if (error !is CancellationException) {
+                    Logger.warn("Failed to give '${redacted(contact)}' a new address", error, context = TAG)
+                }
                 failure = contact to error
             }
         }
         if (allocated.isNotEmpty()) {
-            val persisted = runSuspendCatching { persistContactBatch(setup.wipesBefore, allocated, isForList) }
+            // Also once cancelled: a restore only looks a limited number of addresses past the last one noted.
+            val persisted = withContext(NonCancellable) {
+                runSuspendCatching { persistContactBatch(setup.wipesBefore, allocated, isForList) }
+            }
             persisted.onFailure { error ->
                 Logger.warn("Failed to persist reserved contact addresses", error, context = TAG)
+                (failure?.second as? CancellationException)?.let { throw it }
                 return mapOf(contacts.first() to Result.failure(error))
             }
         }
-        failure?.let { (contact, error) -> results[contact] = Result.failure(error) }
+        failure?.let { (contact, error) ->
+            if (error is CancellationException) throw error
+            results[contact] = Result.failure(error)
+        }
         return results
     }
 

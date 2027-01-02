@@ -25,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -3786,27 +3787,23 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             val contacts = distinctContacts(3)
             val firstEntered = CompletableDeferred<Unit>()
             val releaseFirst = CompletableDeferred<Unit>()
-            val secondStalled = CompletableDeferred<Unit>()
-            var stalledSecondEntered = false
-            var freshMode = false
+            // All addresses of a group are asked for in the same job, and those of the next group in another.
+            var interrupted: Job? = null
+            var hasGoneOn = false
             var derived = 0
             whenever(lightningRepo.newAddressInfoForType(any())).doSuspendableAnswer {
-                if (freshMode) {
-                    return@doSuspendableAnswer Result.success(AddressDerivationInfo("bcrt1qfresh${++derived}", derived))
-                }
-                when (++derived) {
-                    1 -> withContext(NonCancellable) {
+                val index = ++derived
+                val job = currentCoroutineContext()[Job]
+                if (index == 1) {
+                    interrupted = job
+                    withContext(NonCancellable) {
                         firstEntered.complete(Unit)
                         releaseFirst.await()
-                        Result.success(AddressDerivationInfo("bcrt1qstall1", 1))
                     }
-                    2 -> {
-                        stalledSecondEntered = true
-                        secondStalled.await()
-                        Result.success(AddressDerivationInfo("bcrt1qstall2", 2))
-                    }
-                    else -> Result.success(AddressDerivationInfo("bcrt1qother$derived", derived))
+                } else if (job === interrupted) {
+                    hasGoneOn = true
                 }
+                Result.success(AddressDerivationInfo("bcrt1qother$index", index))
             }
             whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
             reservations = realReservationRepo()
@@ -3830,12 +3827,12 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             assertTrue(removedNow, "removing must not wait on stalled address allocation")
             assertFalse(releaseFirst.isCompleted)
 
-            freshMode = true
             releaseFirst.complete(Unit)
             runCurrent()
             close(job)
 
-            assertFalse(stalledSecondEntered, "Preempted wave must not start a second stalled allocation")
+            assertFalse(hasGoneOn, "An interrupted group must not ask for another address")
+            assertEquals(3, derived)
             assertEquals(setOf(contacts[0], contacts[2]), seen().map { it.first }.toSet())
         }
 

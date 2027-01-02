@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
@@ -1487,6 +1488,32 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
 
         assertEquals(listOf("bcrt1q2", "bcrt1q3"), given.values.map { it.getOrThrow() })
         assertEquals(setOf("bcrt1q2", "bcrt1q3"), reservationData.value.unsentAddresses)
+    }
+
+    @Test
+    fun `newContactAddresses saves the addresses made before it is cancelled, but none of a wiped wallet`() = test {
+        whenever(reservationStore.reset()).thenAnswer { reservationData.value = PrivatePaykitReservationData() }
+        for (isWiped in listOf(false, true)) {
+            val isLastAsked = CompletableDeferred<Unit>()
+            var index = -1
+            whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+                if (++index == 1) {
+                    isLastAsked.complete(Unit)
+                    awaitCancellation()
+                }
+                Result.success(AddressDerivationInfo("bcrt1q$index", index))
+            }
+            val batch = async { sut.newContactAddresses(listOf(CONTACT_KEY, OTHER_CONTACT_KEY), isForList = true) }
+            isLastAsked.await()
+
+            if (isWiped) withTimeout(1.seconds) { sut.clear() }
+            batch.cancelAndJoin()
+
+            val expected = if (isWiped) emptySet() else setOf("bcrt1q0")
+            assertEquals(expected, reservationData.value.unsentAddresses, "wiped: $isWiped")
+            assertEquals(expected.size, reservationData.value.contactAssignmentHistory.size, "wiped: $isWiped")
+            sut.clear()
+        }
     }
 
     @Test
