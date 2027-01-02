@@ -923,7 +923,10 @@ class SparkExitRepo @Inject constructor(
         // A savings send to the ended exit this one replaces may still land: its address stays listed, so Payment
         // Pending releases that send instead of retrying it to an address nothing reads. A record or journal that
         // can't be read, or a failed write, refuses the start before anything is held.
-        store.load()?.takeIf { !it.isActive }?.let { ended ->
+        val ended = store.load()?.takeIf { !it.isActive }
+        // Read before this exit has a transfer: a database that fails here could not settle that one again either.
+        val isEndedSettled = ended?.transferId?.let { transferRepo.isSettled(it).getOrThrow() } ?: true
+        if (ended != null) {
             val attempt = lightningRepo.currentOnchainSendAttempt()
             SparkExitEarlierAddress.endedExit(
                 ended,
@@ -982,7 +985,7 @@ class SparkExitRepo @Inject constructor(
                 // on load.
                 runCatching {
                     checkNotWiped(wipe)
-                    record = withEndedExitSats(record)
+                    record = withEndedExitSats(record, isEndedSettled)
                     saveRecord(record)
                 }.onFailure {
                     transferRepo.markSettled(transferId)
@@ -1056,12 +1059,11 @@ class SparkExitRepo @Inject constructor(
 
     /**
      * [next] with what the ended exit it replaces paid that savings doesn't hold yet, whose transfer ends with it.
-     * Throws when that transfer can't be read, as its money would otherwise count twice or not at all.
+     * One that settled since it was read as [isEndedSettled] has nothing on its way any more.
      */
-    private suspend fun withEndedExitSats(next: SparkExitRecord): SparkExitRecord {
+    private fun withEndedExitSats(next: SparkExitRecord, isEndedSettled: Boolean): SparkExitRecord {
         val ended = _state.value.record ?: return next
-        val isSettled = ended.transferId?.let { transferRepo.isSettled(it).getOrThrow() } ?: true
-        if (isSettled) return next
+        if (isEndedSettled) return next
         val arriving = SparkExitMath.paidToSavings(ended) - _state.value.savingsTxids
         return next.copy(
             earlierExitSats = arriving,

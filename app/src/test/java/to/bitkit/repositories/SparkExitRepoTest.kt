@@ -1542,6 +1542,28 @@ class SparkExitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a cancel tried again weeks later watches the address for four weeks from then`() = test {
+        val store = SparkExitEarlierAddressStore(File(Env.sparkExitEarlierAddressesPath(0)))
+        val first = SparkExitEarlierAddress(
+            address = funding,
+            path = "m/84'/1'/7797'/0/0",
+            kind = SparkExitEarlierAddress.Kind.CANCELLED_FUNDING,
+            sats = 8_000uL,
+            atMillis = 1_800_000_000_000L,
+        )
+        store.add(first)
+        val retriedAt = first.atMillis + 21.days.inWholeMilliseconds
+
+        store.add(first.copy(sats = null, atMillis = retriedAt))
+
+        val listed = store.load().single()
+        assertTrue(listed.isWatched(retriedAt + 27.days.inWholeMilliseconds), "a late payment to it is never seen")
+        assertEquals(8_000uL, listed.sats)
+        // A backup's older entry, as after a restore, takes none of that back.
+        assertEquals(listOf(listed), store.add(first))
+    }
+
+    @Test
     fun `a late payment to a cancelled exit's address shows with its balance for four weeks`() = test {
         val now = 1_800_000_000_000L
         val kind = SparkExitEarlierAddress.Kind.CANCELLED_FUNDING
@@ -1862,8 +1884,10 @@ class SparkExitRepoTest : BaseUnitTest() {
         assertTrue(sut.start(fundFromSavings = false).isFailure, "the first exit's money counts twice or not at all")
 
         assertEquals("ended", assertNotNull(store.load()).transferId)
-        verify(transferRepo).markSettled("transfer-1")
-        verify(sparkRepo).releaseExitHold()
+        // The same database could not settle a transfer made for the refused exit.
+        verify(transferRepo, never())
+            .createTransfer(any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull())
+        verify(sparkRepo, never()).holdForExit()
     }
 
     @Test
