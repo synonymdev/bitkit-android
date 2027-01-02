@@ -644,6 +644,11 @@ data class AppCacheData(
      * leaves value in flight.
      */
     val sparkOptimizationActivityAt: Long? = null,
+    /**
+     * When a Spark leaf swap was last cut short, or a Lightning send ended in doubt, which can cut its own, in epoch
+     * milliseconds. Spark's balance lacks the leaves of such a swap until it claims them back after a grace.
+     */
+    val sparkSwapCutAt: Long? = null,
     /** A low balance notice needs a sync begun after this cutoff, in epoch milliseconds, per Spark wallet. */
     internal val sparkNoticeSyncAfter: Map<String, Long> = emptyMap(),
     /**

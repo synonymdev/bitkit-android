@@ -36,6 +36,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -153,7 +154,7 @@ class SparkRepo @Inject constructor(
         /** The longest an exit quote waits for a running leaf optimization to end. */
         private val OPTIMIZATION_WAIT = 2.minutes
 
-        /** The longest a Lightning send waits for the one before it, as that one can hang. */
+        /** The longest a Lightning send waits for the one before it, or for the sync after that, as both can hang. */
         private val SEND_TURN_WAIT = 30.seconds
 
         /** How long a send's settlement waits for the send screen to track it as pending before it reports. */
@@ -318,12 +319,12 @@ class SparkRepo @Inject constructor(
     private val optimizationEvents = AtomicLong(0)
     private val spendStarts = AtomicLong(0)
 
-    /** Held from a Lightning send's balance check until its call returns, so no two pass it on the same sats. */
+    /** Held from before a Lightning send's quote until Spark's balance lacks it, so no two pass on the same sats. */
     private val sendTurn = Mutex()
 
-    /** When a Lightning send's call last ended without a payment, in epoch seconds, which can cut short a leaf swap. */
+    /** The sync that ends a pending send's turn, cancelled with Spark's connection, as no other one answers it. */
     @Volatile
-    private var sendCutShortAtSecs: Long? = null
+    private var sendTurnSync: Job? = null
 
     /** Latest epoch second of leaf-swap activity (optimization or spend), to guard background syncs. */
     private val lastLeafSwapActivityAtSecs = AtomicLong(0)
@@ -637,7 +638,7 @@ class SparkRepo @Inject constructor(
         suppressedImportRead.set(null)
         exitImportBatch.updateAndGet { it.copy(batchUnclean = false, overlappedCredit = null) }
         lastLeafSwapActivityAtSecs.set(0L)
-        sendCutShortAtSecs = null
+        sendTurnSync?.cancel()
         noticeRun = null
         noticeWallet = null
         noticeSync.value = null
@@ -678,6 +679,7 @@ class SparkRepo @Inject constructor(
         }
         runSuspendCatching {
             onOptimizationCutShort()
+            sendTurnSync?.cancel()
             sparkService.disconnect()
             expectSync()
             connect(walletIndex, isExiting)
@@ -789,28 +791,57 @@ class SparkRepo @Inject constructor(
         }
     }
 
-    private suspend fun <T> inSendTurn(send: suspend (hasWaited: Boolean) -> T): T {
+    private class SendTurn(val walletGeneration: Long?) {
+        /** Set once Spark told the payment as pending, so only a sync makes its balance lack it. */
+        var isPending = false
+    }
+
+    private suspend fun <T> inSendTurn(turn: SendTurn, send: suspend () -> T): T {
         // Set once it is taken, as the wait can also end right then.
         var hasTurn = sendTurn.tryLock()
-        val hasWaited = !hasTurn
         try {
-            if (hasWaited) {
+            if (!hasTurn) {
                 withTimeoutOrNull(SEND_TURN_WAIT) {
                     sendTurn.lock()
                     hasTurn = true
                 }
             }
-            return send(hasWaited)
+            return send()
         } finally {
-            if (hasTurn) sendTurn.unlock()
+            when {
+                !hasTurn -> Unit
+                turn.isPending && connectionRecovery.isCurrentGeneration(turn.walletGeneration) ->
+                    endSendTurnOnceSynced()
+                else -> sendTurn.unlock()
+            }
         }
     }
+
+    /**
+     * Spark's balance lacks a payment it told as pending only once a sync after that reached it, so without one the
+     * turn lasts [SEND_TURN_WAIT]. The payer doesn't wait.
+     */
+    private fun endSendTurnOnceSynced() {
+        val sync = scope.launch {
+            withTimeoutOrNull(SEND_TURN_WAIT) { if (!hasSyncedNow()) awaitCancellation() }
+        }
+        sendTurnSync = sync
+        // Also when it is cancelled before it starts.
+        sync.invokeOnCompletion { sendTurn.unlock() }
+    }
+
+    /** Syncs, and tells whether that reached Spark, which also answers a sync that failed. */
+    private suspend fun hasSyncedNow(): Boolean = runSuspendCatching {
+        sparkService.syncWallet()
+        sparkService.getInfo().lastSyncError == null
+    }.onFailure { Logger.warn("Failed to sync Spark after a pending send", it, context = TAG) }.getOrDefault(false)
 
     private fun ensureNotExiting() {
         if (_state.value.isExiting) throw SparkError.SendRefused("Spark is in an emergency exit")
     }
 
     private suspend fun onOptimization(event: AutoOptimizationEvent, generation: Long?) {
+        val wasOptimizing = isOptimizing.value
         if (event != AutoOptimizationEvent.Skipped) {
             optimizationEvents.incrementAndGet()
             noteLeafSwapActivity()
@@ -819,18 +850,18 @@ class SparkRepo @Inject constructor(
         when (event) {
             is AutoOptimizationEvent.Started, is AutoOptimizationEvent.RoundCompleted -> {
                 isOptimizing.update { true }
-                stampOptimizationActivity(generation, event)
+                stampOptimizationActivity(generation, wasOptimizing, event)
             }
             AutoOptimizationEvent.Cancelled, is AutoOptimizationEvent.Failed -> {
                 try {
-                    stampOptimizationActivity(generation)
+                    stampOptimizationActivity(generation, wasOptimizing)
                 } finally {
                     isOptimizing.update { false }
                 }
             }
             AutoOptimizationEvent.Completed, AutoOptimizationEvent.Skipped -> {
                 try {
-                    finishOptimization(generation, completed = event == AutoOptimizationEvent.Completed)
+                    finishOptimization(generation, wasOptimizing, completed = event == AutoOptimizationEvent.Completed)
                 } finally {
                     isOptimizing.update { false }
                 }
@@ -862,16 +893,35 @@ class SparkRepo @Inject constructor(
         optimizationEvents.incrementAndGet()
         noteLeafSwapActivity()
         try {
-            stampOptimizationActivity(connectionRecovery.currentGeneration())
+            stampOptimizationActivity(connectionRecovery.currentGeneration(), wasOptimizing = true)
         } finally {
             isOptimizing.update { false }
         }
     }
 
-    private suspend fun stampOptimizationActivity(generation: Long?, event: AutoOptimizationEvent? = null) {
+    /**
+     * When a leaf swap was last cut short, in epoch milliseconds. Activity saved while nothing is optimizing is that of
+     * an optimization cut short, also with the app.
+     */
+    private fun AppCacheData.swapCutAt(isOptimizing: Boolean): Long? =
+        listOfNotNull(sparkSwapCutAt, sparkOptimizationActivityAt.takeIf { !isOptimizing }).maxOrNull()
+
+    /** Keeps a swap cut short earlier, or now at [cutAt], whatever a later optimization does. */
+    private fun AppCacheData.keepingSwapCut(generation: Long?, wasOptimizing: Boolean, cutAt: Long?): AppCacheData {
+        if (!connectionRecovery.isCurrentGeneration(generation)) return this
+        return copy(sparkSwapCutAt = cutAt ?: swapCutAt(wasOptimizing))
+    }
+
+    /** Without an [event] the optimization was cut short. */
+    private suspend fun stampOptimizationActivity(
+        generation: Long?,
+        wasOptimizing: Boolean,
+        event: AutoOptimizationEvent? = null,
+    ) {
         val now = clock.now().toEpochMilliseconds()
         val wallet = noticeWallet
-        cacheStore.update { cache ->
+        cacheStore.update { kept ->
+            val cache = kept.keepingSwapCut(generation, wasOptimizing, cutAt = now.takeIf { event == null })
             if (wallet == null || wallet != noticeWallet || !connectionRecovery.isCurrentGeneration(generation)) {
                 return@update cache.copy(sparkOptimizationActivityAt = now)
             }
@@ -890,10 +940,11 @@ class SparkRepo @Inject constructor(
         }
     }
 
-    private suspend fun finishOptimization(generation: Long?, completed: Boolean) {
+    private suspend fun finishOptimization(generation: Long?, wasOptimizing: Boolean, completed: Boolean) {
         val now = clock.now().toEpochMilliseconds()
         val wallet = noticeWallet
-        cacheStore.update { cache ->
+        cacheStore.update { kept ->
+            val cache = kept.keepingSwapCut(generation, wasOptimizing, cutAt = null)
             if (wallet == null || wallet != noticeWallet || !connectionRecovery.isCurrentGeneration(generation)) {
                 return@update cache.copy(sparkOptimizationActivityAt = null)
             }
@@ -1038,8 +1089,26 @@ class SparkRepo @Inject constructor(
         maxTotalFeeMsat: ULong? = null,
         onBeforeSend: suspend () -> Boolean = { true },
     ): Result<PaymentId> = withContext(bgDispatcher) {
+        val turn = SendTurn(connectionRecovery.currentGeneration())
+        val pay = suspend {
+            payInvoiceInTurn(turn, bolt11, amountSats, paymentDeadlineAt, maxTotalFeeMsat, onBeforeSend)
+        }
+        // One that is refused or pending already sends nothing, so it needs no turn.
+        val isSending = sendsInFlight.values.any { it.equals(bolt11, ignoreCase = true) }
+        if (isSending || !sparkService.isConnected || _state.value.isExiting) pay() else inSendTurn(turn, pay)
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun payInvoiceInTurn(
+        turn: SendTurn,
+        bolt11: String,
+        amountSats: ULong?,
+        paymentDeadlineAt: Instant?,
+        maxTotalFeeMsat: ULong?,
+        onBeforeSend: suspend () -> Boolean,
+    ): Result<PaymentId> = withContext(bgDispatcher) {
         runSuspendCatching {
-            val walletGeneration = connectionRecovery.currentGeneration()
+            val walletGeneration = turn.walletGeneration
             ensurePaymentDeadline(paymentDeadlineAt)
             if (!sparkService.isConnected) throw SparkError.SendRefused("Spark is not connected")
             ensureNotExiting()
@@ -1145,41 +1214,41 @@ class SparkRepo @Inject constructor(
                         uncertainSends.remove(paymentHash.lowercase())
                     }
                 }
-                val sent = inSendTurn { hasWaited ->
-                    ensureSendWallet(paymentHash, walletGeneration)
-                    returnedSends.remove(paymentHash.lowercase())
-                    sendRecordedAt[paymentHash.lowercase()] = sendRecords.incrementAndGet()
-                    cacheStore.addSparkSendHash(paymentHash, expiresAt.toEpochSeconds())
-                    cacheStore.setSparkSendAttempt(
-                        paymentHash,
-                        attempt,
-                        sendSats,
-                        expiresAt.toEpochSeconds(),
-                        clock.now().epochSeconds,
-                    )
-                    spending {
-                        sendsInCall += paymentHash.lowercase()
-                        // Kept until the call returns, so a send cut off by process death or cancellation stays held.
-                        cacheStore.addSparkUncertainSend(paymentHash, clock.now().epochSeconds, attemptId)
-                        // The checks above and both writes suspend, so the caller's authorization, the deadline and
-                        // an exit that started meanwhile are checked last, before the send.
-                        runSuspendCatching {
-                            val balanceCheck = runSuspendCatching {
-                                ensureBalanceCovers(sendSats, feeSats, isReusedKey, wasHeld)
-                            }
-                            // After the balance read, as the watch paying this invoice meanwhile can leave it short.
-                            if (hasWaited || balanceCheck.isFailure) ensureNotOpenElsewhere(paymentHash, local)
-                            balanceCheck.getOrThrow()
-                            if (!onBeforeSend()) throw ServiceError.PaymentStoppedAtSubmission()
-                            ensurePaymentDeadline(paymentDeadlineAt)
-                            ensureNotExiting()
-                        }.onFailure {
-                            // An earlier attempt can be paid meanwhile, which then is this retry's result too.
-                            val paid = paidSend(paymentHash, walletGeneration)
-                            if (paid != null) return@spending Result.success(paid)
-                            dropUnsentSend()
-                            throw it
+                ensureSendWallet(paymentHash, walletGeneration)
+                returnedSends.remove(paymentHash.lowercase())
+                sendRecordedAt[paymentHash.lowercase()] = sendRecords.incrementAndGet()
+                cacheStore.addSparkSendHash(paymentHash, expiresAt.toEpochSeconds())
+                cacheStore.setSparkSendAttempt(
+                    paymentHash,
+                    attempt,
+                    sendSats,
+                    expiresAt.toEpochSeconds(),
+                    clock.now().epochSeconds,
+                )
+                val sent = spending {
+                    sendsInCall += paymentHash.lowercase()
+                    // Kept until the call returns, so a send cut off by process death or cancellation stays held.
+                    cacheStore.addSparkUncertainSend(paymentHash, clock.now().epochSeconds, attemptId)
+                    // The checks above and both writes suspend, so the caller's authorization, the deadline and
+                    // an exit that started meanwhile are checked last, before the send.
+                    runSuspendCatching {
+                        val balanceCheck = runSuspendCatching {
+                            ensureBalanceCovers(sendSats, feeSats, isReusedKey, wasHeld)
                         }
+                        // After the balance read, as the watch paying this invoice meanwhile can leave it short.
+                        if (balanceCheck.isFailure) ensureNotOpenElsewhere(paymentHash, local)
+                        balanceCheck.getOrThrow()
+                        if (!onBeforeSend()) throw ServiceError.PaymentStoppedAtSubmission()
+                        ensurePaymentDeadline(paymentDeadlineAt)
+                        ensureNotExiting()
+                    }.onFailure {
+                        // An earlier attempt can be paid meanwhile, which then is this retry's result too.
+                        val paid = paidSend(paymentHash, walletGeneration)
+                        if (paid != null) return@spending Result.success(paid)
+                        dropUnsentSend()
+                        throw it
+                    }
+                    notingDoubt(walletGeneration, isReusedKey) {
                         sendRetryingLeafSelection(
                             paymentHash,
                             walletGeneration,
@@ -1190,6 +1259,7 @@ class SparkRepo @Inject constructor(
                         )
                     }
                 }
+                turn.isPending = sent.getOrNull()?.status == PaymentStatus.PENDING
                 // An invoice Spark told this wallet as paid by now is paid, also when its call failed or is unclear.
                 val paid = paidSend(paymentHash, walletGeneration)
                     ?.takeIf { sent.getOrNull()?.status != PaymentStatus.COMPLETED }
@@ -1446,12 +1516,27 @@ class SparkRepo @Inject constructor(
         return key in sendsInCall || uncertainSends.containsKey(key)
     }
 
-    private suspend fun sendNotingCut(prepared: PrepareSendPaymentResponse, attemptId: String): Result<Payment> {
-        var hasPayment = false
+    /** Notes a [send] that ends in doubt, also by its caller's cancel, as that can cut short the leaf swap it made. */
+    private suspend fun notingDoubt(
+        walletGeneration: Long?,
+        isReusedKey: Boolean,
+        send: suspend () -> Result<Payment>,
+    ): Result<Payment> {
+        var isInDoubt = true
         try {
-            return runSuspendCatching { sparkService.send(prepared, attemptId) }.also { hasPayment = it.isSuccess }
+            return send().also {
+                val error = it.exceptionOrNull()
+                isInDoubt = error != null && (isReusedKey || !error.isInvoiceExpired())
+            }
         } finally {
-            if (!hasPayment) sendCutShortAtSecs = clock.now().epochSeconds
+            if (isInDoubt) {
+                withContext(NonCancellable) {
+                    bestEffort("note a Spark send in doubt") {
+                        val now = clock.now().toEpochMilliseconds()
+                        cacheStore.update { it.keepingSwapCut(walletGeneration, isOptimizing.value, cutAt = now) }
+                    }
+                }
+            }
         }
     }
 
@@ -1469,7 +1554,7 @@ class SparkRepo @Inject constructor(
     ): Result<Payment> {
         paidInstead(paymentHash, walletGeneration)?.let { return it }
         sendRecordedAt[paymentHash.lowercase()]?.let { sendSubmittedAt[paymentHash.lowercase()] = it }
-        var result = sendNotingCut(prepared, attemptId)
+        var result = runSuspendCatching { sparkService.send(prepared, attemptId) }
         val canRetry = {
             runCatching {
                 ensurePaymentDeadline(paymentDeadlineAt)
@@ -1484,7 +1569,7 @@ class SparkRepo @Inject constructor(
             // authorization check can suspend, so the deadline and an exit hold are read after it.
             if (!onBeforeSend() || !canRetry()) return result
             paidInstead(paymentHash, walletGeneration)?.let { return it }
-            val retried = sendNotingCut(prepared, attemptId)
+            val retried = runSuspendCatching { sparkService.send(prepared, attemptId) }
             // A failed try can have committed a transfer before Spark selected leaves again, so an expiry on a retry,
             // which would read as nothing sent, ends with the earlier leaf failure instead.
             if (retried.exceptionOrNull()?.isInvoiceExpired() == true) return result
@@ -1829,31 +1914,22 @@ class SparkRepo @Inject constructor(
     }
 
     /**
-     * Refuses only a balance known to be short. One that can't be read, that Spark is swapping, or that can lack a swap
-     * cut short or another send's leaves, refuses nothing.
+     * Refuses only a balance known to be short. One that can't be read, or that can still lack the leaves of a swap cut
+     * short, refuses nothing. Spark's balance counts the leaves of a swap that runs.
      */
     private suspend fun ensureBalanceCovers(sendSats: ULong, feeSats: ULong, isReusedKey: Boolean, wasHeld: Boolean) {
         // A held or reused attempt can have committed its transfer, which the balance then lacks.
         if (isReusedKey || wasHeld) return
-        // Both before and after the read, as a swap that ends, starts or does both meanwhile can leave it short too.
-        val swapsBefore = optimizationEvents.get()
-        val isMoving = { isOptimizing.value || spendsInFlight.value > 1 || optimizationEvents.get() != swapsBefore }
-        if (isMoving()) return
-        val cache = cacheStore.data.first()
-        val optimizedAtSecs = cache.sparkOptimizationActivityAt
-            ?.let { Instant.fromEpochMilliseconds(it).epochSeconds }
-        // Outlives the time above, which a skipped optimization clears while an earlier one's leaves are still out.
-        val noticeCutoffSecs = noticeWallet?.let { cache.sparkNoticeSyncAfter[it] }
-            ?.let { Instant.fromEpochMilliseconds(it).epochSeconds }
         val info = runSuspendCatching { sparkService.getInfo() }
             .onFailure { Logger.warn("Failed to read the Spark balance before a send", it, context = TAG) }
             .getOrNull() ?: return
+        // Read after the balance, as a swap can be cut short meanwhile.
+        val isOptimizingNow = isOptimizing.value
+        val swapCutAt = cacheStore.data.first().swapCutAt(isOptimizingNow)?.let { Instant.fromEpochMilliseconds(it) }
         // Spark takes back the leaves of a swap cut short only on a sync that began after its grace.
-        val cutShortAtSecs = listOfNotNull(optimizedAtSecs, sendCutShortAtSecs).maxOrNull()
-        val settlesAt = listOfNotNull(cutShortAtSecs?.plus(COUNTER_SWAP_GRACE.inWholeSeconds), noticeCutoffSecs)
-            .maxOrNull()?.toULong()
+        val settlesAtSecs = swapCutAt?.plus(COUNTER_SWAP_GRACE)?.epochSeconds?.toULong()
         val syncedAt = info.lastSyncedAt?.takeIf { info.lastSyncError == null } ?: 0uL
-        if (isMoving() || settlesAt != null && syncedAt <= settlesAt) return
+        if (settlesAtSecs != null && syncedAt <= settlesAtSecs) return
         val debitSats = sendSats.safe() + feeSats.safe()
         if (debitSats > info.balanceSats) throw SparkError.SendOverBalance()
     }
