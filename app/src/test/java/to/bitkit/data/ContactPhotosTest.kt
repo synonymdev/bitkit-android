@@ -23,6 +23,7 @@ import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.data.backup.VssBackupClient
+import to.bitkit.models.BackupCategory
 import to.bitkit.models.PubkyContactEdit
 import to.bitkit.models.PubkyProfileData
 import to.bitkit.test.BaseUnitTest
@@ -76,7 +77,9 @@ class ContactPhotosTest : BaseUnitTest() {
         }
         whenever { client.getObject(any()) }.doSuspendableAnswer {
             val key = it.getArgument<String>(0)
-            request("get $key") { entries[key]?.let { bytes -> VssItem(key, bytes, 1) } }
+            // The stored edits use no photo, so nothing else keeps one in the backup.
+            val value = if (key == BackupCategory.METADATA.name) "{}".toByteArray() else entries[key]
+            request("get $key") { value?.let { bytes -> VssItem(key, bytes, 1) } }
         }
         whenever { client.putObject(any(), any()) }.doSuspendableAnswer {
             val (key, value) = it.getArgument<String>(0) to it.getArgument<ByteArray>(1)
@@ -108,6 +111,7 @@ class ContactPhotosTest : BaseUnitTest() {
         assertEquals(setOf(first, second), files().toSet(), "the other identity's edit still needs the first photo")
 
         edit(RING, BOB, null)
+        sut.checkAgain()
         sut.backUp()
         assertEquals(listOf(second), files())
 
