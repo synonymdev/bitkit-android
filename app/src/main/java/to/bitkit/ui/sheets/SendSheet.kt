@@ -309,13 +309,16 @@ internal fun NavController.returnToSendConfirm() {
         ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
 }
 
-/** Goes back to the amount of the send under review, if it has one. One below a running USDT payment isn't its own. */
+/**
+ * Goes back to the amount of the send under review, if it has one, or with [inclusive] to the screen below. One below a
+ * running USDT payment isn't its own.
+ */
 @Suppress("RestrictedApi")
-internal fun NavController.popToSendAmount(): Boolean {
+internal fun NavController.popToSendAmount(inclusive: Boolean = false): Boolean {
     val screens = currentBackStack.value.map { it.destination }
     val isOwn = screens.indexOfLast { it.hasRoute<SendRoute.Amount>() } >
         screens.indexOfLast { it.hasRoute<SendRoute.UsdtReview>() }
-    return isOwn && popBackStack(SendRoute.Amount, inclusive = false)
+    return isOwn && popBackStack(SendRoute.Amount, inclusive)
 }
 
 /** Goes back from the review to its amount or, without one, to the screen below. */
@@ -352,10 +355,15 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute, isU
     }
 }
 
-/** Shows [route] in place of the review, PIN or signing of the send before it. */
-internal fun NavController.navigateOverSendApproval(route: SendRoute, isUsdtBusy: Boolean = false) {
+/** Shows [route] in place of the review, PIN or signing of the send before it, and of its amount if [leavesAmount]. */
+internal fun NavController.navigateOverSendApproval(
+    route: SendRoute,
+    isUsdtBusy: Boolean = false,
+    leavesAmount: Boolean = false,
+) {
     val shown = currentBackStackEntry
     leaveSendApproval(isUsdtBusy)
+    if (leavesAmount) popToSendAmount(inclusive = true)
     // QuickPay that is shown takes the next payment itself. One that only comes back to light doesn't.
     val isReused = route == SendRoute.QuickPay && currentBackStackEntry?.id == shown?.id
     if (isReused && currentDestination?.hasRoute<SendRoute.QuickPay>() == true) return navigateTo(route)
@@ -687,6 +695,8 @@ fun SendSheet(
                         is SendEffect.NavigateToWithdrawConfirm -> navController.navigateOverSendApproval(
                             SendRoute.WithdrawConfirm,
                             isUsdtBusy,
+                            // A fixed amount isn't entered, so an amount below it is that of another send.
+                            leavesAmount = !appViewModel.sendUiState.value.isAmountEditable,
                         )
                         is SendEffect.NavigateToWithdrawError -> navController.navigateTo(SendRoute.WithdrawError)
                         is SendEffect.NavigateToFee -> navController.navigateTo(SendRoute.FeeRate)
