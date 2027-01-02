@@ -50,4 +50,24 @@ class SparkPayoutChain @Inject constructor(
             null
         }
     }
+
+    /**
+     * The txid of the confirmed transaction that spent output [vout] of [txid]; null when none is known, this network
+     * has no Esplora to ask or the lookup failed.
+     */
+    suspend fun confirmedSpender(txid: String, vout: UInt): String? {
+        val baseUrl = esploraUrl(Env.network) ?: return null
+        return runSuspendCatching {
+            val response = client.get("$baseUrl/tx/$txid/outspend/$vout")
+            if (response.status == HttpStatusCode.NotFound) return@runSuspendCatching null
+            check(response.status.isSuccess()) { "status ${response.status.value}" }
+            val outspend = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            if (!outspend.getValue("spent").jsonPrimitive.boolean) return@runSuspendCatching null
+            val isConfirmed = outspend.getValue("status").jsonObject.getValue("confirmed").jsonPrimitive.boolean
+            outspend.getValue("txid").jsonPrimitive.content.takeIf { isConfirmed }
+        }.getOrElse {
+            Logger.warn("Failed to look up what spent output '$vout' of '$txid'", it, context = TAG)
+            null
+        }
+    }
 }

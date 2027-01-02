@@ -2311,6 +2311,63 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a signed payment its rail was never asked for is held until the chain shows its end`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL)
+        val ends = listOf(
+            PaykitRailOnchainStatus.Pending to PaykitMethodAttempt.State.SUBMITTING,
+            PaykitRailOnchainStatus.Sent(signed.txid) to PaykitMethodAttempt.State.PAID,
+            PaykitRailOnchainStatus.Failed to PaykitMethodAttempt.State.FAILED,
+        )
+        for ((shown, state) in ends) {
+            val id = "attempt $shown"
+            journal.begin(signedAttempt(signed, id)) { true }
+            rails.signedStatus = shown
+
+            sut.payment(id)
+
+            assertEquals(state, journal.attempt(id)?.state, "$shown")
+            // The next one holds the same transaction alone.
+            journal.update(id) { it.copy(state = PaykitMethodAttempt.State.FAILED) }
+        }
+    }
+
+    @Test
+    fun `a signed transaction pays only one of the attempts that hold it`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL)
+        journal.begin(signedAttempt(signed, "first")) { true }
+        journal.begin(signedAttempt(signed, "second")) { true }
+        rails.signedStatus = PaykitRailOnchainStatus.Sent(signed.txid)
+
+        assertEquals(MethodOutcome.Pending, sut.payment("second"))
+        assertIs<MethodOutcome.Paid>(sut.payment("first"))
+        assertEquals(MethodOutcome.Failed, sut.payment("second"))
+    }
+
+    @Test
+    fun `a signed payment a server may have had stays pending when this send stops`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL)
+        rails.signedError = PaykitRailNotSent("no record")
+        for (mayBeOut in listOf(true, false)) {
+            rails.plan = signedPlan(signed.copy(mayBeOut = mayBeOut))
+
+            val outcome = sut.pay(payment(onchain, ADDRESS, attemptId = "attempt $mayBeOut"))
+
+            assertEquals(if (mayBeOut) MethodOutcome.Pending else MethodOutcome.Failed, outcome)
+        }
+    }
+
+    private fun signedAttempt(signed: PaykitSignedTransaction, attemptId: String) = PaykitMethodAttempt(
+        attemptId = attemptId,
+        endpoint = onchain,
+        payload = ADDRESS,
+        amountValue = PaykitBitcoin.amount(1_000uL).value,
+        rail = PaykitMethodAttempt.Rail.ONCHAIN,
+        createdAtMs = 1L,
+        signedTransaction = signed,
+        isUnsent = true,
+    )
+
+    @Test
     fun `a signed transaction for another address, amount or id is not broadcast`() = runTest {
         val others = listOf(
             signedTransaction(OTHER_SCRIPT to 1_000uL),
@@ -3487,6 +3544,9 @@ class PaykitWalletPaymentMethodTest {
         val signedSends = mutableListOf<PaykitSignedTransaction>()
         var signedError: Throwable? = null
         val onchainStatuses = mutableMapOf<String, PaykitRailOnchainStatus>()
+
+        /** What the chain shows of a signed transaction. */
+        var signedStatus: PaykitRailOnchainStatus = PaykitRailOnchainStatus.Pending
         val sentTxids = mutableSetOf<String>()
         val received = mutableMapOf<String, Long>()
         var receivedMsats = ULong.MAX_VALUE
@@ -3634,6 +3694,8 @@ class PaykitWalletPaymentMethodTest {
             onRead()
             return onchainStatuses[attemptId] ?: PaykitRailOnchainStatus.NoRecord
         }
+
+        override suspend fun signedSend(address: String, transaction: PaykitSignedTransaction) = signedStatus
 
         override suspend fun receivedLightning(paymentHash: String, msats: ULong): Long? {
             receivedError?.let { throw it }

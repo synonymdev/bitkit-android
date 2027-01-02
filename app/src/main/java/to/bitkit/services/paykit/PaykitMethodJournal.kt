@@ -263,6 +263,15 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
             it.paymentHash.equals(paymentHash, ignoreCase = true)
     }
 
+    /** The attempt [signed] pays for: the one already paid with it, else the first still open. */
+    fun attemptSettledBy(signed: PaykitSignedTransaction): PaykitMethodAttempt? {
+        val holders = attempts().filter {
+            it.state != PaykitMethodAttempt.State.FAILED &&
+                it.signedTransaction?.txid.equals(signed.txid, ignoreCase = true)
+        }
+        return holders.firstOrNull { it.state == PaykitMethodAttempt.State.PAID } ?: holders.firstOrNull()
+    }
+
     /** Whether the address [attempt] pays was paid, or may have been, for another request or billing period. */
     fun hasPaidAddress(attempt: PaykitMethodAttempt): Boolean {
         val script = PaykitBitcoin.script(attempt.payload)

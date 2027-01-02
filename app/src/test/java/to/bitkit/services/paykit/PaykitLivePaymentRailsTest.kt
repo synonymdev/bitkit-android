@@ -1686,6 +1686,48 @@ class PaykitLivePaymentRailsTest {
         assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
     }
 
+    @Test
+    fun `only the chain shows what became of a signed transaction`() = runTest {
+        val chain = mock<SparkPayoutChain>()
+        val sut = rails(mock(), store = sendsStore(), chain = chain)
+        val coin = OnchainSendInput("11".repeat(32), 0u)
+        assertEquals(listOf(coin), SIGNED.inputs())
+
+        // No server knows it, or none answers.
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.signedSend(ADDRESS, SIGNED))
+
+        whenever(chain.confirmedSpender(coin.txid, coin.vout)).thenReturn(SIGNED.txid)
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.signedSend(ADDRESS, SIGNED))
+
+        whenever(chain.confirmedSpender(coin.txid, coin.vout)).thenReturn(TXID)
+        assertEquals(PaykitRailOnchainStatus.Failed, sut.signedSend(ADDRESS, SIGNED))
+
+        whenever(chain.isMined(SIGNED.txid)).thenReturn(true)
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.signedSend(ADDRESS, SIGNED))
+    }
+
+    @Test
+    fun `a signed transaction that may be out from before stays pending however its broadcast stops`() = runTest {
+        val unreached = BroadcastException.ElectrumException("Failed to connect to Electrum: refused")
+        val signed = SIGNED.copy(mayBeOut = true)
+        val trezor = mock<TrezorRepo>()
+        whenever(trezor.broadcastRawTxAtBoundary(any(), anyOrNull(), any())).doSuspendableAnswer {
+            runCatching {
+                it.getArgument<suspend () -> Unit>(2)()
+                throw unreached
+            }
+        }
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor)
+
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, signed, "unreached") }
+        assertFailsWith<PaykitRailInDoubt> {
+            sut.sendSigned(ADDRESS, 1_000uL, signed, "stopped") { throw PaykitRailNotSent("request ended") }
+        }
+
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend("unreached"))
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend("stopped"))
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a mined signed transaction went out though the electrum server never answers`() = runTest {
@@ -1972,11 +2014,14 @@ class PaykitLivePaymentRailsTest {
             }
         }
 
-        assertEquals<Map<String, MethodOutcome?>>(outcomes.mapValues { MethodOutcome.Failed }, outcomes)
+        // Nothing is kept of it then, and a server may have a signed transaction from before.
+        val open = "${PaykitRailOnchainSend.Route.SIGNED} ${OnchainStep.BEFORE_RECORD}"
+        val expected = outcomes.mapValues { if (it.key == open) MethodOutcome.Pending else MethodOutcome.Failed }
+        assertEquals<Map<String, MethodOutcome?>>(expected, outcomes)
     }
 
     @Test
-    fun `an on-chain payment the app dies in before it goes out ends unpaid at the next start`() = runTest {
+    fun `an on-chain payment the app dies in before it goes out ends unpaid unless a server may have it`() = runTest {
         val outcomes = mutableMapOf<String, MethodOutcome?>()
         for (step in OnchainStep.entries) {
             for ((route, plan) in onchainPlans()) {
@@ -1990,7 +2035,11 @@ class PaykitLivePaymentRailsTest {
             }
         }
 
-        assertEquals<Map<String, MethodOutcome?>>(outcomes.mapValues { MethodOutcome.Failed }, outcomes)
+        val signed = "${PaykitRailOnchainSend.Route.SIGNED} "
+        val expected = outcomes.mapValues {
+            if (it.key.startsWith(signed)) MethodOutcome.Pending else MethodOutcome.Failed
+        }
+        assertEquals<Map<String, MethodOutcome?>>(expected, outcomes)
     }
 
     @Test

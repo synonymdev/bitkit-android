@@ -749,12 +749,12 @@ class PaykitLivePaymentRails @Inject constructor(
             spending.notePrepared(attemptId, transaction.txid)
             isHandedOver = true
         }.onFailure {
-            // A refusal says only that this broadcast failed, not one before it.
-            val isRefused = it.isProvenHardwareRefusal() && !transaction.mayBeOut &&
+            // Nothing about this broadcast tells what became of one before it.
+            val isRefused = it.isProvenHardwareRefusal() &&
                 !spending.mayBeOutForAnother(attemptId, transaction.txid)
             val isUnsent = !isHandedOver || it.isDefiniteHardwarePreBroadcastFailure() ||
                 it.isHardwareBroadcastNotSubmitted() || isRefused
-            if (mayBeOut || !isUnsent) throw PaykitRailInDoubt()
+            if (mayBeOut || transaction.mayBeOut || !isUnsent) throw PaykitRailInDoubt()
             spending.noteSignedNotSent(attemptId)
             throw PaykitRailNotSent("signed transaction not broadcast", PaykitPaymentFailure.of(it))
         }
@@ -770,6 +770,17 @@ class PaykitLivePaymentRails @Inject constructor(
         }.onFailure { Logger.warn("Failed to look up signed transaction '$txid'", it, context = TAG) }.getOrNull()
         val isOut = outputs?.any { it.txid.equals(txid, ignoreCase = true) } == true || chain.isMined(txid) == true
         return if (isOut) PaykitRailOnchainStatus.Sent(txid) else PaykitRailOnchainStatus.Pending
+    }
+
+    override suspend fun signedSend(address: String, transaction: PaykitSignedTransaction): PaykitRailOnchainStatus {
+        val sent = signedStatus(address, transaction.txid)
+        if (sent is PaykitRailOnchainStatus.Sent) return sent
+        val spender = transaction.inputs().firstNotNullOfOrNull { chain.confirmedSpender(it.txid, it.vout) }
+        return when {
+            spender == null -> PaykitRailOnchainStatus.Pending
+            spender.equals(transaction.txid, ignoreCase = true) -> PaykitRailOnchainStatus.Sent(transaction.txid)
+            else -> PaykitRailOnchainStatus.Failed
+        }
     }
 
     override suspend fun isOnchainSent(txid: String): Boolean =
@@ -801,8 +812,9 @@ class PaykitLivePaymentRails @Inject constructor(
 
     // The txid is saved before the transaction goes out, so a send without one stopped before that and sent nothing.
     // The wallet's own guard must agree: while it holds a send to the address, or can't be read, the send stays open.
+    // A signed transaction may have gone out before this send, which tells nothing of that.
     private suspend fun unpreparedStatus(send: PaykitRailOnchainSend): PaykitRailOnchainStatus {
-        if (send.route == PaykitRailOnchainSend.Route.SIGNED) return PaykitRailOnchainStatus.NeverSent
+        if (send.route == PaykitRailOnchainSend.Route.SIGNED) return PaykitRailOnchainStatus.Pending
         val held = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
             return PaykitRailOnchainStatus.Pending
         }
