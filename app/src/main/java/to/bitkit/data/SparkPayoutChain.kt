@@ -65,6 +65,8 @@ class SparkPayoutChain @Inject constructor(
     suspend fun confirmedSpender(txid: String, vout: UInt, own: String): String? {
         val baseUrl = esploraUrl(Env.network) ?: return null
         return runSuspendCatching {
+            // Read before the spend: blocks added after it was read may be of a reorganization that dropped it.
+            val tip = runSuspendCatching { tipHeight(baseUrl) }
             val response = client.get("$baseUrl/tx/$txid/outspend/$vout")
             if (response.status == HttpStatusCode.NotFound) return@runSuspendCatching null
             check(response.status.isSuccess()) { "status ${response.status.value}" }
@@ -76,7 +78,7 @@ class SparkPayoutChain @Inject constructor(
             val spender = outspend.getValue("txid").jsonPrimitive.content
             check(TXID.matches(spender)) { "invalid txid '$spender'" }
             if (spender.equals(own, ignoreCase = true)) return@runSuspendCatching spender
-            val confirmations = tipHeight(baseUrl) - status.getValue("block_height").jsonPrimitive.long + 1
+            val confirmations = tip.getOrThrow() - status.getValue("block_height").jsonPrimitive.long + 1
             spender.takeIf { confirmations >= RULED_OUT_CONFIRMATIONS.toLong() }
         }.getOrElse {
             Logger.warn("Failed to look up what spent output '$vout' of '$txid'", it, context = TAG)

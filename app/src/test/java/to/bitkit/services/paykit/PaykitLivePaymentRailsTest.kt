@@ -662,6 +662,23 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `blocks added after the payments were read don't end a canceled savings payment`() = runTest {
+        val repo = mock<LightningRepo>()
+        val service = serviceAt(5u)
+        val later = serviceAt(6u).status
+        val sut = rails(repo, service = service, store = sendsStore(savings.copy(candidateTxid = TXID)))
+        val release = payment(confirmed(height = 1u, timestamp = 1uL), txid = REPLACEMENT)
+        whenever(repo.listPaymentsOrNull()).doSuspendableAnswer {
+            whenever(service.status).thenReturn(later)
+            listOf(release)
+        }
+        sut.noteSavingsReleased(ATTEMPT, releaseTxid = REPLACEMENT, inputs = emptyList())
+
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.Failed, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
     fun `a payment both rails list is settled by a success, else held open by a pending one`() {
         val succeeded = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, "preimage", 1L)
         val pending = PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
