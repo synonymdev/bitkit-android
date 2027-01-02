@@ -38,6 +38,14 @@ class PaykitBitcoinTest {
     }
 
     @Test
+    fun `an automatic payment may pay 1 percent or 5 sats in fees, whichever is higher`() {
+        val cases = listOf(20uL to 5_000uL, 499uL to 5_000uL, 500uL to 5_000uL, 501uL to 5_010uL)
+        for ((sats, cap) in cases) {
+            assertEquals(cap, PaykitBitcoin.automaticFeeCapMsats(sats), "$sats sats")
+        }
+    }
+
+    @Test
     fun `msats read every fraction digit lightning carries`() {
         assertEquals(1uL, PaykitBitcoin.msats(btc("0.00000000001")))
         assertEquals(100uL, PaykitBitcoin.msats(btc("0.000000001")))
