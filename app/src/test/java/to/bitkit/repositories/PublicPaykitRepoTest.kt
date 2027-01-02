@@ -657,6 +657,21 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice spark made is replaced once the channels take it though nothing else changed`() = test {
+        whenever { lightningRepo.isSparkInvoice(eq(INVOICE), any()) }.thenReturn(true)
+        whenever(lightningRepo.contactEndpointGoesToSpark()).thenReturn(true)
+        repeat(2) { sut.syncIfOwed(wallet) }
+        assertEquals(INVOICE, offeredInvoice())
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+
+        whenever(lightningRepo.contactEndpointGoesToSpark()).thenReturn(false)
+        repeat(2) { sut.syncIfOwed(wallet) }
+        assertEquals(NEW_INVOICE, offeredInvoice())
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
+        verify(lightningRepo, times(2)).createInvoice(anyOrNull(), any(), any(), any())
+    }
+
+    @Test
     fun `an invoice spark made before the node ran stays while spark still takes it or nobody can tell`() = test {
         val node = stubSparkInvoiceBeforeNodeRuns()
         sut.syncIfOwed(wallet)

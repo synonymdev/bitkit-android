@@ -303,7 +303,7 @@ class PublicPaykitRepo @Inject constructor(
             (shares && isPublicBolt11Due(settings, clock.nowMs())) ||
             inputs.sharesUsdt != publishedUsdt || addressTypes != publishedAddressTypes ||
             inputs.canReceive != publishedCanReceive || inputs.isNodeRunning != publishedNodeRunning ||
-            inputs.isSparkExiting != publishedSparkExiting
+            inputs.isSparkExiting != publishedSparkExiting || (shares && isPublicBolt11OnOtherRail(settings))
         if (!isDue) return
         // A withdrawal goes out whether the v0.1 endpoints are gone or not.
         if ((shares && !hasRemovedLegacyEndpoints(wallet)) || isHalted()) {
@@ -547,6 +547,11 @@ class PublicPaykitRepo @Inject constructor(
     private suspend fun isOnOtherRail(bolt11: String, paymentHash: String): Boolean =
         lightningRepo.needsSparkInvoice(bolt11, paymentHash) ||
             lightningRepo.contactEndpointGoesToSpark() == false && lightningRepo.isSparkInvoice(bolt11, paymentHash)
+
+    // The channels' inbound can grow enough to take the invoice from Spark without any other change.
+    private suspend fun isPublicBolt11OnOtherRail(settings: SettingsData): Boolean =
+        isLightningPaymentOptionEnabled(settings) && settings.publicPaykitBolt11.isNotBlank() &&
+            isOnOtherRail(settings.publicPaykitBolt11, settings.publicPaykitBolt11PaymentHash)
 
     private suspend fun createPublicBolt11(): String? {
         // A clear while the invoice was made (paid, or a channel change) makes it again, so Lightning stays offered.
