@@ -6961,7 +6961,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a swap that ends while the balance is read refuses no spark send`() = test {
+    fun `a swap that starts and ends while the balance is read refuses no spark send`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 2uL)
@@ -6972,13 +6972,12 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut(store)
         sut.start(0).getOrThrow()
         runCurrent()
-        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
-        runCurrent()
         var hasEnded = false
         whenever(sparkService.getInfo()).doSuspendableAnswer {
             // The last read before the send is the first one after its hold is saved.
             if (!hasEnded && "hash" in store.data.first().sparkUncertainSends) {
                 hasEnded = true
+                sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
                 sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Completed))
                 delay(1)
             }
@@ -6988,6 +6987,125 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
         assertTrue(hasEnded)
     }
+
+    @Test
+    fun `a swap cut short refuses no spark send until spark synced after its grace`() = test {
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 2uL)
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 2))
+        for ((syncedAfter, isRefused) in listOf(330.seconds to false, 331.seconds to true)) {
+            whenever(sparkService.getInfo()).thenReturn(info(0uL))
+            val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+            sut.start(0).getOrThrow()
+            runCurrent()
+            sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+            sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Cancelled))
+            runCurrent()
+            val syncedAt = (now + syncedAfter).epochSeconds.toULong()
+            whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = syncedAt))
+
+            val sent = sut.payInvoice("lnbc1", 100uL)
+
+            if (isRefused) {
+                assertIs<SparkError.SendOverBalance>(sent.exceptionOrNull())
+            } else {
+                assertEquals("hash", sent.getOrThrow())
+            }
+        }
+    }
+
+    @Test
+    fun `a spark send that ended in doubt leaves the balance unknown for the next one`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("operators unreachable") }
+        val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        assertIs<PaymentPendingException>(sut.payInvoice("one", 600uL).exceptionOrNull())
+
+        whenever(sparkService.getInfo()).thenReturn(info(0uL))
+        doReturn(sentPayment(fees = 0).withHash("two")).whenever(sparkService).send(any(), anyOrNull())
+
+        assertEquals("two", sut.payInvoice("two", 600uL).getOrThrow())
+    }
+
+    @Test
+    fun `of two spark sends at once the second is refused once the first took its sats`() = test {
+        stubSendsByHash()
+        var balanceSats = 1_000uL
+        whenever(sparkService.getInfo()).thenAnswer { info(balanceSats) }
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer {
+            balanceSats -= 600uL
+            sentPayment(fees = 0).withHash(sentHash(it.getArgument(0)))
+        }
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        val authorization = CompletableDeferred<Boolean>()
+        var checks = 0
+        // Held up in its last check, after its balance was read.
+        val first = async {
+            sut.payInvoice("one", 600uL, onBeforeSend = { if (++checks < 2) true else authorization.await() })
+        }
+        runCurrent()
+        assertEquals(2, checks)
+        val second = async { sut.payInvoice("two", 600uL) }
+        runCurrent()
+        verify(sparkService, never()).send(any(), anyOrNull())
+
+        authorization.complete(true)
+        runCurrent()
+
+        assertEquals("one", first.await().getOrThrow())
+        assertIs<SparkError.SendOverBalance>(second.await().exceptionOrNull())
+        verify(sparkService).send(any(), anyOrNull())
+        assertFalse("two" in store.data.first().sparkUncertainSends)
+        assertFalse("two" in store.data.first().sparkSendHashes)
+    }
+
+    @Test
+    fun `a spark send that hangs holds up the next one only for a while and refuses it nothing`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        val hanging = CompletableDeferred<Payment>()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            val hash = sentHash(it.getArgument(0))
+            if (hash == "one") hanging.await() else sentPayment(fees = 0).withHash(hash)
+        }
+        val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        val first = async { sut.payInvoice("one", 600uL) }
+        runCurrent()
+        whenever(sparkService.getInfo()).thenReturn(info(400uL))
+        val second = async { sut.payInvoice("two", 600uL) }
+        runCurrent()
+        assertFalse(second.isCompleted)
+
+        advanceTimeBy(31.seconds)
+        runCurrent()
+
+        assertEquals("two", second.await().getOrThrow())
+        hanging.complete(sentPayment(fees = 0).withHash("one"))
+        assertEquals("one", first.await().getOrThrow())
+    }
+
+    /** Spark prepares each invoice with itself as its payment hash. */
+    private suspend fun stubSendsByHash() {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = listOf("one", "two").associateWith { hash ->
+            val details = mock<Bolt11InvoiceDetails> {
+                on { paymentHash } doReturn hash
+                on { timestamp } doReturn now.epochSeconds.toULong()
+                on { expiry } doReturn 3_600uL
+            }
+            prepared(feeSats = 0uL).copy(paymentMethod = SendPaymentMethod.Bolt11Invoice(details, null, 0uL))
+        }
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenAnswer {
+            prepared.getValue(it.getArgument(0))
+        }
+    }
+
+    private fun sentHash(prepared: PrepareSendPaymentResponse) =
+        (prepared.paymentMethod as SendPaymentMethod.Bolt11Invoice).invoiceDetails.paymentHash
 
     @Test
     fun `a held send under its key goes to spark again whatever the balance is`() = test {
