@@ -2902,6 +2902,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact link waiting for initialization still opens when a receipt arrives`() = test {
+        enablePaykitUi()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+        val receipt = contactScanReceipt()
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+            runCurrent()
+            verify(pubkyRepo).awaitInitialization()
+            assertNull(sut.contactScan.value)
+            sut.showTransactionSheet(receipt).join()
+            assertEquals(receipt, sut.transactionSheet.value)
+            initialized.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.AddContact(testPublicKey)), awaitItem())
+            assertEquals(receipt, sut.transactionSheet.value)
+        }
+    }
+
+    @Test
     fun `contact deeplink is dropped once the sign-in it waited for has ended`() = test {
         enablePaykitUi()
         advanceUntilIdle()
@@ -7557,19 +7581,132 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a receipt during the scanner transition or Send admission blocks even a ready contact scan`() = test {
+        enablePaykitUi()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val receipt = contactScanReceipt()
+
+        sut.mainScreenEffect.test {
+            sut.showScannerSheet()
+            withTimeout(1.seconds) { sut.currentSheet.first { it is Sheet.QrScanner } }
+            sut.onScannerSheetResult(testPublicKey)
+            sut.showTransactionSheet(receipt).join()
+            advanceUntilIdle()
+            assertNull(sut.contactScan.value)
+            assertEquals(receipt, sut.transactionSheet.value)
+            expectNoEvents()
+            sut.hideNewTransactionSheet()
+
+            val send = Sheet.Send()
+            sut.showSheet(send)
+            advanceUntilIdle()
+            val entered = CompletableDeferred<Unit>()
+            val recovery = holdContactRecoveryRead(entered)
+            sut.onScanResult(testPublicKey, routePubkyKeys = true, fromSendScanner = true)
+            runCurrent()
+            assertTrue(entered.isCompleted)
+            sut.showTransactionSheet(receipt).join()
+            recovery.complete(false)
+            advanceUntilIdle()
+            assertTrue(sut.currentSheet.value === send)
+            assertNull(sut.contactScan.value)
+            assertEquals(receipt, sut.transactionSheet.value)
+            verifyBlocking(pubkyRepo, never()) { awaitInitialization() }
+            expectNoEvents()
+
+            sut.hideNewTransactionSheet()
+            sut.onScanResult(testPublicKey, routePubkyKeys = true, fromSendScanner = true)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.AddContact(testPublicKey)), awaitItem())
+        }
+        verify(toastManager, never()).enqueue(any())
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a receipt queued during an immediate lookup wins before contact navigation`() = test {
+        enablePaykitUi()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val receipt = contactScanReceipt()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer {
+            // Queue the receipt on Main without suspending the lookup to wait for it.
+            sut.showTransactionSheet(receipt)
+            Unit
+        }
+
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            sut.mainScreenEffect.test {
+                sut.onScanResult(testPublicKey, routePubkyKeys = true)
+                advanceUntilIdle()
+                verify(pubkyRepo).awaitInitialization()
+                assertEquals(receipt, sut.transactionSheet.value)
+                assertNull(sut.contactScan.value)
+                expectNoEvents()
+            }
+        } finally {
+            Dispatchers.setMain(testDispatcher)
+        }
+        verify(toastManager, never()).enqueue(any())
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
     fun `a newer sheet dismisses a pending contact scan immediately without a stale error`() = test {
         enablePaykitUi()
-        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { awaitCancellation() }
-        sut.onScanResult(testPublicKey, routePubkyKeys = true)
-        awaitContactScan()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+        val receipt = contactScanReceipt()
+        val lightning = receipt.copy(type = NewTransactionSheetType.LIGHTNING, paymentHashOrTxId = "payment-hash")
+        whenever(notifyPaymentReceivedHandler(any()))
+            .thenReturn(Result.success(NotifyPaymentReceived.Result.ShowSheet(lightning)))
 
-        val newer = Sheet.Widgets()
-        sut.showSheet(newer)
-        withTimeout(1.seconds) { sut.currentSheet.first { it == newer } }
-        awaitContactScanDismissed()
+        sut.mainScreenEffect.test {
+            sut.onScanResult(testPublicKey, routePubkyKeys = true)
+            awaitContactScan()
+            verify(pubkyRepo).awaitInitialization()
+            sut.showTransactionSheet(receipt).join()
+            assertNull(sut.contactScan.value)
+            awaitContactScanDismissed()
+            assertEquals(receipt, sut.transactionSheet.value)
+            sut.hideNewTransactionSheet()
 
-        assertEquals(newer, sut.currentSheet.value)
-        assertNull(sut.contactScan.value)
+            sut.onScanResult(testPublicKey, routePubkyKeys = true)
+            val pending = awaitContactScan()
+            sut.enabledTransactionSheet(false)
+            emitNodeEvent(
+                Event.PaymentReceived(
+                    paymentId = "payment-id",
+                    paymentHash = "payment-hash",
+                    amountMsat = 1_000uL,
+                    customRecords = emptyList(),
+                ),
+            )
+            runCurrent()
+            assertEquals(pending, sut.contactScan.value)
+            sut.enabledTransactionSheet(true)
+            awaitContactScanDismissed()
+            assertEquals(lightning, sut.transactionSheet.value)
+            sut.hideNewTransactionSheet()
+
+            sut.onScanResult(testPublicKey, routePubkyKeys = true)
+            awaitContactScan()
+            val newer = Sheet.Widgets()
+            sut.showSheet(newer)
+            withTimeout(1.seconds) { sut.currentSheet.first { it == newer } }
+            awaitContactScanDismissed()
+            initialized.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(newer, sut.currentSheet.value)
+            assertNull(sut.contactScan.value)
+            expectNoEvents()
+        }
         verify(toastManager, never()).enqueue(any())
     }
 
@@ -15655,6 +15792,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         return recovery
     }
+
+    private fun contactScanReceipt() = NewTransactionSheetDetails(
+        type = NewTransactionSheetType.ONCHAIN,
+        direction = NewTransactionSheetDirection.RECEIVED,
+        paymentHashOrTxId = "txid",
+        sats = 1L,
+    )
 
     private suspend fun awaitContactScan() =
         withTimeout(1.seconds) { sut.contactScan.filterNotNull().first() }
