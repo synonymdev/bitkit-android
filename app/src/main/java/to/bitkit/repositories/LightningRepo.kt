@@ -2906,7 +2906,7 @@ class LightningRepo @Inject constructor(
         }
 
     private fun EarlierSend.toResult(): Result<PaymentId> = when (this) {
-        is EarlierSend.Pending -> Result.failure(PaymentPendingException(paymentHash))
+        is EarlierSend.Pending -> Result.failure(PaymentPendingException(paymentHash, sentSats = sentSats))
         is EarlierSend.Paid -> Result.success(paymentHash)
     }
 
@@ -2921,8 +2921,9 @@ class LightningRepo @Inject constructor(
         val key = ldkSendKey(bolt11, paymentHash)
         val pending = EarlierSend.Pending(paymentHash ?: key)
         if (ldkSendsInFlight.containsKey(key)) awaitNodeSendEnd(key)
-        when (lightningService.sentPayment(key)?.status) {
-            PaymentStatus.PENDING -> return pending
+        val sent = lightningService.sentPayment(key)
+        when (sent?.status) {
+            PaymentStatus.PENDING -> return pending.copy(sentSats = sent.amountMsat?.let(::msatFloorOf))
             PaymentStatus.SUCCEEDED -> return EarlierSend.Paid(pending.paymentHash)
             PaymentStatus.FAILED, null -> Unit
         }
@@ -5344,7 +5345,8 @@ enum class LightningRail { Ldk, Spark }
 sealed interface EarlierSend {
     val paymentHash: String
 
-    data class Pending(override val paymentHash: String) : EarlierSend
+    /** With [sentSats] what it sends, without the fee, when that is known from the look that found it. */
+    data class Pending(override val paymentHash: String, val sentSats: ULong? = null) : EarlierSend
 
     data class Paid(override val paymentHash: String) : EarlierSend
 }

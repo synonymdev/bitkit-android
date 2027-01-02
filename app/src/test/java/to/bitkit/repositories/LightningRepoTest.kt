@@ -5233,7 +5233,7 @@ class LightningRepoTest : BaseUnitTest() {
         stubNodeSend { "h".also { sends++ } }
 
         whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
-        assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull())
+        assertEquals(1_000uL, assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull()).sentSats)
         whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.SUCCEEDED))
         assertEquals("h", sut.payInvoice("h").getOrThrow())
         assertEquals(0, sends)

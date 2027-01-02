@@ -8227,7 +8227,7 @@ class AppViewModel @Inject constructor(
                 pendingPaymentRepo.track(pendingHash)
                 attempt.failure?.let { unconfirmedFailures[pendingHash] = it }
                 // A repeat of a pending payment shows what that payment sends, also when its amount was typed.
-                val pendingSats = earlierLightningSendSats(pendingHash) ?: displayAmountSats
+                val pendingSats = earlierLightningSendSats(pendingHash) ?: error.sentSats ?: displayAmountSats
                 val isReplaced = isSendReplaced(session)
                 if (!isReplaced) setSendEffect(SendEffect.NavigateToPending(pendingHash, pendingSats.toLong()))
                 lnurlComment?.let { activityRepo.setLightningMessageIfEmpty(paymentHash, it) }
