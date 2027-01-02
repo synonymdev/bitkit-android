@@ -16861,7 +16861,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             }
             assertEquals(R.string.other__lnurl_withdr_error_no_capacity, sut.sendUiState.value.withdrawErrorText)
             assertFalse(sut.sendUiState.value.isLoading)
+            // An open Send is replaced only after a delay, without a sheet meanwhile
+            sut.hideSheet()
+            runCurrent()
         }
+        verify(lightningRepo, never()).createInvoiceMsats(any(), any(), any())
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
         verify(lightningRepo, never()).requestLnurlWithdraw(any(), any(), any())
     }
 
