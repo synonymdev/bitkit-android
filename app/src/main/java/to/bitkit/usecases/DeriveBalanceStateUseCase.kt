@@ -71,6 +71,10 @@ class DeriveBalanceStateUseCase @Inject constructor(
                 activeTransfers.any { it.type == TransferType.SPARK_EXIT }
             val totalLightningSats = afterLingeringCoopClose.safe() + sparkSats.safe()
 
+            val node = lightningRepo.lightningState.value
+            val height = node.block()?.height
+            val toSavings = (toSavingsAmount.safe() - coopCloseSavingsSats.safe()).safe() +
+                (sparkExitSats.safe() + unheldSweepSats.safe()).safe()
             val balanceState = BalanceState(
                 totalOnchainSats = totalOnchainSats,
                 channelFundableBalance = channelFundableBalance,
@@ -81,8 +85,9 @@ class DeriveBalanceStateUseCase @Inject constructor(
                     spark.sendableSats,
                 ),
                 maxSendOnchainSats = maxSendOnchainSats,
-                balanceInTransferToSavings = (toSavingsAmount.safe() - coopCloseSavingsSats.safe()).safe() +
-                    (sparkExitSats.safe() + unheldSweepSats.safe()).safe(),
+                balanceInTransferToSavings = toSavings,
+                showsPendingChannelReturn = toSavings == 0uL && node.hasSyncedSavings &&
+                    balanceDetails.hasLockedChannelReturn(height),
                 balanceInTransferToSpending = pendingChannelsSats.safe() +
                     spark.pendingDepositSats.safe(),
                 hardwareWallets = hwWalletRepo.wallets.value.map { it.toBalance() },
@@ -90,12 +95,20 @@ class DeriveBalanceStateUseCase @Inject constructor(
                 sparkPendingDepositSats = spark.pendingDepositSats.takeUnless { hasExit },
             )
 
-            val height = lightningRepo.lightningState.value.block()?.height
             Logger.verbose("Active transfers at block height=$height: ${jsonLogOf(activeTransfers)}", context = TAG)
             Logger.verbose("Balances in ldk-node at block height=$height: ${jsonLogOf(balanceDetails)}", context = TAG)
             Logger.verbose("Balances in state at block height=$height: ${jsonLogOf(balanceState)}", context = TAG)
 
             return@runSuspendCatching balanceState
+        }
+    }
+
+    private fun BalanceDetails.hasLockedChannelReturn(height: UInt?): Boolean {
+        if (height == null || height == 0u) return false
+        return lightningBalances.any {
+            it is LightningBalance.ClaimableAwaitingConfirmations &&
+                it.source == BalanceSource.HOLDER_FORCE_CLOSED &&
+                it.amountSatoshis > 0uL && it.confirmationHeight > height
         }
     }
 

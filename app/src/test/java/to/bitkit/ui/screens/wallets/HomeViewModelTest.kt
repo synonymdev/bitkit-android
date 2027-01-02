@@ -19,6 +19,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.UsdtPreference
 import to.bitkit.data.WidgetsData
 import to.bitkit.env.Env
+import to.bitkit.models.ActivityBannerType
 import to.bitkit.models.BalanceState
 import to.bitkit.models.HwWallet
 import to.bitkit.models.Suggestion
@@ -82,6 +83,24 @@ class HomeViewModelTest : BaseUnitTest() {
         whenever(hwWalletRepo.wallets).thenReturn(hardwareWallets)
         whenever(suggestionsRepo.suggestionsFlow).thenReturn(suggestions)
         whenever(usdtRepo.state).thenReturn(usdtState)
+    }
+
+    @Test
+    fun `a channel return without a transfer shows a single Savings banner with no countdown`() = test {
+        val balances = MutableStateFlow(BalanceState(totalLightningSats = 40_000uL, showsPendingChannelReturn = true))
+        whenever(walletRepo.balanceState).thenReturn(balances)
+        whenever(transferRepo.forceCloseRemainingDuration).thenReturn(MutableStateFlow("1 hour"))
+        whenever(context.getString(R.string.lightning__transfer_ready_in, "1 hour")).thenReturn("Ready in 1 hour")
+        val sut = createViewModel()
+        advanceUntilIdle()
+
+        val banner = sut.uiState.value.banners.single()
+        assertEquals(ActivityBannerType.SAVINGS, banner.type)
+        assertEquals("Transfer in progress", banner.title)
+
+        balances.value = balances.value.copy(showsPendingChannelReturn = false)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.banners.isEmpty())
     }
 
     @Test

@@ -19,7 +19,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import to.bitkit.models.ActivityBannerType
 import to.bitkit.models.BalanceState
+import to.bitkit.models.BannerItem
 import to.bitkit.models.WalletScope
 import to.bitkit.ui.components.hasMidWordWrap
 import to.bitkit.ui.theme.AppThemeSurface
@@ -146,6 +148,40 @@ class EmptyWalletLayoutTest {
                     "ActivitySavings card (bottom=${savingsCardBounds.bottom})",
             )
             assertFalse(hasMidWordWrap(headlineLayout.layoutInput.text.text, headlineLayout))
+        }
+    }
+
+    @Test
+    fun `home shows the banner of an incoming transfer before any activity`() {
+        WalletScope.pushTestOverride("default").use {
+            composeRule.setContent {
+                CompositionLocalProvider(LocalInspectionMode provides true) {
+                    AppThemeSurface {
+                        WalletPage(
+                            isRefreshing = false,
+                            homeUiState = HomeUiState(
+                                banners = persistentListOf(
+                                    BannerItem(type = ActivityBannerType.SAVINGS, title = "TRANSFER IN PROGRESS"),
+                                ),
+                            ),
+                            latestActivities = persistentListOf(),
+                            balances = BalanceState(balanceInTransferToSavings = 25_000u),
+                            isSmallScreen = false,
+                            onRefresh = {},
+                            onNavigateToAllActivity = {},
+                            onNavigateToActivityItem = {},
+                            onNavigateToSavings = {},
+                            onNavigateToSpending = {},
+                            onSpendingBannerClick = null,
+                            onSavingsBannerClick = null,
+                            onClickHardwareWallet = {},
+                            onClickUsdt = {},
+                        )
+                    }
+                }
+            }
+
+            composeRule.onNodeWithTag("ActivityBannerSavings").assertExists()
         }
     }
 

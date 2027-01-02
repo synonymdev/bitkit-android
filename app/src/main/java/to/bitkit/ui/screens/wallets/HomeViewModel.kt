@@ -319,8 +319,8 @@ class HomeViewModel @Inject constructor(
                 ).takeIf { balanceState.balanceInTransferToSpending > 0uL },
                 BannerItem(
                     type = ActivityBannerType.SAVINGS,
-                    title = savingsTitle,
-                ).takeIf { balanceState.balanceInTransferToSavings > 0uL },
+                    title = if (balanceState.showsPendingChannelReturn) defaultTitle else savingsTitle,
+                ).takeIf { balanceState.balanceInTransferToSavings > 0uL || balanceState.showsPendingChannelReturn },
             )
         }.collect { banners ->
             _uiState.update { it.copy(banners = banners.toImmutableList()) }

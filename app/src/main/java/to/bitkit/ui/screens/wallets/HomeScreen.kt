@@ -666,7 +666,9 @@ internal fun WalletPage(
     ).add(BigInteger.valueOf(usdtSats ?: 0L)).min(BigInteger.valueOf(Long.MAX_VALUE)).toLong()
     val heightStatusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val pullToRefreshState = rememberPullToRefreshState()
-    val hasActivity = !latestActivities.isNullOrEmpty() || usdt.transfers.isNotEmpty()
+    // An incoming transfer can show its banner before any transaction appears
+    val hasActivity = !latestActivities.isNullOrEmpty() || usdt.transfers.isNotEmpty() ||
+        homeUiState.banners.isNotEmpty()
 
     PullToRefreshBox(
         state = pullToRefreshState,
@@ -739,7 +741,11 @@ internal fun WalletPage(
                                             gradientColor = banner.type.color,
                                             title = banner.title,
                                             icon = banner.type.icon,
-                                            onClick = if (isSpending) onSpendingBannerClick else onSavingsBannerClick,
+                                            onClick = when {
+                                                isSpending -> onSpendingBannerClick
+                                                balances.showsPendingChannelReturn -> null
+                                                else -> onSavingsBannerClick
+                                            },
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .testTag(if (isSpending) "ActivityBanner" else "ActivityBannerSavings")
