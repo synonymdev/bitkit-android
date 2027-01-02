@@ -63,7 +63,7 @@ Reported as [apksim#1976](https://github.com/aglose/apksim/issues/1976).
 | --- | --- |
 | `--headless` | no window, for agents and scripts |
 | `--fresh` | erase the app's data first; without it the wallet persists between launches |
-| `--data-slots NAME` | separate app data, for a second wallet or instance; lowercase letters and digits only |
+| `--data-slots wallet2` | separate app data, for a second wallet; 1 to 16 lowercase letters or digits, starting with a letter, and not `instance` |
 | `--permissions grant` | start with runtime permissions granted |
 | `--biometrics enrolled` | simulate an enrolled fingerprint |
 | `--adb 5601` | expose the instance to `adb` on that port |
