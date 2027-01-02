@@ -2202,10 +2202,10 @@ class BackupRepo @Inject constructor(
     private fun legacyPaykitFile(name: String): String? =
         context.dataStoreFile(name).takeIf { it.exists() }?.readText()
 
-    // A record this build can't read must not hold up every wallet backup.
+    // A record this build can't read must not hold up every wallet backup. Without the message, which can quote it.
     private fun <T> readLegacyRecord(stored: String?, convert: (JsonObject) -> T): T? = stored?.let {
         runCatching { convert(json.parseToJsonElement(it).jsonObject) }
-            .onFailure { e -> Logger.warn("Failed to read Paykit v0.1 records", e, context = TAG) }
+            .onFailure { e -> Logger.warn("Failed to read v0.1 records: '${e::class.simpleName}'", context = TAG) }
             .getOrNull()
     }
 
