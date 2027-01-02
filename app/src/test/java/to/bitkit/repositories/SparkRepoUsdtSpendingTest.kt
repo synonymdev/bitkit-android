@@ -14,6 +14,7 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.UsdtDestination
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -42,10 +44,12 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.env.Env
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
+import to.bitkit.services.SparkError
 import to.bitkit.services.SparkEvent
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
@@ -66,6 +70,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     private val sparkService = mock<SparkService>()
     private val activityRepo = mock<ActivityRepo>()
@@ -83,7 +88,9 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
-    private fun createSut() = SparkRepo(
+    private fun createSut(
+        connectionRecovery: WalletConnectionRecovery = connectionRecoveryFixture(settingsStore),
+    ) = SparkRepo(
         bgDispatcher = testDispatcher,
         sparkService = sparkService,
         activityRepo = { activityRepo },
@@ -96,7 +103,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         payoutChain = mock<SparkPayoutChain>(),
         watchGuards = mock(),
         nodeServiceFgState = NodeServiceFgState(),
-        connectionRecovery = connectionRecoveryFixture(settingsStore),
+        connectionRecovery = connectionRecovery,
     )
 
     @Before
@@ -318,6 +325,40 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         assertEquals(PAYMENT_ID, (saved as Activity.Lightning).v1.id)
         // No screen showed the outcome, so the journal stays and its settle holds the recipient.
         assertEquals(false, cacheData.value.pendingUsdtSpendingSend?.isOutcomeSeen)
+    }
+
+    @Test
+    fun `a send that hangs as its wallet is wiped holds up none of the next wallet's`() = test {
+        val release = CompletableDeferred<Payment>()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer { release.await() }
+        val sut = createSut()
+        val hanging = launch { sut.sendUsdt(quote) }
+        runCurrent()
+        assertIs<UsdtSpendingError.Pending>(sut.heldUsdtSend(RECIPIENT))
+
+        sut.wipe(0)
+        cacheData.value = AppCacheData()
+
+        assertNull(sut.heldUsdtSend(RECIPIENT))
+        release.complete(UsdtSpendingFixtures.payment())
+        hanging.join()
+    }
+
+    @Test
+    fun `a quote of a wiped wallet is paid by no next wallet`() = test {
+        whenever { sparkService.prepareCrossChain(any(), any(), any(), anyOrNull()) }
+            .thenReturn(UsdtSpendingFixtures.prepared())
+        val connectionRecovery = connectionRecoveryFixture(settingsStore)
+        val sut = createSut(connectionRecovery)
+        val reviewed = sut
+            .quoteUsdt(RECIPIENT, UsdtDestination.ARBITRUM, UsdtSpendingFixtures.route(), 1_000_000uL, 10_000uL)
+            .getOrThrow()
+        connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+
+        assertIs<SparkError.SendRefused>(sut.sendUsdt(reviewed).exceptionOrNull())
+
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+        verify(sparkService, never()).send(any(), anyOrNull())
     }
 
     @Test

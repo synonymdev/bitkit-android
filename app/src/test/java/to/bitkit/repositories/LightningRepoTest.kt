@@ -5114,6 +5114,140 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(1, sends)
     }
 
+    /** Wipes the wallet, and starts the node of the next one. */
+    private suspend fun startNextWallet(store: CacheStore, cache: AppCacheData) {
+        whenever(lightningService.stop()).thenReturn(Unit)
+        assertTrue(sut.wipeStorage(0).isSuccess)
+        store.reset()
+        store.update { cache }
+        startNodeForTesting()
+    }
+
+    @Test
+    fun `a spark send that hangs as its wallet is wiped holds its invoice in the next wallet no more`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
+        sut = repoWith(store)
+        startNodeForTesting()
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        whenever(sparkRepo.wipe(any())).thenReturn(Result.success(Unit))
+        val calls = ArrayDeque(List(2) { CompletableDeferred<Result<PaymentId>>() })
+        val (wiped, next) = calls.toList()
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            val authorizeSend = it.getArgument<suspend () -> Boolean>(4)
+            runSuspendCatching { check(authorizeSend()) }
+                .fold({ calls.removeFirst().await() }, { refusal -> Result.failure<PaymentId>(refusal) })
+        }
+        val first = async { sut.payInvoice("h", 1_000uL) }
+        runCurrent()
+        startNextWallet(store, AppCacheData(ldkSendHashesSeeded = true))
+        assertFalse(sut.isSparkSend("h"))
+
+        val second = async { sut.payInvoice("h", 1_000uL) }
+        runCurrent()
+        assertFalse(second.isCompleted, "The next wallet's send was refused")
+        // The late end of the first leaves the invoice with the second.
+        wiped.complete(Result.failure(PaymentPendingException("h")))
+        first.await()
+        assertIs<PaymentPendingException>(sut.payInvoice("h", 1_000uL).exceptionOrNull())
+
+        next.complete(Result.success("h"))
+        assertEquals("h", second.await().getOrThrow())
+    }
+
+    @Test
+    fun `a payment that waits as its wallet is wiped is sent by no next wallet, over either rail`() = test {
+        val seeded = AppCacheData(ldkSendHashesSeeded = true)
+        for (isSpark in listOf(true, false)) {
+            val store = CacheStore(InMemoryDataStore(seeded))
+            sut = repoWith(store)
+            startNodeForTesting()
+            whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+            whenever(lightningService.listPayments()).thenReturn(emptyList())
+            whenever(sparkRepo.canSend(1_000uL)).thenReturn(isSpark)
+            whenever(sparkRepo.wipe(any())).thenReturn(Result.success(Unit))
+            var sparkSends = 0
+            whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+                val authorizeSend = it.getArgument<suspend () -> Boolean>(4)
+                runSuspendCatching {
+                    check(authorizeSend())
+                    sparkSends++
+                    "h"
+                }
+            }
+            val approval = CompletableDeferred<Boolean>()
+            val paying = async { sut.payInvoice("h", 1_000uL, onBeforeSend = { approval.await() }) }
+            runCurrent()
+            startNextWallet(store, seeded)
+
+            approval.complete(true)
+
+            assertIs<PaymentPendingException>(paying.await().exceptionOrNull())
+            assertEquals(0, sparkSends, "The next wallet's Spark paid it")
+            verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
+            assertFalse(sut.isSparkSend("h"))
+            assertFalse(sut.isNodeSendOpen("h"))
+        }
+    }
+
+    @Test
+    fun `an on-chain send that waits as its wallet is wiped is sent by no next wallet`() = test {
+        whenever(sparkRepo.wipe(any())).thenReturn(Result.success(Unit))
+        val store = CacheStore(InMemoryDataStore(AppCacheData()))
+        sut = repoWith(store)
+        // One waits for the node, which then is the next wallet's.
+        sut.setInitNodeLifecycleState()
+        val waiting = async { sut.sendOnChain("address", 1_000uL) }
+        runCurrent()
+        startNextWallet(store, AppCacheData())
+        assertIs<NodeNotRunningError>(waiting.await().exceptionOrNull())
+
+        // The other prepares already.
+        val repo = prepareGuardedSend(pendingSendAttempt())
+        val rate = CompletableDeferred<Result<ULong>>()
+        doSuspendableAnswer { rate.await() }.whenever(repo).getFeeRateForSpeed(any(), anyOrNull())
+        val preparing = async { repo.sendOnChain("address", 1_000uL) }
+        runCurrent()
+        startNextWallet(store, AppCacheData())
+        rate.complete(Result.success(1uL))
+
+        assertIs<OnchainSendNotDispatchedError>(preparing.await().exceptionOrNull())
+        verify(onchainSendAttemptStore, never()).admit(
+            any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
+            anyOrNull(), any(), anyOrNull(), any(), anyOrNull(),
+            contactPublicKey = anyOrNull(),
+            paykitAttemptId = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `a node send that ends after a wipe changes nothing kept of the next wallet's`() = test {
+        val seeded = AppCacheData(ldkSendHashesSeeded = true)
+        for (error in listOf(null, IllegalStateException("closed"))) {
+            val store = CacheStore(InMemoryDataStore(seeded))
+            sut = repoWith(store)
+            startNodeForTesting()
+            whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+            whenever(lightningService.listPayments()).thenReturn(emptyList())
+            whenever(sparkRepo.wipe(any())).thenReturn(Result.success(Unit))
+            val call = CompletableDeferred<PaymentId>()
+            whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
+                .doSuspendableAnswer { call.await() }
+            val sending = async { sut.payInvoice("h") }
+            runCurrent()
+            assertTrue(sut.isNodeSendOpen("h"))
+            // Of the next wallet's send of the invoice, which may be out when the first one worked.
+            val uncertain = if (error == null) setOf("h") else emptySet()
+            startNextWallet(store, seeded.copy(ldkSendHashes = listOf("h"), ldkUncertainSends = uncertain))
+
+            if (error == null) call.complete("h") else call.completeExceptionally(error)
+            sending.await()
+            runCurrent()
+
+            assertEquals(uncertain, store.data.first().ldkUncertainSends, "error '$error'")
+        }
+    }
+
     @Test
     fun `spark's record of a send counts what the activity list has as paid`() = test {
         val pending = SparkLightningSend.Found(SparkPaymentStatus.PENDING, null)

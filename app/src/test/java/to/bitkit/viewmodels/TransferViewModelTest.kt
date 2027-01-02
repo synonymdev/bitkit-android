@@ -16,6 +16,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -48,6 +49,7 @@ class TransferViewModelTest : BaseUnitTest() {
 
     private val context = mock<Context>()
     private val lightningRepo = mock<LightningRepo>()
+    private var isSameWallet = true
     private val transferRepo = mock<TransferRepo>()
     private val clock = mock<Clock>()
     private val sparkState = MutableStateFlow(SparkState())
@@ -58,6 +60,7 @@ class TransferViewModelTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(context.getString(any())).thenReturn("")
+        doReturn({ isSameWallet }).whenever(lightningRepo).walletCheck()
         whenever(sparkRepo.state).thenReturn(sparkState)
         whenever { sparkRepo.withdrawAll(any(), any(), any()) }.thenReturn(Result.success(Unit))
         whenever { sparkRepo.estimateWithdrawAllFeeSats(any()) }.thenReturn(Result.success(SPARK_FEE))
@@ -254,6 +257,60 @@ class TransferViewModelTest : BaseUnitTest() {
 
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
         assertFalse(sut.isSparkWithdrawFailed.value)
+    }
+
+    @Test
+    fun `a transfer confirmed before a wipe moves nothing of the next wallet's spark balance`() = test {
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
+
+        isSameWallet = false
+        sut.closeSelectedChannels()
+
+        verify(sparkRepo, never()).withdrawAll(any(), any(), any())
+    }
+
+    @Test
+    fun `a transfer confirmed after a wipe withdraws for itself, however the wiped wallet's ends`() = test {
+        for (ended in listOf(Result.success(Unit), Result.failure(AppError(PAY_ERROR)))) {
+            var isWiped = false
+            doReturn({ !isWiped }, { true }).whenever(lightningRepo).walletCheck()
+            clearInvocations(sparkRepo, walletRepo)
+            val withdrawals = List(2) { CompletableDeferred<Result<Unit>>() }
+            val calls = ArrayDeque(withdrawals)
+            doSuspendableAnswer {
+                it.getArgument<suspend () -> Unit>(2)()
+                calls.removeFirst().await()
+            }.whenever(sparkRepo).withdrawAll(any(), any(), any())
+            sparkState.value = SparkState(balanceSats = SPARK_SATS)
+            sut = createSut()
+            sut.loadSparkWithdrawFee(SPARK_SATS)
+            advanceUntilIdle()
+            sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
+            val left = launch { sut.closeSelectedChannels() }
+            runCurrent()
+            left.cancel()
+
+            isWiped = true
+            sut.beginSavingsTransfer()
+            sut.loadSparkWithdrawFee(SPARK_SATS)
+            advanceUntilIdle()
+            sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
+            val next = launch { sut.closeSelectedChannels() }
+            runCurrent()
+            verify(sparkRepo, times(2)).withdrawAll(any(), any(), any())
+            withdrawals.first().complete(ended)
+            runCurrent()
+
+            verify(walletRepo, never()).endSparkMove()
+            assertFalse(next.isCompleted, "Ended: $ended")
+            assertFalse(sut.isSparkWithdrawFailed.value, "Ended: $ended")
+            withdrawals.last().complete(Result.failure(AppError(PAY_ERROR)))
+            next.join()
+            verify(walletRepo).endSparkMove()
+            assertTrue(sut.isSparkWithdrawFailed.value, "Ended: $ended")
+        }
     }
 
     @Test

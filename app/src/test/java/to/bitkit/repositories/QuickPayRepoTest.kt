@@ -1527,6 +1527,10 @@ class QuickPayRepoTest : BaseUnitTest() {
             assertEquals(QuickPayCompletionOutcome.None, tellFailed(), "Another failure of the invoice")
 
             leaveEndedBySync()
+            sut.noteSend(hash)
+            assertEquals(QuickPayCompletionOutcome.None, tellFailed(), "The failure of a Send of the invoice")
+
+            leaveEndedBySync()
             leavePending(sut, bolt11)
             paymentRows = listOf(failedRow(hash))
             val next = tellFailed()

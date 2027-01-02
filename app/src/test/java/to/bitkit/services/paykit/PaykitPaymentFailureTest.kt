@@ -33,6 +33,7 @@ class PaykitPaymentFailureTest {
             PaykitPaymentFailure.BALANCE_TOO_LOW,
             PaykitPaymentFailure.of(LdkError(NodeException.InsufficientFunds("low"))),
         )
+        assertEquals(PaykitPaymentFailure.BALANCE_TOO_LOW, PaykitPaymentFailure.of(SparkError.SendOverBalance()))
         assertEquals(PaykitPaymentFailure.USDT_QUOTE_EXPIRED, PaykitPaymentFailure.of(UsdtException.QuoteExpired()))
         assertNull(PaykitPaymentFailure.of(IllegalStateException("socket closed")))
     }

@@ -516,6 +516,9 @@ sealed class SparkError(message: String, cause: Throwable? = null) : AppError(me
      */
     open class SendRefused(message: String, cause: Throwable? = null) : SparkError(message, cause)
 
+    /** Spark's balance can't cover a Lightning payment and its fee, refused before anything left the wallet. */
+    class SendOverBalance : SendRefused("Spark balance can't cover the payment and its fee")
+
     /** Spark refused to pay an expired Lightning invoice, before anything left the wallet. */
     class InvoiceExpired(cause: Throwable? = null) : SendRefused("The Lightning invoice has expired", cause)
 

@@ -286,6 +286,11 @@ class QuickPayRepo @Inject constructor(
         }
     }
 
+    /** Leaves the next failure of the invoice [paymentHash] to Send, which pays it now, though one was told before. */
+    suspend fun noteSend(paymentHash: String) {
+        mutex.withLock { endedBeforeEvent -= paymentHash }
+    }
+
     suspend fun signalCompletion(
         paymentId: String?,
         paymentHash: String?,

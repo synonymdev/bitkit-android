@@ -71,7 +71,7 @@ enum class PaykitPaymentFailure(
             is PaykitRailNotSent -> error.failure
             is SparkError.InvoiceExpired -> INVOICE_EXPIRED
             is SparkError.RestoredInvoiceUnverified -> RESTORED_INVOICE
-            is SparkError.WithdrawalOverBalance -> BALANCE_TOO_LOW
+            is SparkError.SendOverBalance, is SparkError.WithdrawalOverBalance -> BALANCE_TOO_LOW
             is SparkError.WithdrawalFeeChanged, is OnchainSendChangedError -> FEE_CHANGED
             is OnchainSendBlockedError -> EARLIER_SEND_OPEN
             is SparkError.WithdrawalPending -> WITHDRAWAL_SETTLING

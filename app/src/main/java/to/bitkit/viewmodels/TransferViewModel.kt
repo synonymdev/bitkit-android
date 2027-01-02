@@ -71,6 +71,7 @@ class TransferViewModel @Inject constructor(
 
     private var sparkFeeJob: Job? = null
     private var confirmedSparkFeeSats: ULong? = null
+    private var isConfirmedWallet: () -> Boolean = { true }
     private var sparkWithdrawJob: Job? = null
 
     /** Whether Spark and Savings read one chain, so Spark's withdrawal reaches Savings; tests replace it. */
@@ -179,12 +180,14 @@ class TransferViewModel @Inject constructor(
         confirmedSparkFeeSats: ULong? = _sparkWithdrawFeeSats.value,
     ) {
         _isSparkWithdrawFailed.update { false }
-        // A withdrawal still going out is kept, so a transfer confirmed again joins it rather than sending it twice.
-        if (sparkWithdrawJob?.isActive != true) sparkWithdrawJob = null
+        // A withdrawal still going out is kept, so a transfer confirmed again joins it rather than sending it twice. A
+        // wipe keeps this view model, and a wiped wallet's withdrawal moves nothing of this one.
+        if (sparkWithdrawJob?.isActive != true || !isConfirmedWallet()) sparkWithdrawJob = null
         closeJob = null
         _savingsSelection.update { SavingsSelection() }
         channelsToClose = channels
         withdrawsSpark = withdrawSpark
+        isConfirmedWallet = lightningRepo.walletCheck()
         this.confirmedSparkFeeSats = confirmedSparkFeeSats
     }
 
@@ -213,10 +216,16 @@ class TransferViewModel @Inject constructor(
     }
 
     private suspend fun runSparkWithdrawal() {
+        val isSameWallet = isConfirmedWallet
         sparkFeeJob?.join()
         if (sparkRepo.state.value.spendingSats == 0uL) return
         val address = sparkWithdrawAddress()
         val confirmedFeeSats = confirmedSparkFeeSats
+        // A wallet wipe keeps this view model, and the next wallet's money must not go to the wiped one's address.
+        if (!isSameWallet()) {
+            Logger.warn("Skipped Spark withdrawal of a wiped wallet", context = TAG)
+            return
+        }
         if (address == null || confirmedFeeSats == null) {
             Logger.warn("Skipped Spark withdrawal without an address or a priced fee", context = TAG)
             _isSparkWithdrawFailed.update { true }
@@ -235,8 +244,11 @@ class TransferViewModel @Inject constructor(
                 walletRepo.beginSparkMove()
             }
         } finally {
-            if (isMoving) walletRepo.endSparkMove()
+            // A wipe forgot this move, so ending it then would end one of the next wallet.
+            if (isMoving && isSameWallet()) walletRepo.endSparkMove()
         }
+        // How it ended says nothing of the next wallet's transfer.
+        if (!isSameWallet()) return
         result
             .onSuccess {
                 sparkAddress = null
