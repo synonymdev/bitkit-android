@@ -57,17 +57,19 @@ class SparkPayoutChainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `blocks added after the spend of a coin was read don't count as its confirmations`() = test {
-        var tip = TIP
-        val client = HttpClient(
-            MockEngine { request ->
-                if (request.url.toString().endsWith("/blocks/tip/height")) return@MockEngine respond("$tip")
-                tip++
-                respond(spentAt(TIP - 4))
-            },
-        )
+    fun `blocks added or taken away while the spend of a coin is read don't count as its confirmations`() = test {
+        for ((before, after) in listOf(TIP to TIP + 1, TIP + 1 to TIP)) {
+            var tip = before
+            val client = HttpClient(
+                MockEngine { request ->
+                    if (request.url.toString().endsWith("/blocks/tip/height")) return@MockEngine respond("$tip")
+                    tip = after
+                    respond(spentAt(TIP - 4))
+                },
+            )
 
-        assertNull(SparkPayoutChain(client).confirmedSpender("c0", 3u, OWN))
+            assertNull(SparkPayoutChain(client).confirmedSpender("c0", 3u, OWN), "$before, then $after")
+        }
     }
 
     private fun spentAt(height: Int) =
