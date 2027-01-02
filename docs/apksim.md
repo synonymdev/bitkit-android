@@ -78,6 +78,7 @@ apksim --headless --adb 5601 --permissions grant --jvm -Djdk.tls.namedGroups=sec
 export ANDROID_SERIAL=127.0.0.1:5601
 for _ in $(seq 60); do
   adb connect "$ANDROID_SERIAL" >/dev/null 2>&1
+apksim_pid=$!
   [ "$(adb get-state 2>/dev/null)" = device ] && break
   sleep 1
 done
@@ -86,8 +87,8 @@ android layout --pretty
 adb shell am start -a android.intent.action.VIEW -d "bitcoin:<address>?amount=0.0001" to.bitkit.dev
 ```
 
-Any local process can use that `adb` port to read the screen and drive the wallet. Stop the instance when you are done
-(`kill %1` in the same shell).
+Any local process can use that `adb` port to read the screen and drive the wallet. Stop the instance with
+`kill "$apksim_pid"` when you are done.
 
 apksim also ships an MCP server (`apksim mcp --apps DIR`). Prefer `--adb` for Bitkit: the server refuses the `--jvm`
 option, so HTTPS calls fail in every instance it launches. It is still fine for offline layout checks.
