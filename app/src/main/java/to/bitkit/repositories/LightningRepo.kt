@@ -2902,7 +2902,7 @@ class LightningRepo @Inject constructor(
         }
 
     private fun EarlierSend.toResult(): Result<PaymentId> = when (this) {
-        is EarlierSend.Pending -> Result.failure(PaymentPendingException(paymentHash))
+        is EarlierSend.Pending -> Result.failure(PaymentPendingException(paymentHash, sentSats = sentSats))
         is EarlierSend.Paid -> Result.success(paymentHash)
     }
 
@@ -2917,8 +2917,9 @@ class LightningRepo @Inject constructor(
         val key = ldkSendKey(bolt11, paymentHash)
         val pending = EarlierSend.Pending(paymentHash ?: key)
         if (ldkSendsInFlight.containsKey(key)) awaitNodeSendEnd(key)
-        when (lightningService.sentPayment(key)?.status) {
-            PaymentStatus.PENDING -> return pending
+        val sent = lightningService.sentPayment(key)
+        when (sent?.status) {
+            PaymentStatus.PENDING -> return pending.copy(sentSats = sent.amountMsat?.let(::msatFloorOf))
             PaymentStatus.SUCCEEDED -> return EarlierSend.Paid(pending.paymentHash)
             PaymentStatus.FAILED, null -> Unit
         }
@@ -2957,7 +2958,7 @@ class LightningRepo @Inject constructor(
         val key = ldkSendKey(bolt11, paymentHash)
         if (!admitSend(key) { sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash) }) {
             Logger.warn("Refused a node send of '$key', it was sent meanwhile", context = TAG)
-            return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key))
+            return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key, isUnsent = true))
         }
         // Counted until the send returns, also when the hash write before it fails or is cancelled.
         var isCounted = false
@@ -2973,7 +2974,9 @@ class LightningRepo @Inject constructor(
             val cacheBefore = cacheStore.data.first()
             // One can have ended uncertain since the checks.
             if (key in cacheBefore.ldkUncertainSends) {
-                return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key))
+                return@executeWhenNodeRunning Result.failure(
+                    PaymentPendingException(paymentHash ?: key, isUnsent = true),
+                )
             }
             val recordedAt = ldkSendRecords.incrementAndGet()
             val recordedAtBefore = ldkSendRecordedAt.put(key, recordedAt)
@@ -5359,7 +5362,8 @@ enum class LightningRail { Ldk, Spark }
 sealed interface EarlierSend {
     val paymentHash: String
 
-    data class Pending(override val paymentHash: String) : EarlierSend
+    /** With [sentSats] what it sends, without the fee, when that is known from the look that found it. */
+    data class Pending(override val paymentHash: String, val sentSats: ULong? = null) : EarlierSend
 
     data class Paid(override val paymentHash: String) : EarlierSend
 }

@@ -806,9 +806,13 @@ class PaykitLivePaymentRails @Inject constructor(
             val current = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
                 return@status PaykitRailOnchainStatus.Pending
             }
-            // Read before the payments: blocks added after them may be of a reorganization that dropped one.
-            val tipHeight = if (send.released) lightningService.get().status?.currentBestBlock?.height else null
+            // Read before the payments and after: a reorganization between the two can drop one and add blocks, or take
+            // some away. The lower one counts.
+            val tipBefore = if (send.released) lightningService.get().status?.currentBestBlock?.height else null
             val payments = lightningRepo.get().listPaymentsOrNull()
+            val tipHeight = tipBefore?.let { before ->
+                lightningService.get().status?.currentBestBlock?.height?.let { minOf(before, it) }
+            }
             val isSpentElsewhere = isSpentElsewhere(send, payments.orEmpty(), tipHeight)
             savingsStatus(send, candidate, current, payments, isSpentElsewhere, tipHeight)
         }

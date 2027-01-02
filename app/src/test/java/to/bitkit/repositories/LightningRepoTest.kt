@@ -5284,7 +5284,7 @@ class LightningRepoTest : BaseUnitTest() {
         stubNodeSend { "h".also { sends++ } }
 
         whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
-        assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull())
+        assertEquals(1_000uL, assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull()).sentSats)
         whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.SUCCEEDED))
         assertEquals("h", sut.payInvoice("h").getOrThrow())
         assertEquals(0, sends)
@@ -5326,6 +5326,27 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertEquals(0, sends)
         assertEquals(merged, store.data.first())
+    }
+
+    @Test
+    fun `a hold another phone's backup brings right before a send is queued stops that send as unsent`() = test {
+        val kept = InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true))
+        startWithKeptSends(CacheStore(kept))
+        val merged = AppCacheData(
+            ldkSendHashesSeeded = true,
+            ldkSendHashes = listOf("h"),
+            ldkUncertainSends = setOf("h"),
+        )
+        var sends = 0
+        stubNodeSend { "h".also { sends++ } }
+
+        val result = sut.payInvoice("h") {
+            kept.updateData { merged }
+            true
+        }
+
+        assertTrue(assertIs<PaymentPendingException>(result.exceptionOrNull()).isUnsent)
+        assertEquals(0, sends)
     }
 
     @Test
@@ -5709,7 +5730,9 @@ class LightningRepoTest : BaseUnitTest() {
 
         sut.payInvoice("h", 1_000uL)
 
-        assertIs<PaymentPendingException>(nodeResult?.exceptionOrNull(), "the node paid an invoice Spark is sending")
+        val refusal = nodeResult?.exceptionOrNull()
+        assertIs<PaymentPendingException>(refusal, "the node paid an invoice Spark is sending")
+        assertTrue(refusal.isUnsent)
         verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
     }
 

@@ -12069,6 +12069,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an amountless invoice pending on a node that stopped since shows the amount it was found with`() = test {
+        val bolt11 = "lnbcrt1nodestopped"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.failure(AppError("unreadable")))
+        whenever(lightningRepo.nodeSentSats(paymentHash)).thenReturn(null)
+        setSendState(
+            SendUiState(address = bolt11, amount = 2_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+        )
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u))
+            .thenReturn(Result.failure(PaymentPendingException(paymentHash, sentSats = 1_000uL)))
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(1_000L, assertIs<SendEffect.NavigateToPending>(expectMostRecentItem()).amount)
+        }
+    }
+
+    @Test
     fun `an amountless invoice the node paid before shows the amount the node has when its activity can't be read`() =
         test {
             val bolt11 = "lnbcrt1onlynodepaid"

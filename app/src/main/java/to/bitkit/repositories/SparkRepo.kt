@@ -975,8 +975,8 @@ class SparkRepo @Inject constructor(
      * [LinkGuards.OPEN_SEND_HOLD_SECS] old, when one Spark still does not list never reached it. A watch list that
      * cannot be read holds nothing; the two devices still derive the same keys for an invoice, which Spark pays once.
      * After a restore, a still-valid invoice created before it that the Spark
-     * operators can't show unsent fails with [SparkError.RestoredInvoiceUnverified], under the same rule as the
-     * node's send.
+     * operators can't show unsent fails with [SparkError.RestoredInvoiceUnverified], or with [PaymentPendingException]
+     * when they show it pending, under the same rule as the node's send.
      */
     suspend fun payInvoice(
         bolt11: String,
@@ -1023,8 +1023,9 @@ class SparkRepo @Inject constructor(
                 // Spark's list, synced or unreadable, can lack a send it made before the restore, as on the node's
                 // path, so the operators decide. Before Spark syncs, its list can lack an earlier attempt they show
                 // failed, so that one is refused too.
-                else -> refuseUnverifiedRestoredInvoice(
+                else -> ensureUnsentBeforeRestore(
                     bolt11,
+                    paymentHash,
                     invoice.timestamp.toEpochSeconds(),
                     expiresAt.toEpochSeconds(),
                     isFailedUnsent = canList,
@@ -3800,7 +3801,7 @@ class SparkRepo @Inject constructor(
      * After a restore, an invoice created before it ([invoiceCreatedAt] in epoch seconds, null when unknown) and not
      * yet expired ([invoiceExpiresAt], null when unknown) that Spark hasn't listed as pending or paid is refused with
      * [SparkError.RestoredInvoiceUnverified] unless the Spark operators show it unsent, as Spark's list can lack its
-     * sends after a restore.
+     * sends after a restore, or pending, which it is then told as.
      */
     suspend fun earlierLightningSend(
         bolt11: String,
@@ -3851,7 +3852,8 @@ class SparkRepo @Inject constructor(
             if (payments == null) {
                 (retried() ?: startedSend(paymentHash))?.let { return@withContext EarlierSend.Pending(it) }
                 openOnWatch(paymentHash, local = null)?.let { return@withContext it }
-                refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
+                restoredPendingSend(bolt11, paymentHash, invoiceCreatedAt, invoiceExpiresAt)
+                    ?.let { return@withContext it }
                 return@withContext null
             }
             seedSendHashes(payments, walletGeneration)
@@ -3864,14 +3866,16 @@ class SparkRepo @Inject constructor(
                 (retried() ?: paymentHash?.lowercase()?.takeIf { it in unlisted })
                     ?.let { return@withContext EarlierSend.Pending(it) }
                 openOnWatch(paymentHash, payments)?.let { return@withContext it }
-                refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
+                restoredPendingSend(bolt11, paymentHash, invoiceCreatedAt, invoiceExpiresAt)
+                    ?.let { return@withContext it }
                 paymentHash?.lowercase()?.let { toldUnsentAt[it] = recordsBefore }
                 return@withContext null
             }
             if (send.status == PaymentStatus.FAILED) {
                 retried()?.let { return@withContext EarlierSend.Pending(it) }
                 openOnWatch(paymentHash, payments)?.let { return@withContext it }
-                refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
+                restoredPendingSend(bolt11, paymentHash, invoiceCreatedAt, invoiceExpiresAt)
+                    ?.let { return@withContext it }
                 paymentHash?.lowercase()?.let { toldUnsentAt[it] = recordsBefore }
             }
             val hash = (send.details as PaymentDetails.Lightning).htlcDetails.paymentHash
@@ -3907,28 +3911,45 @@ class SparkRepo @Inject constructor(
         return sparkService.isSupported && (madeAt == null || madeAt <= restoredAt)
     }
 
+    /** [restoredPendingSend] for this rail's own send, which a pending one stops. */
+    private suspend fun ensureUnsentBeforeRestore(
+        bolt11: String,
+        paymentHash: String,
+        invoiceCreatedAt: Long,
+        invoiceExpiresAt: Long,
+        isFailedUnsent: Boolean,
+    ) {
+        restoredPendingSend(bolt11, paymentHash, invoiceCreatedAt, invoiceExpiresAt, isFailedUnsent)
+            ?.let { throw PaymentPendingException(it.paymentHash) }
+    }
+
     /**
      * The rule both rails apply after a restore, as Spark's list can lack a send it made before it: [bolt11], when
      * created before the restore and not yet expired, or when its times are unknown, is refused with
-     * [SparkError.RestoredInvoiceUnverified] unless the Spark operators show it unsent, see [isUnsent].
+     * [SparkError.RestoredInvoiceUnverified] unless the Spark operators show it unsent, see [isUnsent]. One of a known
+     * [paymentHash] that they show pending is returned instead, as it can still pay and so didn't fail.
      */
-    private suspend fun refuseUnverifiedRestoredInvoice(
+    private suspend fun restoredPendingSend(
         bolt11: String,
+        paymentHash: String?,
         invoiceCreatedAt: Long?,
         invoiceExpiresAt: Long?,
         isFailedUnsent: Boolean = true,
-    ) {
-        val restoredAt = cacheStore.data.first().sparkRestoredAt ?: return
+    ): EarlierSend.Pending? {
+        val restoredAt = cacheStore.data.first().sparkRestoredAt ?: return null
         val isHeld = sparkService.isSupported &&
             (invoiceCreatedAt ?: 0L) < restoredAt &&
             (invoiceExpiresAt == null || clock.now().epochSeconds < invoiceExpiresAt)
-        if (!isHeld) return
+        if (!isHeld) return null
         val status = runSuspendCatching {
             if (!sparkService.isConnected) throw SparkError.SendRefused("Spark is not connected")
             sparkService.lightningSendStatus(bolt11)
         }.onFailure { Logger.warn("Failed to fetch Spark's send status", it, context = TAG) }
-        if (status.isSuccess && isUnsent(bolt11, status.getOrNull(), isFailedUnsent)) return
+        if (status.isSuccess && isUnsent(bolt11, status.getOrNull(), isFailedUnsent)) return null
         Logger.warn("Refused a send of a pre-restore invoice the Spark operators can't show unsent", context = TAG)
+        if (paymentHash != null && status.getOrNull() == PaymentStatus.PENDING) {
+            return EarlierSend.Pending(paymentHash.lowercase())
+        }
         throw SparkError.RestoredInvoiceUnverified(status.getOrNull())
     }
 

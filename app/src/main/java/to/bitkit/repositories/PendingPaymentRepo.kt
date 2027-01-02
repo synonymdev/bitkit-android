@@ -169,6 +169,8 @@ class PaymentPendingException(
     cause: Throwable? = null,
     /** Whether another send of the invoice is the pending one, which stopped this one before anything of it left. */
     val isUnsent: Boolean = false,
+    /** What the pending one sends, without the fee, when that is known from the look that found it. */
+    val sentSats: ULong? = null,
 ) : AppError("Payment pending", cause)
 
 sealed interface PendingPaymentResolution {

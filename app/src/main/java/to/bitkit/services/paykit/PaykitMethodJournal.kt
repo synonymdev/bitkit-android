@@ -263,7 +263,9 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
         if (others.any { it.state == PaykitMethodAttempt.State.PAID }) {
             throw PaykitRailNotSent("invoice already paid", PaykitPaymentFailure.ALREADY_PAID)
         }
-        if (others.isNotEmpty()) throw PaykitRailNotSent("invoice being paid by another attempt")
+        if (others.isNotEmpty()) {
+            throw PaykitRailNotSent("invoice being paid by another attempt", PaykitPaymentFailure.INVOICE_PENDING)
+        }
         update(attemptId) {
             if (it.state != PaykitMethodAttempt.State.SUBMITTING) return@update it
             it.copy(

@@ -821,8 +821,15 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pre-restore invoice the operators show pending is refused on both rails`() = test {
-        assertRestoredInvoiceRefusedOnBothRails(status = PaymentStatus.PENDING)
+    fun `a pre-restore invoice the operators show pending is pending on both rails`() = test {
+        val sut = restoredSparkForPreRestoreInvoice(PaymentStatus.PENDING, stubStatus = true)
+        val createdAt = now.epochSeconds - 660
+
+        val earlier = sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, createdAt + 3_600)
+        assertEquals(EarlierSend.Pending("hash"), earlier)
+        val refusal = sut.payInvoice("lnbc1280n1send", 128uL).exceptionOrNull()
+        assertEquals("hash", assertIs<PaymentPendingException>(refusal).paymentHash)
+        verify(sparkService, never()).send(any(), anyOrNull())
     }
 
     @Test
