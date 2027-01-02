@@ -679,6 +679,60 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a list paykit holds goes out unchanged after a removal stopped the try with a fresh invoice`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        refusals += listOf("transport", "transport")
+        val wallet = wallet()
+        open(wallet = wallet)
+        val isAsked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        whenever(addressReservationRepo.startSending(any())).doSuspendableAnswer {
+            isAsked.complete(Unit)
+            answer.await()
+            it.getArgument<Map<String, Pair<String, Boolean>>>(0).keys
+        }
+        now += 1.days + 1.seconds
+        read()
+        assertTrue(isAsked.isCompleted)
+
+        val removal = async {
+            sut.removing(wallet, ALICE) { peers.removeIf { it.pubky.contentEquals(ALICE_BYTES) } }
+        }
+        runCurrent()
+        refusals += "endpoint_reused"
+        answer.complete(Unit)
+        runCurrent()
+
+        assertTrue(removal.isCompleted)
+        assertEquals(listOf(BOB to list(2)), seen())
+    }
+
+    @Test
+    fun `a list goes out as paykit may hold it after the app ended before it answered for a fresh invoice`() = test {
+        for (holdsEarlier in listOf(true, false)) {
+            folder.root.resolve("contact-lists.json").delete()
+            addresses = 0
+            invoices = 0
+            val wallet = wallet()
+            refusals += "transport"
+            val first = createSut()
+            val job = open(first, wallet = wallet)
+            doSuspendableAnswer { awaitCancellation() }.whenever(wallet).queueLists(any())
+            now += 1.days + 1.seconds
+            read(first)
+            close(job)
+            assertEquals(2, invoices)
+
+            if (holdsEarlier) refusals += "endpoint_reused"
+            now += 1.days + 1.seconds
+            open(createSut())
+
+            val expected = if (holdsEarlier) list(1) else listOf(list(2).first(), onchain(1))
+            assertEquals(listOf(ALICE to expected), seen(), "holds the earlier one: $holdsEarlier")
+        }
+    }
+
+    @Test
     fun `no list goes out any more once a sign-out took all back while an invoice was made`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         val wallet = wallet()
