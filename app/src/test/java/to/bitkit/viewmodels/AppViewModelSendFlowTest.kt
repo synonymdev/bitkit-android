@@ -337,6 +337,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -444,7 +445,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
     private var readClock: () -> Instant = Clock.System::now
     private val paymentNews = MutableStateFlow(PaykitPaymentNews())
+    private val dismissedRequests = MutableStateFlow<List<String>>(emptyList())
     private val paykitRequests = mock<PaykitWalletRequests> {
+        on { dismissed } doReturn dismissedRequests
         on { isUsdtEnabled } doReturn { false }
         on { receivedLists } doReturn MutableStateFlow(emptyMap())
         on { isContact(any()) } doReturn false
@@ -21097,6 +21100,77 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         assertEquals(request, assertIs<Sheet.Send>(sut.currentSheet.value).request)
         assertEquals(1, sheets.distinctBy { (it as Sheet.Send).request }.size)
+        sut.hideSheet()
+    }
+
+    @Test
+    fun `a request dismissed while the wallet is asked doesn't open, and another one does`() = test {
+        val dismissed = incomingRequest()
+        val other = incomingRequest(id = 2)
+        stubDestinations { refuse("waiting_for_list") }
+        sut.setIsAuthenticated(true)
+        val sheets = mutableListOf<Sheet>()
+        backgroundScope.launch { sut.currentSheet.collect { sheet -> sheet?.let(sheets::add) } }
+        suspend fun openWhileDismissing(request: PaykitIncomingRequest) {
+            val restoreRead = CompletableDeferred<Boolean>()
+            whenever { backupRepo.hasPendingWalletRestore() }.doSuspendableAnswer { restoreRead.await() }
+            sut.openPaymentRequest(request, persistentListOf(), known = null, opensByItself = true)
+            runCurrent()
+            dismissedRequests.update { it + dismissed.key }
+            restoreRead.complete(false)
+            runCurrent()
+        }
+
+        openWhileDismissing(dismissed)
+        assertEquals(emptyList(), sheets)
+
+        openWhileDismissing(other)
+        assertEquals(other, assertIs<Sheet.Send>(sut.currentSheet.value).request)
+        sut.hideSheet()
+    }
+
+    @Test
+    fun `a period dismissed before doesn't open by itself, and a request Paykit opened again does`() = test {
+        val period = firstPeriod()
+        val request = incomingRequest(id = 2)
+        val ways = listOf(lightningDestination("lnbcrt1dismissedbefore"))
+        stubLightningScan(bolt11 = "lnbcrt1dismissedbefore", amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        sut.setIsAuthenticated(true)
+        dismissedRequests.value = listOf(period.key, request.key)
+
+        sut.openPaymentRequest(period, persistentListOf(), ways, opensByItself = true)
+        advanceUntilIdle()
+        assertNull(sut.currentSheet.value)
+
+        sut.openPaymentRequest(request, persistentListOf(), ways, opensByItself = true)
+        advanceUntilIdle()
+        assertEquals(request, assertIs<Sheet.Send>(sut.currentSheet.value).request)
+        sut.hideSheet()
+    }
+
+    @Test
+    fun `a period dismissed before opens when the user taps it, and again on a retry`() = test {
+        val period = firstPeriod()
+        val bolt11 = "lnbcrt1tappedperiod"
+        whenever { paykitRequests.periodDestinations(any()) }.thenReturn(listOf(lightningDestination(bolt11)))
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        sut.setIsAuthenticated(true)
+        dismissedRequests.value = listOf(period.key)
+
+        sut.openPaymentRequest(period)
+        advanceUntilIdle()
+        val tapped = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertEquals(period, tapped.request)
+
+        sut.retryContactPayment()
+        advanceUntilIdle()
+        val retried = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertEquals(period, retried.request)
+        assertNotSame(tapped, retried)
         sut.hideSheet()
     }
 

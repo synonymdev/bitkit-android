@@ -1292,6 +1292,18 @@ class PaykitWalletRequestsTest {
         )
     }
 
+    @Test
+    fun `a request declined during its payment is declined when that is never made`() {
+        for (status in listOf(OneTimeRequestStatus.OPEN, OneTimeRequestStatus.HELD)) {
+            val paying = PaykitIncomingRequest.from(request(9, status), PAYER, nowMs = 0L, isBeingPaid = true)
+
+            val declined = paying.declined()
+
+            assertEquals(PaykitIncomingRequest.Status.BEING_PAID, declined.status)
+            assertEquals(PaykitIncomingRequest.Status.DECLINED, declined.statusBeforePayment)
+        }
+    }
+
     private suspend fun createList(
         requests: PaykitWalletRequests,
         clock: Clock = Clock.System,
@@ -1413,6 +1425,25 @@ class PaykitWalletRequestsTest {
         whenever(wallet.restoreState()).thenAnswer { throw WalletException.Closed() }
         assertTrue(countsAsRead())
     }
+
+    @Test
+    fun `what waits for the first read Paykit owes goes on once the wallet reconciled, or when it can't say so`() =
+        runTest {
+            whenever(wallet.restoreState()).thenReturn(WalletRestoreState(true, cursor = null, alarm = null))
+            val waiting = launch { sut.awaitReconciled(wallet) }
+            runCurrent()
+            sut.onReconciled()
+            runCurrent()
+            assertTrue(waiting.isActive)
+
+            whenever(wallet.restoreState()).thenReturn(WalletRestoreState(false, cursor = null, alarm = null))
+            sut.onReconciled()
+            runCurrent()
+            assertTrue(waiting.isCompleted)
+
+            whenever(wallet.restoreState()).thenAnswer { throw WalletException.Closed() }
+            sut.awaitReconciled(wallet)
+        }
 
     @Test
     fun `no second allowance goes out for one that may be on its way until a read since then is whole`() = runTest {
