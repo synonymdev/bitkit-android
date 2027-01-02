@@ -7275,7 +7275,13 @@ class AppViewModel @Inject constructor(
         }
 
         val leastMsats = if (isFixed) data.maxWithdrawable else satsToMsat(minWithdrawable)
-        val canReceive = showingNodeWait { lightningRepo.awaitCanReceive(leastMsats) }
+        var canReceive = false
+        // Ended with its Send, as the wait would cover the recipient step of the next one
+        showingNodeWait {
+            waitUnless({ sendSessions.first { !isCurrent() } }) {
+                canReceive = lightningRepo.awaitCanReceive(leastMsats)
+            }
+        }
         requireCurrentPaymentPreparation(walletGeneration)
         if (!isCurrent()) return
         if (!canReceive) {

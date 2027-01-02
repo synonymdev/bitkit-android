@@ -16956,7 +16956,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             scanFromHome("lnurl1range")
             verify(lightningRepo).awaitCanReceive(1_000_000uL)
 
+            assertTrue(sut.isSendWaitingForNode.value)
             openSendWith10kSats()
+            runCurrent()
+            assertFalse(sut.isSendWaitingForNode.value)
             canReceive.complete(arrives)
             advanceUntilIdle()
 
