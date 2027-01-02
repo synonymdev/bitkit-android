@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.PaykitRouteRequest
 import com.synonym.bitkitcore.PubkySwapException
 import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteState
+import com.synonym.bitkitcore.PubkySwapRouteStatus
 import com.synonym.bitkitcore.PubkySwapSentPayment
 import com.synonym.bitkitcore.pubkySwapsAdvance
 import com.synonym.bitkitcore.pubkySwapsCommitRoute
@@ -14,6 +15,7 @@ import com.synonym.bitkitcore.pubkySwapsRoutePaykitPayment
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -40,6 +43,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
+import to.bitkit.ext.awaitWipeDrain
 import to.bitkit.ext.paykitBalances
 import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
@@ -114,6 +118,9 @@ class PubkySwapsRouteRepo @Inject constructor(
 
     /** Swaps whose hold payment failed this session, which nothing advances again. */
     private val dropped = ConcurrentHashMap.newKeySet<String>()
+
+    /** The calls in which bitkit-core can write a swap's record. They go on when their caller is cancelled. */
+    private val recordCalls = ConcurrentHashMap.newKeySet<Deferred<*>>()
 
     private val isWatchingHolds = AtomicBoolean(false)
 
@@ -200,6 +207,14 @@ class PubkySwapsRouteRepo @Inject constructor(
     }
 
     /**
+     * Waits after [resetForWipe] until bitkit-core ended the calls under way, as one can still write its swap's record.
+     * None is cut short, as it can be broadcasting a claim. Throws when one takes too long.
+     */
+    suspend fun awaitStoppedWork() = awaitWipeDrain {
+        while (recordCalls.isNotEmpty()) recordCalls.toList().joinAll()
+    }
+
+    /**
      * The listing does not carry the contact's address, so a restored swap claims to a fresh Savings address.
      * bitkit-core checks each listed lockup against the Lightning payment this wallet sent for its hash. Swaps already
      * on record keep the destination they were committed with.
@@ -220,16 +235,18 @@ class PubkySwapsRouteRepo @Inject constructor(
         // bitkit-core asks at most MAX_RESTORE_PROVIDERS providers at once, so a contact past them gets its own call.
         providers.chunked(MAX_RESTORE_PROVIDERS).forEach { chunk ->
             val report = runSuspendCatching {
-                pubkySwapsRestore(
-                    providers = chunk,
-                    sentPayments = sentPayments,
-                    electrumUrl = Env.electrumServerUrl,
-                    payoutAddress = payoutAddress,
-                    feeRateSatVb = CLAIM_FEE_RATE_SAT_VB,
-                    network = Env.network.toCoreNetwork(),
-                    mnemonic = mnemonic,
-                    bip39Passphrase = passphrase,
-                )
+                recording {
+                    pubkySwapsRestore(
+                        providers = chunk,
+                        sentPayments = sentPayments,
+                        electrumUrl = Env.electrumServerUrl,
+                        payoutAddress = payoutAddress,
+                        feeRateSatVb = CLAIM_FEE_RATE_SAT_VB,
+                        network = Env.network.toCoreNetwork(),
+                        mnemonic = mnemonic,
+                        bip39Passphrase = passphrase,
+                    )
+                }
             }.getOrElse {
                 // Its providers are asked again, while the swaps earlier calls restored are tracked and reported now:
                 // bitkit-core keeps them, so a later restore would only call them known.
@@ -295,7 +312,7 @@ class PubkySwapsRouteRepo @Inject constructor(
 
     /** Commits the quote and keeps its swap until its claim confirms or it fails, so a later start resumes it. */
     suspend fun commit(quoteId: String): Result<PubkySwapRoutePayment> = withSecrets { mnemonic, passphrase ->
-        pubkySwapsCommitRoute(quoteId, Env.electrumServerUrl, mnemonic, passphrase).also {
+        recording { pubkySwapsCommitRoute(quoteId, Env.electrumServerUrl, mnemonic, passphrase) }.also {
             committed.add(it.swapId)
             track(listOf(it.swapId))
         }
@@ -441,7 +458,7 @@ class PubkySwapsRouteRepo @Inject constructor(
      * Fails with [PubkySwapFailedException] for a swap bitkit-core failed.
      */
     suspend fun claimTxid(swapId: String): Result<String?> =
-        withSecrets { mnemonic, passphrase -> pubkySwapsAdvance(swapId, mnemonic, passphrase) }.mapCatching {
+        advance(swapId).mapCatching {
             when (val state = it.state) {
                 is PubkySwapRouteState.Claimed -> state.txid
                 is PubkySwapRouteState.ClaimBroadcast -> state.txid
@@ -539,7 +556,7 @@ class PubkySwapsRouteRepo @Inject constructor(
             val wallet = wipes.value
             // A failed advance, such as a transient Electrum error, is retried: the swap is already funded. A swap
             // bitkit-core has no record of, as one carried over by a metadata backup, never advances, so it ends here.
-            val advance = withSecrets { mnemonic, passphrase -> pubkySwapsAdvance(swapId, mnemonic, passphrase) }
+            val advance = advance(swapId)
             advance.exceptionOrNull()?.let { if (it is PubkySwapException.NotFound) return Result.failure(it) }
             // A restored swap has no hold payment on record, so the hash bitkit-core reports lets its failure stop it.
             val isNewHold = advance.getOrNull()?.let { recordHold(swapId, it.paymentHashHex, wallet) } == true
@@ -566,6 +583,18 @@ class PubkySwapsRouteRepo @Inject constructor(
             }
             delay(interval)
         }
+    }
+
+    private suspend fun advance(swapId: String): Result<PubkySwapRouteStatus> = withSecrets { mnemonic, passphrase ->
+        recording { pubkySwapsAdvance(swapId, mnemonic, passphrase) }
+    }
+
+    private suspend fun <T> recording(call: suspend () -> T): T {
+        val running = scope.async(start = CoroutineStart.LAZY) { call() }
+        recordCalls.add(running)
+        running.invokeOnCompletion { recordCalls.remove(running) }
+        running.start()
+        return running.await()
     }
 
     private suspend fun <T> withSecrets(block: suspend (String, String?) -> T): Result<T> = withContext(ioDispatcher) {

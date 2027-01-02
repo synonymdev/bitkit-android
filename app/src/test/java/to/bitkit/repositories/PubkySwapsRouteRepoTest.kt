@@ -50,11 +50,14 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.WipeDrainTimeout
 import to.bitkit.models.PubkyProfile
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.GivenAddressFixture
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -811,6 +814,36 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
             assertEquals(callsAtWipe, calls)
             assertTrue(caller.isCompleted)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a wipe waits for the step bitkit-core still runs for a stopped swap, and not for ever`() = test {
+        mockStatic(CORE).use { core ->
+            val step = CompletableDeferred<Unit>()
+            var hasEnded = false
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }.doSuspendableAnswer {
+                step.await()
+                hasEnded = true
+                status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID))
+            }
+            val caller = launch { sut.awaitClaim(SWAP_ID) }
+            runCurrent()
+            sut.resetForWipe()
+            runCurrent()
+            assertTrue(caller.isCompleted)
+
+            assertFailsWith<WipeDrainTimeout> { sut.awaitStoppedWork() }
+
+            val wait = launch { sut.awaitStoppedWork() }
+            runCurrent()
+            assertFalse(wait.isCompleted)
+            step.complete(Unit)
+            runCurrent()
+
+            assertTrue(hasEnded, "The claim isn't cut short")
+            assertTrue(wait.isCompleted)
         }
     }
 
