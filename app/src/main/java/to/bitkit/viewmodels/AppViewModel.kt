@@ -2997,7 +2997,7 @@ class AppViewModel @Inject constructor(
         val scanId = scanLogId(data)
         val isSameActiveScan = walletGeneration == scheduled?.walletGeneration &&
             normalized == scheduled?.normalizedInput &&
-            !(deferrable.opensContact() && scheduled.noLongerOpensContact(receiptAtStart)) &&
+            !(deferrable.opensContact() && scheduled.noLongerOpensContact(receiptAtStart, linkSignIn)) &&
             scheduled.job.isActive
         if (isSameActiveScan) {
             Logger.info("Skipping duplicate scan from '${source.label}': '$scanId'", context = TAG)
@@ -3025,7 +3025,13 @@ class AppViewModel @Inject constructor(
                 try {
                     if (!canReadScan(deferrable)) return@withLock
                     var awaitedContacts: AwaitedContacts? = null
-                    if (!awaitPubkyDeeplinkInitialization(deferrable) { awaitedContacts = it }) return@withLock
+                    val job = coroutineContext.job
+                    val onSignIn: (PubkySignIn?) -> Unit = { adopted ->
+                        scheduledScan?.takeIf { it.job == job }?.linkSignIn = adopted
+                    }
+                    if (!awaitPubkyDeeplinkInitialization(deferrable, onSignIn) { awaitedContacts = it }) {
+                        return@withLock
+                    }
                     if (!canReadScan(deferrable)) return@withLock
                     if (deferLockedScan(deferrable, awaitedContacts?.signIn)) return@withLock
                     if (startDelay > Duration.ZERO) delay(startDelay)
@@ -3068,10 +3074,11 @@ class AppViewModel @Inject constructor(
 
     /**
      * Whether a contact of this scan no longer opens, so the same one read again is a new scan: a receipt came after
-     * it, or the sign-in its link was for has ended.
+     * it, the sign-in its link was for has ended, or the link is read again under one this scan doesn't have.
      */
-    private fun ScheduledScan.noLongerOpensContact(receiptNow: Long?) =
-        receiptAtStart != receiptNow || linkSignIn?.let { pubkyRepo.isCurrent(it) } == false
+    private fun ScheduledScan.noLongerOpensContact(receiptNow: Long?, signInNow: PubkySignIn?) =
+        receiptAtStart != receiptNow || linkSignIn?.let { pubkyRepo.isCurrent(it) } == false ||
+            signInNow != null && signInNow != linkSignIn
 
     private fun DeferredScan.opensContact(): Boolean {
         if (!routePubkyKeys) return false
@@ -3084,6 +3091,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun awaitPubkyDeeplinkInitialization(
         scan: DeferredScan,
+        onSignIn: (PubkySignIn?) -> Unit = {},
         onContactsLoaded: (AwaitedContacts) -> Unit = {},
     ): Boolean {
         if (scan.source != ScanSource.DEEPLINK) return true
@@ -3100,6 +3108,7 @@ class AppViewModel @Inject constructor(
         // Preserve an existing session across the queue. A cold link can still take the restored identity.
         var waitedSignIn = if (isContactLink) pubkyRepo.currentSignIn() else null
         if (scan.linkSignIn != null && scan.linkSignIn != waitedSignIn) return false
+        onSignIn(waitedSignIn)
         fun deferContactLink() = isContactLink && deferLockedScan(scan, waitedSignIn)
 
         if (!PubkyAuthRequest.isSignupUrl(data) || PubkyAuthRequest.isGrantSignupUrl(data)) {
@@ -3111,6 +3120,7 @@ class AppViewModel @Inject constructor(
                 pubkyRepo.awaitInitialization()
                 if (!isContactLink) awaitPubkyAuthIdentity()
                 waitedSignIn = waitedSignIn ?: pubkyRepo.currentSignIn()
+                onSignIn(waitedSignIn)
                 awaitContactDataForDeeplink(isContactLink, PubkyContactLink.publicKey(uri))
             } ?: false
             // The user signed out or switched identity meanwhile, even once the wait ended: the link was for the
@@ -10618,7 +10628,7 @@ private data class ScheduledScan(
     val mustComplete: Boolean,
     val walletGeneration: Long?,
     val receiptAtStart: Long?,
-    val linkSignIn: PubkySignIn?,
+    var linkSignIn: PubkySignIn?,
 )
 
 private class ContactScanSource(val visit: Long, val sheet: Sheet?, val receiptVisit: Long?)
