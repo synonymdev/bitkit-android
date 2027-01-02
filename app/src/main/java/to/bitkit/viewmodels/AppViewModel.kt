@@ -8099,12 +8099,14 @@ class AppViewModel @Inject constructor(
             failedByEvent.remove(paymentHash, false)
             // A repeat sends nothing, so it shows what the earlier payment sent, also when its amount was typed.
             val sentSats = if (wasPaidBefore) earlierLightningSend(actualPaymentHash)?.value else null
+            // Only Spark may know the earlier payment yet. An invoice with an amount is always paid at its own.
+            val toldSats = paymentAmount?.let { lightningRepo.toldSparkSats(actualPaymentHash) }
             onSendSuccess(
                 NewTransactionSheetDetails(
                     type = NewTransactionSheetType.LIGHTNING,
                     direction = NewTransactionSheetDirection.SENT,
                     paymentHashOrTxId = actualPaymentHash,
-                    sats = (sentSats ?: displayAmountSats).toLong(),
+                    sats = (sentSats ?: toldSats ?: displayAmountSats).toLong(),
                 ),
                 allowDuplicateHash = mayBeUntold,
                 isReplaced = isSendReplaced(session),

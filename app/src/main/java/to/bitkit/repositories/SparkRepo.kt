@@ -1172,8 +1172,9 @@ class SparkRepo @Inject constructor(
     /**
      * Ends the hold of a send whose call returned its settled [payment]: a retry of a send held in doubt settles that
      * hold with its own result, which callers waiting on the held send learn from its event, as Spark may not report a
-     * transfer it returned for the key again. A failed one is refused. Once the wallet of [walletGeneration] is wiped,
-     * only the caller hears of the result.
+     * transfer it returned for the key again. So does a send that Spark's list showed as paid before its call ended,
+     * which Spark may not report either. A failed one is refused. Once the wallet of [walletGeneration] is wiped, only
+     * the caller hears of the result.
      */
     private suspend fun settleSentResult(
         paymentHash: String,
@@ -1186,15 +1187,19 @@ class SparkRepo @Inject constructor(
             if (isFailed) throw SparkError.SendRefused("Spark send failed")
             return
         }
+        val isPaid = payment.status == PaymentStatus.COMPLETED
+        val wasToldPaid = isPaid && paidSend(paymentHash, walletGeneration) != null
         // Noted before the hold ends: until its event, the list can still show only an earlier try.
-        if (payment.status == PaymentStatus.COMPLETED) notePaid(paymentHash, payment, walletGeneration)
+        if (isPaid) notePaidWithoutEvent(paymentHash, payment, walletGeneration)
         sendsInCall -= paymentHash.lowercase()
         uncertainSends.remove(paymentHash.lowercase())
         bestEffort("end the hold of Spark send '$paymentHash'") {
             cacheStore.removeSparkUncertainSend(paymentHash)
         }
-        if (wasHeld && claimReport(payment.id, walletGeneration)) {
-            recordActivity(payment, walletGeneration, isOwnAttempt = true)
+        if ((wasHeld || wasToldPaid) && claimReport(payment.id, walletGeneration)) {
+            bestEffort("save the outcome of Spark send '$paymentHash'") {
+                recordActivity(payment, walletGeneration, isOwnAttempt = true)
+            }
             report(payment.toNodeEvent() ?: toldSuccess(paymentHash), walletGeneration)
         }
         // Spark's failure event during its send call was left to this result, so the result reports it.
@@ -1214,16 +1219,39 @@ class SparkRepo @Inject constructor(
         }
     }
 
+    /**
+     * Notes [payment] as paid where no event may follow that saves its activity, so the next refresh saves that one. At
+     * launch the sync of all activities does.
+     */
+    private suspend fun notePaidWithoutEvent(paymentHash: String, payment: Payment, walletGeneration: Long?) {
+        val isNew = paidSend(paymentHash, walletGeneration)?.details == null
+        notePaid(paymentHash, payment, walletGeneration)
+        if (isNew && hasListedActivities) noteUnsaved(payment.id, isOwn = false, walletGeneration)
+    }
+
     private fun notePaid(paymentHash: String, payment: Payment, walletGeneration: Long?) {
-        val detailed = payment.toNodeEvent()
         toldPaid.compute(paymentHash.lowercase()) { _, told ->
             // The next wallet can have paid the same invoice.
             if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@compute told
+            val known = told?.takeIf { it.walletGeneration == walletGeneration }?.payment
             // One that Spark returned without Lightning details went through all the same, and loses none told before.
-            if (detailed == null && told?.walletGeneration == walletGeneration) return@compute told
-            val success = detailed ?: Event.PaymentSuccessful(paymentHash, paymentHash, null, null)
-            ToldPaid(payment, success, walletGeneration)
+            if (known != null && payment.toNodeEvent() == null) return@compute told
+            val paid = payment.keepingFeeAndPreimage(known)
+            val success = paid.toNodeEvent() ?: Event.PaymentSuccessful(paymentHash, paymentHash, null, null)
+            ToldPaid(paid, success, walletGeneration)
         }
+    }
+
+    /** This send with the fee and the preimage that Spark told of it before, as [known], where it lacks them now. */
+    private fun Payment.keepingFeeAndPreimage(known: Payment?): Payment {
+        val lightning = details as? PaymentDetails.Lightning
+        if (lightning == null || known == null || known.id != id) return this
+        val htlc = lightning.htlcDetails
+        val knownPreimage = (known.details as? PaymentDetails.Lightning)?.htlcDetails?.preimage
+        return copy(
+            fees = if (fees.toLong() > 0) fees else known.fees,
+            details = lightning.copy(htlcDetails = htlc.copy(preimage = htlc.preimage ?: knownPreimage)),
+        )
     }
 
     /** The payment of [paymentHash] Spark told as paid to the wallet of [walletGeneration], unless that was wiped. */
@@ -1241,9 +1269,14 @@ class SparkRepo @Inject constructor(
         return paid?.let { Result.success(it) }
     }
 
+    private fun currentToldPaid(paymentHash: String): ToldPaid? =
+        toldPaid[paymentHash.lowercase()]?.takeIf { connectionRecovery.isCurrentGeneration(it.walletGeneration) }
+
     /** The success of the send of [paymentHash] if Spark told it as paid in this launch and to this wallet. */
-    fun toldSuccess(paymentHash: String): Event? =
-        toldPaid[paymentHash.lowercase()]?.takeIf { connectionRecovery.isCurrentGeneration(it.walletGeneration) }?.event
+    fun toldSuccess(paymentHash: String): Event? = currentToldPaid(paymentHash)?.event
+
+    /** The sats, without the fee, of the send of [paymentHash] if Spark told it as paid, as for [toldSuccess]. */
+    fun toldPaidSats(paymentHash: String): ULong? = currentToldPaid(paymentHash)?.payment?.amount?.toLong()?.toULong()
 
     /** Whether Spark told the send of [paymentHash] as paid in this launch. */
     fun isToldPaid(paymentHash: String): Boolean = toldSuccess(paymentHash) != null
@@ -4008,19 +4041,17 @@ class SparkRepo @Inject constructor(
 
     /**
      * Spark's payments. Each send it lists as paid is noted for the wallet that asked, as a later list can lack it
-     * again or show only an earlier try, and one noted before is added where this list lacks it as paid.
+     * again or show only an earlier try, and one noted before is added where this list lacks it as paid. One that it
+     * lists without its fee or preimage has those noted before.
      */
     private suspend fun listPayments(): List<Payment> {
         val walletGeneration = connectionRecovery.currentGeneration()
-        val listed = sparkService.listPayments()
         val paidIds = mutableSetOf<String>()
-        listed.forEach { payment ->
-            val hash = payment.sendHash(PaymentStatus.COMPLETED) ?: return@forEach
+        val listed = sparkService.listPayments().map { payment ->
+            val hash = payment.sendHash(PaymentStatus.COMPLETED) ?: return@map payment
             paidIds += payment.id
-            val isNew = paidSend(hash, walletGeneration)?.details == null
-            notePaid(hash, payment, walletGeneration)
-            // No event told it, so the next refresh saves its activity. At launch the sync of all activities does.
-            if (isNew && hasListedActivities) noteUnsaved(payment.id, isOwn = false, walletGeneration)
+            notePaidWithoutEvent(hash, payment, walletGeneration)
+            paidSend(hash, walletGeneration)?.takeIf { it.id == payment.id } ?: payment
         }
         val unlisted = toldPaid.keys.mapNotNull { paidSend(it, walletGeneration) }.filter { it.id !in paidIds }
         if (unlisted.isEmpty()) return listed

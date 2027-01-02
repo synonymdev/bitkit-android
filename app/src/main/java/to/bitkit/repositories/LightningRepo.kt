@@ -3043,6 +3043,9 @@ class LightningRepo @Inject constructor(
     fun toldSparkSuccess(paymentHash: String): Event.PaymentSuccessful? =
         sparkRepo.toldSuccess(paymentHash) as? Event.PaymentSuccessful
 
+    /** The sats, without the fee, that the send of [paymentHash] sent if Spark told it as paid in this launch. */
+    fun toldSparkSats(paymentHash: String): ULong? = sparkRepo.toldPaidSats(paymentHash)
+
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
     }

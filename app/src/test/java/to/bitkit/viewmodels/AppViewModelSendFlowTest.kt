@@ -11384,6 +11384,45 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `repaying an amountless invoice that only spark knows as paid shows the amount sent`() = test {
+        sut.sendEffect.test {
+            // One with an amount is only ever paid at its own, whatever Spark tells.
+            for ((invoiceSats, shownSats) in listOf(0uL to 1_000L, 3_000uL to 3_000L)) {
+                val bolt11 = "lnbcrt1toldbyspark$invoiceSats"
+                val invoice = lightningInvoice(bolt11, invoiceSats).copy(paymentHash = bolt11.encodeToByteArray())
+                val paymentHash = invoice.paymentHash.toHex()
+                val typedSats = if (invoiceSats == 0uL) 2_000uL else null
+                whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = typedSats))
+                    .thenReturn(Result.success(paymentHash))
+                whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+                    Event.PaymentSuccessful(
+                        paymentId = "payment_id",
+                        paymentHash = paymentHash,
+                        paymentPreimage = "preimage",
+                        feePaidMsat = 0uL,
+                    )
+                )
+                whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.success(null))
+                whenever(lightningRepo.toldSparkSats(paymentHash)).thenReturn(1_000uL)
+
+                setSendState(
+                    SendUiState(
+                        address = bolt11,
+                        amount = typedSats ?: invoiceSats,
+                        payMethod = SendMethod.LIGHTNING,
+                        decodedInvoice = invoice,
+                    )
+                )
+                sut.setSendEvent(SendEvent.PayConfirmed)
+                advanceUntilIdle()
+
+                assertEquals(SendEffect.PaymentSuccess, awaitItem(), bolt11)
+                assertEquals(shownSats, sut.successSendUiState.value.sats, bolt11)
+            }
+        }
+    }
+
+    @Test
     fun `repaying an invoice paid before a restart shows the amount its earlier send paid`() = test {
         val bolt11 = "lnbcrt1beforerestart"
         val invoice = lightningInvoice(bolt11, 0u)
