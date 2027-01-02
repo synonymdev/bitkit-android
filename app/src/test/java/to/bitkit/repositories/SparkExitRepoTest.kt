@@ -1811,6 +1811,60 @@ class SparkExitRepoTest : BaseUnitTest() {
         assertNull(stored.fundingPaymentTxid)
     }
 
+    /** An ended exit that paid savings in two payments, replaced by a new one once savings held the first. */
+    private suspend fun secondExit(isFirstSettled: Boolean = false): SparkExitRepo {
+        SparkExitStore(File(Env.sparkExitRecordPath(0))).save(
+            SparkExitFixtures.record(Phase.Done).copy(
+                transferId = "ended",
+                earlierReceivedSats = mapOf("coop" to 30_000uL, "sweep" to 90_000uL),
+            ),
+        )
+        val sut = quotedSut(FakeSparkExitRecovering())
+        whenever(transferRepo.isSettled("ended")).thenReturn(Result.success(isFirstSettled))
+        sut.load().getOrThrow()
+        if (!isFirstSettled) sut.noteSavings(setOf("coop"))
+        sut.loadQuote().getOrThrow()
+        sut.start(fundFromSavings = false).getOrThrow()
+        sut.onAppBackgrounded()
+        return sut
+    }
+
+    @Test
+    fun `a second exit keeps what the first still has on its way in transfer until savings holds it`() = test {
+        val sut = secondExit()
+
+        val both = assertNotNull(sut.state.value.inTransferSats)
+        assertEquals(90_000uL, sut.state.value.arrivingSats, "the first exit's money shows nowhere")
+        sut.noteSavings(setOf("coop", "sweep"))
+
+        assertEquals(both - 90_000uL, sut.state.value.inTransferSats)
+        assertEquals(0uL, sut.state.value.arrivingSats)
+        verify(transferRepo, never()).markSettled("transfer-1")
+    }
+
+    @Test
+    fun `a second exit counts nothing of a first one whose transfer ended`() = test {
+        // After a restart nothing tells yet that savings holds its payments but the settled transfer.
+        assertEquals(0uL, secondExit(isFirstSettled = true).state.value.arrivingSats)
+    }
+
+    @Test
+    fun `cancelling a second exit keeps what the first still has on its way in transfer`() = test {
+        val sut = secondExit()
+
+        assertEquals(SparkExitCancel.Cancelled, sut.cancel().getOrThrow())
+
+        assertFalse(sut.state.value.isExiting)
+        assertFalse(sut.state.value.showsResult, "a new exit can't start")
+        assertEquals(90_000uL, sut.state.value.inTransferSats)
+        verify(transferRepo, never()).markSettled("transfer-1")
+
+        sut.noteSavings(setOf("sweep"))
+
+        assertEquals(0uL, sut.state.value.inTransferSats)
+        verify(transferRepo).markSettled("transfer-1")
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a quote that ends after a wipe never reaches the next wallet`() = test {

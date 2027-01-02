@@ -128,6 +128,7 @@ class SparkExitRecordTest {
                 isFeeBumpPending = true,
                 feeBumpBuiltAtHeight = 1_004u,
                 earlierReceivedSats = mapOf("sweep-0" to 90_000uL),
+                earlierExitSats = mapOf("sweep-1" to 80_000uL),
             )
 
             assertEquals(record, SparkExitJson.decode(SparkExitJson.encode(record)))
@@ -238,6 +239,7 @@ class SparkExitRecordTest {
             "isFeeBumpPending",
             "feeBumpBuiltAtHeight",
             "earlierReceivedSats",
+            "earlierExitSats",
         ).forEach { assertFalse(it in json, it) }
         assertEquals(
             JsonPrimitive(20_000),

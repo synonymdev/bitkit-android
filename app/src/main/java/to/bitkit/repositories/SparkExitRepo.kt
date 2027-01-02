@@ -965,6 +965,7 @@ class SparkExitRepo @Inject constructor(
                 // on load.
                 runCatching {
                     checkNotWiped(wipe)
+                    record = withEndedExitSats(record)
                     saveRecord(record)
                 }.onFailure {
                     transferRepo.markSettled(transferId)
@@ -1034,6 +1035,18 @@ class SparkExitRepo @Inject constructor(
                     .getOrThrow()
             }
         }
+    }
+
+    /** [next] with what the ended exit it replaces paid that savings doesn't hold yet, whose transfer ends with it. */
+    private suspend fun withEndedExitSats(next: SparkExitRecord): SparkExitRecord {
+        val ended = _state.value.record ?: return next
+        val isSettled = ended.transferId?.let { transferRepo.isSettled(it).getOrDefault(true) } ?: true
+        if (isSettled) return next
+        val arriving = SparkExitMath.paidToSavings(ended) - _state.value.savingsTxids
+        return next.copy(
+            earlierExitSats = arriving,
+            unlistedSince = ended.unlistedSince.filterKeys { it in arriving },
+        )
     }
 
     /**
@@ -1524,23 +1537,25 @@ class SparkExitRepo @Inject constructor(
                     val utxos = runSuspendCatching { chain.utxos(address) }
                         .getOrElse { throw SparkExitCancelUnreadable() }
                     checkNotWiped(wipe)
-                    record.transferId?.let { transferRepo.markSettled(it) }
+                    // What an earlier exit still has on its way to savings stays in transfer until savings holds it.
+                    val isEarlierArriving = isArriving(record)
+                    if (!isEarlierArriving) record.transferId?.let { transferRepo.markSettled(it) }
+                    val cancelled = record.copy(
+                        phase = SparkExitRecord.Phase.Failed(CANCELLED_REASON),
+                        isResultSeen = true,
+                        isCancelled = true,
+                    )
                     val outcome = if (utxos.isEmpty()) {
                         // Its address stays listed, and is read for a late payment in the foreground for four weeks.
                         keepEarlierAddress(SparkExitEarlierAddress.cancelledFunding(record, Env.network, clock.nowMs()))
-                        store.delete()
+                        if (isEarlierArriving) saveRecord(cancelled) else store.delete()
                         giveFundingIndexBack(record.fundingIndex)
-                        _state.update { it.copy(record = null) }
+                        _state.update { it.copy(record = cancelled.takeIf { isEarlierArriving }) }
                         work.cancelAll()
                         SparkExitCancel.Cancelled
                     } else {
                         val leftover = utxos.map { SparkExitRecord.Leftover(it.txid, it.vout, it.value) }
-                        val ended = record.copy(
-                            phase = SparkExitRecord.Phase.Failed(CANCELLED_REASON),
-                            leftover = leftover,
-                            isResultSeen = true,
-                            isCancelled = true,
-                        )
+                        val ended = cancelled.copy(leftover = leftover)
                         saveRecord(ended)
                         _state.update { it.copy(record = ended) }
                         work.schedulePeriodic()
@@ -1770,8 +1785,8 @@ data class SparkExitState(
 
     /**
      * What the exit still brings to savings: what it expects less what savings holds already, and less the first
-     * fee funding nobody paid yet, which the expected amount counts as returned. Once the exit ended, only what
-     * savings doesn't hold yet. Null without an exit.
+     * fee funding nobody paid yet, which the expected amount counts as returned, with what the exit it replaced
+     * still has on its way. Once the exit ended, only what savings doesn't hold yet. Null without an exit.
      */
     val inTransferSats: ULong?
         get() {
@@ -1779,7 +1794,10 @@ data class SparkExitState(
             if (!exit.isActive) return arrivingSats
             // Only confirmed steps count as reached: the plan lists the sweep from the first build.
             // A leaf an older state claimed never reaches savings, so it leaves the transfer too.
-            val received = SparkExitMath.paidToSavings(exit).filterKeys { it in savingsTxids }.values
+            val received = (SparkExitMath.paidToSavings(exit) - exit.earlierExitSats.keys)
+                .filterKeys { it in savingsTxids }.values
+                .fold(0uL) { sum, sats -> sum.safe() + sats.safe() }
+            val earlier = exit.earlierExitSats.filterKeys { it !in savingsTxids }.values
                 .fold(0uL) { sum, sats -> sum.safe() + sats.safe() }
             val unpaid = (exit.phase as? SparkExitRecord.Phase.AwaitingFunding)
                 ?.takeIf { exit.fundingPaymentTxid == null }
@@ -1787,6 +1805,7 @@ data class SparkExitState(
                 ?: 0uL
             // A leaf the exit left behind stays on Spark.
             val notComing = exit.lostSats.safe() + exit.leftBehindLeafSats.safe()
-            return ((exit.expectedSats.safe() - received.safe()).safe() - unpaid.safe()).safe() - notComing.safe()
+            val own = ((exit.expectedSats.safe() - received.safe()).safe() - unpaid.safe()).safe() - notComing.safe()
+            return own.safe() + earlier.safe()
         }
 }

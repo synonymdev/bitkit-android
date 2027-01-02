@@ -152,6 +152,8 @@ data class SparkExitRecord(
     val feeBumpBuiltAtHeight: UInt? = null,
     /** What confirmed SWEEP and COOPERATIVE steps of replaced generations paid to [destination], by txid. */
     val earlierReceivedSats: Map<String, ULong> = emptyMap(),
+    /** What the exit this one replaced paid savings that savings didn't hold yet when this one started, by txid. */
+    val earlierExitSats: Map<String, ULong> = emptyMap(),
     /** The fee funding confirmed SWEEP steps of replaced generations returned to [destination], by txid. */
     val earlierReturnedFundingSats: Map<String, ULong> = emptyMap(),
     /** Each quoted leaf's value, so a leaf the first build leaves behind before any recovery lists it keeps it. */
@@ -850,6 +852,9 @@ object SparkExitJson {
             earlierReceivedSats = read {
                 o.objectOrNull("earlierReceivedSats")?.mapValues { it.value.jsonPrimitive.content.toULong() }
             }.orEmpty(),
+            earlierExitSats = read {
+                o.objectOrNull("earlierExitSats")?.mapValues { it.value.jsonPrimitive.content.toULong() }
+            }.orEmpty(),
             earlierReturnedFundingSats = read {
                 o.objectOrNull("earlierReturnedFundingSats")?.mapValues { it.value.jsonPrimitive.content.toULong() }
             }.orEmpty(),
@@ -1123,6 +1128,7 @@ object SparkExitJson {
         r.fundingPaymentMissingSince?.let { put("fundingPaymentMissingSince", it.toLong()) }
         if (r.isCancelled) put("isCancelled", true)
         putSatsByTxid("earlierReceivedSats", r.earlierReceivedSats)
+        putSatsByTxid("earlierExitSats", r.earlierExitSats)
         putSatsByTxid("earlierReturnedFundingSats", r.earlierReturnedFundingSats)
         if (r.leafSats.isNotEmpty()) {
             put("leafSats", buildJsonObject { r.leafSats.forEach { (leafId, sats) -> put(leafId, sats.toLong()) } })
@@ -1240,6 +1246,9 @@ object SparkExitJson {
         fundingPaymentMissingSince = o.ulongOrNull("fundingPaymentMissingSince")?.toUInt(),
         isCancelled = o.booleanOrNull("isCancelled") ?: false,
         earlierReceivedSats = o.objectOrNull("earlierReceivedSats")
+            ?.mapValues { it.value.jsonPrimitive.content.toULong() }
+            .orEmpty(),
+        earlierExitSats = o.objectOrNull("earlierExitSats")
             ?.mapValues { it.value.jsonPrimitive.content.toULong() }
             .orEmpty(),
         earlierReturnedFundingSats = o.objectOrNull("earlierReturnedFundingSats")
