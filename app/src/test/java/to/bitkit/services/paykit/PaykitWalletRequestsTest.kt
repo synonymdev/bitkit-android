@@ -10706,6 +10706,8 @@ class PaykitWalletRequestsTest {
             sut.journal.running.start("sending")
 
             assertEquals(mapOf("0a" to "open"), sut.paymentsMadeAgain().mapValues { it.value.attemptId })
+            val hashes = listOf("0a", "0b", "0c", "0d", "0e", "0f")
+            assertEquals(listOf("0a", "0b"), hashes.filter { sut.hasOpenNodePayment(it) })
         }
 
     @Test

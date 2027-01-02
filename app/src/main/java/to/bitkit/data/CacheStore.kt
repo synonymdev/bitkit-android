@@ -417,6 +417,32 @@ class CacheStore internal constructor(
         }
     }
 
+    /**
+     * Undoes [addLdkUncertainSend] for a send of [paymentHash] that the node never got, to what [before] has of it. The
+     * invoice has no earlier send only if the kept ones were complete then, and no listing since can have shown one.
+     * Else its hash stays.
+     */
+    suspend fun dropLdkUnsentSend(paymentHash: String, before: AppCacheData) {
+        val hash = paymentHash.lowercase()
+        val unlistedSince = before.ldkUnlistedSinceHeights[hash]
+        store.updateData {
+            val isListedSince = it.ldkSendHashesCompleteAt != before.ldkSendHashesCompleteAt
+            val isKept = hash in before.ldkSendHashes || before.ldkSendHashesCompleteAt == null || isListedSince
+            val isFailed = hash in before.ldkFailedSends && !isListedSince
+            it.copy(
+                ldkSendHashes = if (isKept) it.ldkSendHashes else it.ldkSendHashes - hash,
+                ldkSendExpiries = if (isKept) it.ldkSendExpiries else it.ldkSendExpiries - hash,
+                ldkUncertainSends = it.ldkUncertainSends - hash,
+                ldkFailedBeforeUncertain = it.ldkFailedBeforeUncertain - hash,
+                ldkUnlistedSinceHeights = when (unlistedSince) {
+                    null -> it.ldkUnlistedSinceHeights
+                    else -> it.ldkUnlistedSinceHeights + (hash to unlistedSince)
+                },
+                ldkFailedSends = if (isFailed) it.ldkFailedSends + hash else it.ldkFailedSends,
+            )
+        }
+    }
+
     /** Ends that the last send of [paymentHash] is uncertain, once the node told how it took it. */
     suspend fun removeLdkUncertainSend(paymentHash: String) {
         val hash = paymentHash.lowercase()

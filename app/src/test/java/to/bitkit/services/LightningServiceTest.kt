@@ -1057,6 +1057,19 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only an invoice the node recorded as its own counts as one it refuses to pay`() = test {
+        val received = paidSend().copy(direction = PaymentDirection.INBOUND, status = PaymentStatus.PENDING)
+        val answers = listOf(received to true, paidSend() to false, null to false)
+        for ((payment, isOwn) in answers) {
+            whenever(node.payment(PAID_HASH)).thenReturn(payment)
+            assertEquals(isOwn, sut.isOwnInvoice(PAID_HASH), "$payment")
+        }
+
+        whenever(node.payment(PAID_HASH)).thenAnswer { error("unreadable") }
+        assertFalse(sut.isOwnInvoice(PAID_HASH))
+    }
+
+    @Test
     fun `only the node's own send of the invoice that went through counts as paid`() = test {
         val others = listOf(
             null,

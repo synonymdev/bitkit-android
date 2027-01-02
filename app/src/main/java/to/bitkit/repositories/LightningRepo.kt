@@ -225,6 +225,9 @@ class LightningRepo @Inject constructor(
      */
     private val ldkSendsInFlight = ConcurrentHashMap<String, Int>()
 
+    /** Counts [ldkSendsInFlight] that ended, to wake who waits for one. */
+    private val ldkSendEnds = MutableStateFlow(0L)
+
     /** Counts node sends recorded, so a listing drops a failed hash only when it was recorded before the listing. */
     private val ldkSendRecords = AtomicLong()
     private val ldkSendRecordedAt = ConcurrentHashMap<String, Long>()
@@ -991,7 +994,9 @@ class LightningRepo @Inject constructor(
     suspend fun isOfEarlierAttempt(event: Event.PaymentFailed, isOfSpark: Boolean = false): Boolean {
         val paymentHash = event.paymentHash ?: return false
         // Spark can still tell of the failure once it has returned the retry as paid, or took it and holds it.
-        if (isOfSpark) return isLdkSend(paymentHash) || hasSparkRetry(paymentHash)
+        if (isOfSpark) {
+            return isLdkSend(paymentHash) || hasSparkRetry(paymentHash) || isNodeSendUncertain(paymentHash, sent = null)
+        }
         if (isSparkSend(paymentHash)) return true
         val key = paymentHash.lowercase()
         val recordedBefore = ldkSendRecordedAt[key]
@@ -999,15 +1004,20 @@ class LightningRepo @Inject constructor(
         // The node records a failure before it tells of it, so a payment it has as pending or paid was tried again.
         val sent = lightningService.sentPayment(paymentHash)
         // Spark can send the retry while the node is asked.
-        if (sent != null && sent.status != PaymentStatus.FAILED || isSparkSend(paymentHash) ||
-            isNodeSendUncertain(paymentHash, sent)
-        ) {
-            return true
+        if (sent != null && sent.status != PaymentStatus.FAILED || isSparkSend(paymentHash)) return true
+        // A send still counts as under way, and as uncertain, while its end is saved, and can have failed by then.
+        if (ldkSendsInFlight.containsKey(key)) {
+            withTimeoutOrNull(NODE_SEND_END_TIMEOUT) { awaitNodeSendEnd(key) } ?: return true
+            return isOfEarlierAttempt(event)
         }
-        if (ldkSendsInFlight.containsKey(key)) return true
         // So can the node, which then no longer has the failure it was read with.
         if (wasInFlight || ldkSendRecordedAt[key] != recordedBefore) return isOfEarlierAttempt(event)
-        return false
+        return isNodeSendUncertain(paymentHash, sent)
+    }
+
+    /** Waits until the node has no send of [key] under way, and how the last one ended is saved. */
+    private suspend fun awaitNodeSendEnd(key: String) {
+        ldkSendEnds.first { !ldkSendsInFlight.containsKey(key) }
     }
 
     /** Whether the last send of [paymentHash] may be out, so that the failure the node has, [sent], isn't its own. */
@@ -2791,16 +2801,37 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Holds the send of [key], of [bolt11], as uncertain right before the node gets it, as the app can stop, or a later
-     * write fail, once it is out. A caller cancelled by now sends nothing, so it holds nothing either.
+     * Holds the send of [key], of [bolt11], as uncertain before the node gets it, as the app can stop, or a later write
+     * fail, once it is out. The caller's [check] comes after that, as the last step before the node call, since saving
+     * takes a moment. Returns whether the node gets the send now; when it doesn't, nothing of it stays held. One that
+     * can't be held isn't sent either.
      */
-    private suspend fun holdNodeSend(key: String, bolt11: String, failedBefore: Long?) {
+    private suspend fun holdNodeSend(
+        key: String,
+        bolt11: String,
+        failedBefore: Long?,
+        check: (suspend () -> Boolean)?,
+    ): Boolean {
+        val before = cacheStore.data.first()
         withContext(NonCancellable) {
-            cacheStore.addLdkUncertainSend(key, invoiceExpiresAt(bolt11), failedBefore)
+            runSuspendCatching { cacheStore.addLdkUncertainSend(key, invoiceExpiresAt(bolt11), failedBefore) }
+                .onFailure { Logger.warn("Stopped node send '$key', as it couldn't be held", it, context = TAG) }
+                .getOrElse { throw ServiceError.PaymentStoppedAtSubmission() }
         }
-        if (currentCoroutineContext().isActive) return
-        endUncertainNodeSend(key)
-        currentCoroutineContext().ensureActive()
+        var isLeaving = false
+        try {
+            currentCoroutineContext().ensureActive()
+            isLeaving = check == null || check()
+        } finally {
+            if (!isLeaving) dropUnsentNodeSend(key, before)
+        }
+        return isLeaving
+    }
+
+    /** Ends the hold of a send of [key] the node never got. When it can't be saved, the send stays held. */
+    private suspend fun dropUnsentNodeSend(key: String, before: AppCacheData) = withContext(NonCancellable) {
+        runSuspendCatching { cacheStore.dropLdkUnsentSend(key, before) }
+            .onFailure { Logger.warn("Failed to end the hold of unsent node send '$key'", it, context = TAG) }
     }
 
     /** Ends that the send of [key] is uncertain. When it can't be saved, the send stays held until its record tells. */
@@ -2809,10 +2840,16 @@ class LightningRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to keep that node send '$key' is known", it, context = TAG) }
     }
 
-    /** Whether the node refused a repeat of a send of [key] that it has on record, so that one tells how it ends. */
-    private suspend fun isRecordedRepeat(key: String, error: Throwable): Boolean =
-        error.asNodeException() is NodeException.DuplicatePayment &&
-            lightningService.sentPayment(key)?.let { it.status != PaymentStatus.FAILED } == true
+    /**
+     * Whether the node refused a repeat of a send of [key] that it has on record, so that one tells how it ends. That
+     * one can have failed since, so it also counts if it [wasOpen] right before the repeat.
+     */
+    private suspend fun isRecordedRepeat(key: String, error: Throwable, wasOpen: Boolean): Boolean =
+        error.asNodeException() is NodeException.DuplicatePayment && (wasOpen || isOpenOnRecord(key))
+
+    /** Whether the node has its send of [key] as pending or paid. */
+    private suspend fun isOpenOnRecord(key: String): Boolean =
+        lightningService.sentPayment(key)?.let { it.status != PaymentStatus.FAILED } == true
 
     /**
      * Whether a node send that ended in this error may be out without a record of it, which the node saves only after
@@ -2861,14 +2898,22 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * The node's send of [bolt11] that is under way or uncertain, or that turns out paid, so that it isn't sent again:
+     * The node's send of [bolt11] that is pending or uncertain, or that turns out paid, so that it isn't sent again:
      * the node lacks a record of an uncertain one, so it can take a repeat, or refuse one in a way that says nothing of
-     * the first. Null once the node shows that one failed, or when there is none.
+     * the first. One under way is waited for, as it can still be stopped or refused, and then nothing would tell a
+     * repeat answered as pending how it ends. Null once the node shows that one failed, or when there is none.
      */
     private suspend fun openNodeSend(bolt11: String, paymentHash: String?): EarlierSend? {
         val key = ldkSendKey(bolt11, paymentHash)
         val pending = EarlierSend.Pending(paymentHash ?: key)
-        if (ldkSendsInFlight.containsKey(key)) return pending
+        if (ldkSendsInFlight.containsKey(key)) {
+            awaitNodeSendEnd(key)
+            when (lightningService.sentPayment(key)?.status) {
+                PaymentStatus.PENDING -> return pending
+                PaymentStatus.SUCCEEDED -> return EarlierSend.Paid(pending.paymentHash)
+                PaymentStatus.FAILED, null -> Unit
+            }
+        }
         if (key !in cacheStore.data.first().ldkUncertainSends) return null
         return runSuspendCatching {
             earlierNodeSend(bolt11, paymentHash, waitsForNode = true, recheck = NodeRecheck(bolt11, paymentHash))
@@ -2907,7 +2952,12 @@ class LightningRepo @Inject constructor(
         }
         // Counted until the send returns, also when the hash write before it fails or is cancelled.
         var isCounted = false
-        val uncount = { ldkSendsInFlight.computeIfPresent(key) { _, count -> (count - 1).takeIf { it > 0 } } }
+        val uncount = {
+            // Released first, as a repeat that waited for its end is admitted right after.
+            releaseSend(key)
+            ldkSendsInFlight.computeIfPresent(key) { _, count -> (count - 1).takeIf { it > 0 } }
+            ldkSendEnds.update { it + 1 }
+        }
         try {
             ldkSendsInFlight.merge(key, 1, Int::plus)
             isCounted = true
@@ -2919,6 +2969,7 @@ class LightningRepo @Inject constructor(
             val recordedAt = ldkSendRecords.incrementAndGet()
             val recordedAtBefore = ldkSendRecordedAt.put(key, recordedAt)
             val failedBefore = lightningService.failedSendAt(key)
+            val wasOpen = failedBefore == null && isOpenOnRecord(key)
             // Runs on the node's queue, after any wait behind its other work, during which nothing is held or sent.
             val checkAtSubmission = if (rechecksBeforeSend) {
                 onBeforeSend
@@ -2928,18 +2979,14 @@ class LightningRepo @Inject constructor(
             var isHeld = false
             val sent = runCatching {
                 lightningService.send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat) {
-                    val isAuthorized = checkAtSubmission == null || checkAtSubmission()
-                    if (isAuthorized) {
-                        holdNodeSend(key, bolt11, failedBefore)
-                        isHeld = true
-                    }
-                    isAuthorized
+                    holdNodeSend(key, bolt11, failedBefore, checkAtSubmission).also { isHeld = it }
                 }
             }
             val error = sent.exceptionOrNull()
             // Ended while it still counts as in flight, so nothing takes the failure before it for its own.
             val isOwn = error?.asNodeException() is NodeException.DuplicatePayment && lightningService.isOwnInvoice(key)
-            val isUncertain = isHeld && error != null && error.mayBeOut() && !isOwn && !isRecordedRepeat(key, error)
+            val isRepeat = error != null && !isOwn && isRecordedRepeat(key, error, wasOpen)
+            val isUncertain = isHeld && error != null && error.mayBeOut() && !isOwn && !isRepeat
             if (isHeld && !isUncertain) endUncertainNodeSend(key)
             if (isOwn) cacheStore.removeLdkSendHash(key)
             if (error?.isStoppedAtSubmission() == true) {
@@ -2951,8 +2998,8 @@ class LightningRepo @Inject constructor(
             }
             isCounted = false
             uncount()
-            // One the node refuses has no event, and an accepted one can have failed already.
-            if (error == null || error.asNodeException() is NodeException.PaymentSendingFailed) {
+            // One the node refuses has no event, and an accepted one, or the one it repeats, can have failed already.
+            if (error == null || isRepeat || error.asNodeException() is NodeException.PaymentSendingFailed) {
                 keepFailedNodeSend(key)
             }
             if (isUncertain && error !is CancellationException) {
@@ -2967,7 +3014,6 @@ class LightningRepo @Inject constructor(
                 .also { syncState() }
         } finally {
             if (isCounted) uncount()
-            releaseSend(key)
         }
     }
 
@@ -3116,12 +3162,14 @@ class LightningRepo @Inject constructor(
      * Whether the last attempt to pay [paymentHash] can still go through, or did, so that a failure that the node, or
      * with [isOfSpark] Spark, told of is an earlier attempt's. Also true when the node can't say.
      */
-    suspend fun canStillPay(paymentHash: String, isOfSpark: Boolean = false): Boolean =
-        isLdkSend(paymentHash) && lightningService.sentPayment(paymentHash).let {
-            it?.status != PaymentStatus.FAILED || isNodeSendUncertain(paymentHash, it)
-        } ||
-            // Asked last, as Spark can take the payment over while the node is asked.
-            if (isOfSpark) hasSparkRetry(paymentHash) else isSparkSend(paymentHash)
+    suspend fun canStillPay(paymentHash: String, isOfSpark: Boolean = false): Boolean {
+        // After a restart only the hold tells that the node has the last one.
+        val isOfNode = isLdkSend(paymentHash) || isNodeSendUncertain(paymentHash, sent = null)
+        val sent = if (isOfNode) lightningService.sentPayment(paymentHash) else null
+        if (isOfNode && (sent?.status != PaymentStatus.FAILED || isNodeSendUncertain(paymentHash, sent))) return true
+        // Asked last, as Spark can take the payment over while the node is asked.
+        return if (isOfSpark) hasSparkRetry(paymentHash) else isSparkSend(paymentHash)
+    }
 
     // In this order, as a paid send is noted as told before its hold ends.
     private fun hasSparkRetry(paymentHash: String): Boolean =
@@ -4442,7 +4490,9 @@ class LightningRepo @Inject constructor(
         if (isLdkSend(paymentHash)) {
             settledNodeSendEvent(paymentHash, includeNodeFailure)
         } else {
+            // After a restart only the hold tells that the node was given the payment after Spark failed it.
             sparkRepo.settledSendEvent(paymentHash)
+                ?.takeUnless { it is Event.PaymentFailed && isNodeSendUncertain(paymentHash, sent = null) }
         }
 
     private suspend fun settledNodeSendEvent(paymentHash: String, includeFailure: Boolean): Event? {
@@ -4992,6 +5042,9 @@ class LightningRepo @Inject constructor(
         /** Max time an operation waits for a starting node to run. */
         private val NODE_RUN_WAIT_TIMEOUT = 1.minutes
         private val NODE_LISTING_POLL_DELAY = 500.milliseconds
+
+        /** Max time a failure the node tells of holds back its next events, as a send can wait long behind its work. */
+        private val NODE_SEND_END_TIMEOUT = 10.seconds
 
         /**
          * How long before the last complete listing began a send counts as new to the next one, as another phone's

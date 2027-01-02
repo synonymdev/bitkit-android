@@ -8602,6 +8602,38 @@ class SparkRepoTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a spark failure shows as pending while the node may have paid the invoice since`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkUncertainSends = setOf("hash"))), clock)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.listPayments())
+            .thenReturn(listOf(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
+        var row: LightningActivity? = null
+        whenever { activityRepo.getActivity(eq("hash"), any()) }.doSuspendableAnswer {
+            Result.success(row?.let { Activity.Lightning(it) })
+        }
+        whenever { activityRepo.upsertActivity(any()) }.doSuspendableAnswer {
+            row = (it.getArgument<Activity>(0) as Activity.Lightning).v1
+            Result.success(Unit)
+        }
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.PENDING, row?.status, "No row yet")
+
+        row = storedSend(PaymentState.FAILED)
+        createSut(store).start(0).getOrThrow()
+        assertEquals(storedSend(PaymentState.PENDING), row, "Saved as failed before the node got it")
+
+        whenever { contactResolver.hasOpenNodePayment("hash") }.thenReturn(true)
+        store.removeLdkUncertainSend("hash")
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.PENDING, row?.status, "A contact payment without an end")
+
+        whenever { contactResolver.hasOpenNodePayment("hash") }.thenReturn(false)
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.FAILED, row?.status)
+    }
+
+    @Test
     fun `a spark retry in the clock margin of an earlier failure fails its own row in place at expiry`() = test {
         val (_, events, store) = startRetryInMarginOfEarlierFailure()
         val retryRow = storedSend(PaymentState.PENDING)

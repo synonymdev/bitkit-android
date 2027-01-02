@@ -34,6 +34,9 @@ class PrivatePaykitContactResolver @Inject constructor(
     /** See [PaykitWalletRequests.paymentsMadeAgain]. */
     suspend fun paymentsMadeAgain(): Map<String, PaykitMethodAttempt> = requests.get().paymentsMadeAgain()
 
+    /** See [PaykitWalletRequests.hasOpenNodePayment]. */
+    suspend fun hasOpenNodePayment(paymentHash: String): Boolean = requests.get().hasOpenNodePayment(paymentHash)
+
     /** Whether this wallet gave [address] to a contact, with a request or otherwise, so it is one of its own. */
     suspend fun isGivenAddress(address: String): Boolean = withContext(ioDispatcher) {
         addressReservationRepo.get().contacts(forAddresses = listOf(address)).isNotEmpty() ||
