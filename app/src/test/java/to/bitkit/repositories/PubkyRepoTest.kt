@@ -9155,7 +9155,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         inUse.complete(true)
 
-        assertTrue(wait.await())
+        assertEquals(ContactsAvailability.Available, wait.await())
         verify(paykitWalletService).launchStart()
     }
 
@@ -9167,7 +9167,7 @@ class PubkyRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertTrue(wait.isCompleted)
-        assertFalse(wait.await())
+        assertEquals(ContactsAvailability.Unavailable, wait.await())
         verify(paykitWalletService).launchStart()
     }
 
@@ -9176,7 +9176,7 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.awaitInUseUnlessLeft(0)).thenReturn(false)
 
-        assertFalse(sut.awaitContactsAvailable(waitsForUseSince = 0))
+        assertEquals(ContactsAvailability.AppLeft, sut.awaitContactsAvailable(waitsForUseSince = 0))
 
         verify(paykitWalletService, never()).launchStart()
     }
@@ -9191,7 +9191,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         sut.wipeLocalState()
 
-        assertFalse(wait.await())
+        assertEquals(ContactsAvailability.Unavailable, wait.await())
         verify(paykitWalletService, never()).launchStart()
     }
 
@@ -9204,7 +9204,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         authenticateForTesting(publicKey = VALID_CONTACT_KEY_A)
 
-        assertFalse(wait.await())
+        assertEquals(ContactsAvailability.Unavailable, wait.await())
     }
 
     @Test

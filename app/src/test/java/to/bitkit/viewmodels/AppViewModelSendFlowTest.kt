@@ -194,6 +194,7 @@ import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.BlocktankState
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
+import to.bitkit.repositories.ContactsAvailability
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.EarlierSend
@@ -3218,7 +3219,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     private class ContactsWait {
-        val opening = CompletableDeferred<Boolean>()
+        val opening = CompletableDeferred<ContactsAvailability>()
         var calls = 0
         var cancelled = 0
 
@@ -3260,7 +3261,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             runCurrent()
             expectNoEvents()
             contacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
-            wallet.opening.complete(true)
+            wallet.opening.complete(ContactsAvailability.Available)
             advanceUntilIdle()
             assertEquals(MainScreenEffect.Navigate(Routes.ContactDetail(testPublicKey)), awaitItem())
             expectNoEvents()
@@ -3284,7 +3285,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             wipeState.value = WipeState.Running
             runCurrent()
             assertEquals(1, wallet.cancelled)
-            wallet.opening.complete(true)
+            wallet.opening.complete(ContactsAvailability.Available)
             advanceUntilIdle()
             expectNoEvents()
         }
@@ -3307,7 +3308,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             isRecoveryMode.value = true
             runCurrent()
             assertEquals(1, wallet.cancelled)
-            wallet.opening.complete(true)
+            wallet.opening.complete(ContactsAvailability.Available)
             advanceUntilIdle()
             expectNoEvents()
         }
@@ -3332,7 +3333,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(1, wallet.cancelled)
             assertEquals(1, wallet.calls)
             contacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
-            wallet.opening.complete(true)
+            wallet.opening.complete(ContactsAvailability.Available)
             runCurrent()
             expectNoEvents()
             sut.setIsAuthenticated(true)
@@ -3360,7 +3361,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             contacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
             wallet.onCancelled = {
                 wallet.onCancelled = {}
-                wallet.opening.complete(true)
+                wallet.opening.complete(ContactsAvailability.Available)
                 sut.setIsAuthenticated(true)
             }
             sut.setIsAuthenticated(false)
@@ -3415,7 +3416,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubClosedContactsWallet()
         var timesLeft = 0
         whenever(pubkyRepo.timesAppWasLeft).thenAnswer { timesLeft }
-        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(true)
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(ContactsAvailability.Available)
         val contacts = MutableStateFlow(listOf(PubkyProfile.placeholder(testPublicKey)))
         whenever(pubkyRepo.contacts).thenReturn(contacts)
         advanceUntilIdle()
@@ -3522,10 +3523,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private suspend fun TestScope.checkLinkTappedToReturn(isQueuedFirst: Boolean) {
         val wallet = stubClosedContactsWallet()
         // The first tap's wait ends without the wallet, as the app was left.
-        wallet.opening.complete(false)
+        wallet.opening.complete(ContactsAvailability.AppLeft)
         var timesLeft = 0
         whenever(pubkyRepo.timesAppWasLeft).thenAnswer { timesLeft }
-        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(true)
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(ContactsAvailability.Available)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(PubkyProfile.placeholder(testPublicKey))))
         whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
         whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
@@ -3559,7 +3560,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val wallet = stubClosedContactsWallet()
         var timesLeft = 0
         whenever(pubkyRepo.timesAppWasLeft).thenAnswer { timesLeft }
-        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(true)
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(ContactsAvailability.Available)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(PubkyProfile.placeholder(testPublicKey))))
         whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
         whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
@@ -3572,7 +3573,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             runCurrent()
             assertEquals(1, wallet.calls)
             timesLeft = 1
-            wallet.opening.complete(false)
+            wallet.opening.complete(ContactsAvailability.AppLeft)
             advanceUntilIdle()
             expectNoEvents()
             verify(toastManager, never()).enqueue(any())
@@ -3583,7 +3584,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             verify(toastManager, never()).enqueue(any())
 
             // A wait that fails with the app open still tells so.
-            whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(false)
+            whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1))
+                .thenReturn(ContactsAvailability.Unavailable)
             sut.handleDeeplinkIntent(link)
             advanceUntilIdle()
             expectNoEvents()
@@ -3606,12 +3608,64 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(1, wallet.calls)
             whenever(pubkyRepo.timesAppWasLeft).thenReturn(1)
             whenever(paykitWalletService.isInUse).thenReturn(true)
-            wallet.opening.complete(false)
+            wallet.opening.complete(ContactsAvailability.Unavailable)
             advanceUntilIdle()
             expectNoEvents()
         }
         verify(toastManager).enqueue(check { assertEquals("Decoding Error", it.title) })
         verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link whose wait ended as the app was left shows no error once back, and the invoice opens`() = test {
+        checkReturnAfterFailedWait {
+            whenever(paykitWalletService.isInUse).thenReturn(true)
+            it.opening.complete(ContactsAvailability.AppLeft)
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `a contact link whose wait failed while away shows no error when the user returns during the check`() = test {
+        checkReturnAfterFailedWait {
+            val checked = CompletableDeferred<Unit>()
+            whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer {
+                checked.await()
+                false
+            }
+            it.opening.complete(ContactsAvailability.Unavailable)
+            runCurrent()
+            whenever(paykitWalletService.isInUse).thenReturn(true)
+            checked.complete(Unit)
+        }
+    }
+
+    /** Resumes a link after the unlock with an invoice queued behind it; [endWait] ends its wait after a leave. */
+    private suspend fun TestScope.checkReturnAfterFailedWait(endWait: suspend (ContactsWait) -> Unit) {
+        val bolt11 = "lnbcrt1queuedbehindleftlink"
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        val wallet = stubClosedContactsWallet()
+        whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
+        whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            runCurrent()
+            assertEquals(1, wallet.calls)
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "lightning:$bolt11".toUri()))
+            runCurrent()
+            whenever(pubkyRepo.timesAppWasLeft).thenReturn(1)
+            endWait(wallet)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(toastManager, never()).enqueue(any())
+        verify(coreService).decode(bolt11)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
     }
 
     @Test
@@ -3688,6 +3742,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             expectNoEvents()
         }
         verify(coreService).decode(bolt11)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
     }
 
     @Test
@@ -3745,6 +3800,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             expectNoEvents()
         }
         verify(coreService).decode(bolt11)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
     }
 
     @Test
@@ -3752,7 +3808,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1queuedbehindfailure"
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
         val wallet = stubClosedContactsWallet()
-        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(true)
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(ContactsAvailability.Available)
         whenever(pubkyRepo.refreshContacts()).thenReturn(false)
         whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
         whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
@@ -8450,9 +8506,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         pubkyPublicKey.value = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
         whenever(pubkyRepo.contacts).thenReturn(contacts)
-        val open = CompletableDeferred<Boolean>()
+        val open = CompletableDeferred<ContactsAvailability>()
         whenever(pubkyRepo.keepsRingContacts()).thenReturn(false)
-        whenever(pubkyRepo.awaitContactsAvailable()).doSuspendableAnswer { open.await() }
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = null)).doSuspendableAnswer { open.await() }
         whenever(pubkyRepo.awaitContactsRead()).thenReturn(Unit)
         whenever(pubkyRepo.refreshContacts()).thenReturn(true)
 
@@ -8462,7 +8518,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             expectNoEvents()
 
             contacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
-            open.complete(true)
+            open.complete(ContactsAvailability.Available)
             awaitContactScanDismissed()
             assertEquals(MainScreenEffect.Navigate(Routes.ContactDetail(testPublicKey)), awaitItem())
         }

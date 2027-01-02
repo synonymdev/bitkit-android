@@ -205,6 +205,7 @@ import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
+import to.bitkit.repositories.ContactsAvailability
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.EarlierSend
 import to.bitkit.repositories.HealthRepo
@@ -3145,6 +3146,7 @@ class AppViewModel @Inject constructor(
 
         if (!PubkyAuthRequest.isSignupUrl(data) || PubkyAuthRequest.isGrantSignupUrl(data)) {
             if (!isContactLink && !showPubkyAuthWaitToastIfRestoring(scan.walletGeneration)) return false
+            var hasAppLeftEndedWait = false
             val timeout = if (isContactLink) PubkyService.AUTHORIZATION_TIMEOUT else PUBKY_AUTH_DEEPLINK_TIMEOUT
             // Locked before the wait starts: it waits for the unlock instead, so nothing waits behind the lock.
             if (deferContactLink()) return false
@@ -3154,7 +3156,9 @@ class AppViewModel @Inject constructor(
                 waitedSignIn = waitedSignIn ?: pubkyRepo.currentSignIn()
                 onSignIn(waitedSignIn)
                 val key = PubkyContactLink.publicKey(uri)
-                awaitContactDataForDeeplink(isContactLink, key, waitsForUseSince = scan.timesAppWasLeft)
+                awaitContactDataForDeeplink(isContactLink, key, waitsForUseSince = scan.timesAppWasLeft) {
+                    hasAppLeftEndedWait = true
+                }
             } ?: false
             // The user signed out or switched identity meanwhile, even once the wait ended: the link was for the
             // identity that left.
@@ -3173,7 +3177,8 @@ class AppViewModel @Inject constructor(
                     showPubkyIdentityUnavailableToast(scan.walletGeneration)
                     return false
                 }
-                showContactLinkError(scan, waitedSignIn)
+                // The link is opened again by tapping it, also when the user is back by now.
+                if (!hasAppLeftEndedWait) showContactLinkError(scan, waitedSignIn)
                 return false
             }
         }
@@ -3187,11 +3192,10 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun showContactLinkError(scan: DeferredScan, signIn: PubkySignIn?) {
+        // The wait failed while the user is away from the app: the link is opened again by tapping it. Once back, the
+        // wallet is in use again, and a failure is told. Read before the check below, as the user can return during it.
+        if (scan.timesAppWasLeft != pubkyRepo.timesAppWasLeft && !paykitWalletService.isInUse) return
         actIfCurrent(scan.walletGeneration) {
-            // The user is away from the app, which ended the wait: the link is opened again by tapping it. Once back,
-            // the wallet is in use again, and a failure is told.
-            val wasAppLeft = scan.timesAppWasLeft != pubkyRepo.timesAppWasLeft
-            if (wasAppLeft && !paykitWalletService.isInUse) return@actIfCurrent
             // A sign-in restored during the wait is no other one.
             if (isContactLinkSuperseded()) return@actIfCurrent
             if (signIn != null && !pubkyRepo.isCurrent(signIn)) return@actIfCurrent
@@ -3238,6 +3242,7 @@ class AppViewModel @Inject constructor(
         isContactLink: Boolean,
         key: String?,
         waitsForUseSince: Int? = null,
+        onAppLeft: () -> Unit = {},
     ): Boolean {
         if (!isContactLink || pubkyRepo.publicKey.value == null || !arePaykitPaymentsOn()) return true
         // The user's own key opens the profile, which needs no contacts: a closed or offline wallet never stops it.
@@ -3247,7 +3252,9 @@ class AppViewModel @Inject constructor(
         // The contacts Bitkit keeps itself need no wallet.
         if (pubkyRepo.keepsRingContacts()) return pubkyRepo.refreshContacts()
         // On a cold start the link arrives before the wallet opens after the node; the link's timeout bounds this.
-        if (!awaitContactsAvailable(waitsForUseSince)) return false
+        val availability = awaitContactsAvailable(waitsForUseSince)
+        if (availability == ContactsAvailability.AppLeft) onAppLeft()
+        if (availability != ContactsAvailability.Available) return false
         // Ring contacts kept for the identity move onto the open wallet first, so a saved one opens as a contact.
         pubkyRepo.awaitContactsRead()
         return pubkyRepo.refreshContacts()
@@ -3255,8 +3262,8 @@ class AppViewModel @Inject constructor(
 
     // Only a link waits until the wallet may be open. It gives up in recovery, behind the wipe gate, or once the app
     // locks, as the link then waits for the unlock.
-    private suspend fun awaitContactsAvailable(waitsForUseSince: Int?): Boolean {
-        if (waitsForUseSince == null) return pubkyRepo.awaitContactsAvailable()
+    private suspend fun awaitContactsAvailable(waitsForUseSince: Int?): ContactsAvailability {
+        if (waitsForUseSince == null) return pubkyRepo.awaitContactsAvailable(waitsForUseSince = null)
         return merge(
             flow { emit(pubkyRepo.awaitContactsAvailable(waitsForUseSince)) },
             combine(
@@ -3265,7 +3272,7 @@ class AppViewModel @Inject constructor(
                 _isAuthenticated,
             ) { isRecovery, wipe, isUnlocked -> isRecovery || wipe.isGateUp || !isUnlocked }
                 .filter { it }
-                .map { false },
+                .map { ContactsAvailability.Unavailable },
         ).first()
     }
 

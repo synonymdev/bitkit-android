@@ -305,6 +305,9 @@ private class RestoreBase(
     val copy: PubkyProfileData? = null,
 )
 
+/** How the wait for the Paykit wallet with the contacts ended; [AppLeft] before the wallet could be in use. */
+enum class ContactsAvailability { Available, Unavailable, AppLeft }
+
 /** Whether a Pubky identity is ready to use once restores already under way have finished. */
 enum class PubkyIdentityReadiness {
     /** A session is active. */
@@ -3747,28 +3750,34 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and
-     * waits while the start runs, in the service's scope, so a caller that stops leaves it running. False at once
-     * while Bitkit keeps the contacts itself, see [keepsRingContacts]; false too when the start ends without opening
+     * waits while the start runs, in the service's scope, so a caller that stops leaves it running. Unavailable
+     * at once while Bitkit keeps the contacts itself, see [keepsRingContacts], and when the start ends without opening
      * it, or the identity changes. A start before the wallet may be open ends at once: with [waitsForUseSince] it first
      * waits until it may, which the caller bounds, unless the app is left after it read that from [timesAppWasLeft].
      */
-    suspend fun awaitContactsAvailable(waitsForUseSince: Int? = null): Boolean {
+    suspend fun awaitContactsAvailable(waitsForUseSince: Int?): ContactsAvailability {
         awaitInitialization()
-        val owner = _signIn.value ?: return false
-        if (isWalletOpen()) return true
-        if (keepsRingContacts()) return false
+        val owner = _signIn.value ?: return ContactsAvailability.Unavailable
+        if (isWalletOpen()) return ContactsAvailability.Available
+        if (keepsRingContacts()) return ContactsAvailability.Unavailable
         if (waitsForUseSince != null) {
-            val isUsed = merge(
+            val isUsed = merge<Boolean?>(
                 flow { emit(paykitWalletService.awaitInUseUnlessLeft(waitsForUseSince)) },
-                _signIn.filter { it != owner }.map { false },
+                _signIn.filter { it != owner }.map { null },
             ).first()
-            if (!isUsed || _signIn.value != owner) return false
+            if (isUsed == null || _signIn.value != owner) return ContactsAvailability.Unavailable
+            if (!isUsed) return ContactsAvailability.AppLeft
         }
         // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
         // wallet open, or opening, ends without opening another.
         paykitWalletService.launchStart().join()
-        return isWalletOpen() && _signIn.value == owner
+        val isAvailable = isWalletOpen() && _signIn.value == owner
+        return if (isAvailable) ContactsAvailability.Available else ContactsAvailability.Unavailable
     }
+
+    /** Readies the wallet as above, without first waiting until it may be open. */
+    suspend fun awaitContactsAvailable(): Boolean =
+        awaitContactsAvailable(waitsForUseSince = null) == ContactsAvailability.Available
 
     suspend fun refreshContacts(): Boolean {
         val signIn = currentSignIn() ?: return false
