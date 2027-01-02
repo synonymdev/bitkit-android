@@ -3085,13 +3085,19 @@ class AppViewModel @Inject constructor(
     /**
      * Whether a contact of this scan may no longer open, so the same one read again as [newer] is a new scan: a
      * receipt came after it, the sign-in its link was for has ended, the link is read again under one this scan
-     * doesn't have, or the app was left since its link came in. After that alone it takes no other scan's place in the
-     * queue.
+     * doesn't have, or the app was left since its link came in. A receipt or leaving the app alone never has a link
+     * take the place of another scan in the queue.
      */
-    private fun ScheduledScan.noLongerOpensContact(newer: DeferredScan) =
-        receiptAtStart != newer.receiptAtStart || linkSignIn?.let { pubkyRepo.isCurrent(it) } == false ||
-            newer.linkSignIn != null && newer.linkSignIn != linkSignIn ||
-            waitsForUseSince != null && waitsForUseSince != newer.timesAppWasLeft && !isOtherThanContactQueued()
+    private fun ScheduledScan.noLongerOpensContact(newer: DeferredScan): Boolean {
+        val hasOtherSignIn = linkSignIn?.let { pubkyRepo.isCurrent(it) } == false ||
+            newer.linkSignIn != null && newer.linkSignIn != linkSignIn
+        val isLink = waitsForUseSince != null
+        val keepsQueue = isLink && isOtherThanContactQueued()
+        // Only a scan that must complete has the newer one queued. It still opens its link after a receipt.
+        val isStoppedByReceipt = receiptAtStart != newer.receiptAtStart && !(keepsQueue && mustComplete)
+        val wasAppLeft = isLink && waitsForUseSince != newer.timesAppWasLeft
+        return hasOtherSignIn || isStoppedByReceipt || wasAppLeft && !keepsQueue
+    }
 
     private fun isOtherThanContactQueued() = synchronized(deferredScanLock) {
         listOfNotNull(deferredScan, scanAfterPubkyAuth).any { !it.opensContact() }
@@ -3205,8 +3211,10 @@ class AppViewModel @Inject constructor(
 
     private suspend fun showContactLinkError(scan: DeferredScan, signIn: PubkySignIn?) {
         actIfCurrent(scan.walletGeneration) {
-            // The user left the app, which ends the wait: the link is opened again by tapping it.
-            if (scan.timesAppWasLeft != pubkyRepo.timesAppWasLeft) return@actIfCurrent
+            // The user is away from the app, which ended the wait: the link is opened again by tapping it. Once back,
+            // the wallet is in use again, and a failure is told.
+            val wasAppLeft = scan.timesAppWasLeft != pubkyRepo.timesAppWasLeft
+            if (wasAppLeft && !paykitWalletService.isInUse) return@actIfCurrent
             // A sign-in restored during the wait is no other one.
             if (!_isAuthenticated.value || hasDeferredScan()) return@actIfCurrent
             if (signIn != null && !pubkyRepo.isCurrent(signIn)) return@actIfCurrent

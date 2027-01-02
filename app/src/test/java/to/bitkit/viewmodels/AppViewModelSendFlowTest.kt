@@ -3593,6 +3593,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact link whose wait fails once the user is back in the app shows one error`() = test {
+        val wallet = stubClosedContactsWallet()
+        whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
+        whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+            runCurrent()
+            assertEquals(1, wallet.calls)
+            whenever(pubkyRepo.timesAppWasLeft).thenReturn(1)
+            whenever(paykitWalletService.isInUse).thenReturn(true)
+            wallet.opening.complete(false)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(toastManager).enqueue(check { assertEquals("Decoding Error", it.title) })
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
     fun `a contact link tapped while locked and again after the unlock opens once`() = test {
         enablePaykitUi()
         var timesLeft = 0
@@ -3628,6 +3650,54 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `a contact link tapped again after leaving the app keeps the invoice queued behind it`() = test {
+        checkRepeatKeepsQueuedInvoice { whenever(pubkyRepo.timesAppWasLeft).thenReturn(1) }
+    }
+
+    @Test
+    fun `a contact link tapped again after a receipt keeps the invoice queued behind it`() = test {
+        checkRepeatKeepsQueuedInvoice { showAndCloseReceipt() }
+    }
+
+    @Test
+    fun `a contact link tapped again after a receipt opens before an invoice opened while locked`() = test {
+        val bolt11 = "lnbcrt1openedwhilelocked"
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        enablePaykitUi()
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            verify(pubkyRepo).awaitInitialization()
+            sut.setIsAuthenticated(false)
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "lightning:$bolt11".toUri()))
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            showAndCloseReceipt()
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            initialized.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.AddContact(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(coreService).decode(bolt11)
+    }
+
+    private suspend fun showAndCloseReceipt() {
+        val receipt = contactScanReceipt()
+        sut.showTransactionSheet(receipt).join()
+        assertEquals(receipt, sut.transactionSheet.value)
+        sut.hideNewTransactionSheet()
+    }
+
+    private suspend fun TestScope.checkRepeatKeepsQueuedInvoice(beforeRepeat: suspend () -> Unit) {
         val bolt11 = "lnbcrt1queuedbehindcontact"
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
         val initialized = holdLinkFromBeforeUnlock()
@@ -3636,7 +3706,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.mainScreenEffect.test {
             sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "lightning:$bolt11".toUri()))
             runCurrent()
-            whenever(pubkyRepo.timesAppWasLeft).thenReturn(1)
+            beforeRepeat()
             sut.handleDeeplinkIntent(link)
             runCurrent()
             expectNoEvents()
