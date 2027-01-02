@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -4950,6 +4951,61 @@ class LightningRepoTest : BaseUnitTest() {
 
         sut.earlierSend("other", "other")
         assertTrue(repoWith(store).isNodeSendOpen("h"), "Sent again on another phone")
+    }
+
+    @Test
+    fun `an older list read as pending doesn't end that a newer send may be out`() = test {
+        val kept = AppCacheData(
+            ldkSendHashesSeeded = true,
+            ldkSendHashes = listOf("h"),
+            ldkFailedSends = setOf("h"),
+        )
+        val (store) = startWithKeptSends(CacheStore(InMemoryDataStore(kept)))
+        val older = stubOlderListing(nodeSend("h", PaymentStatus.FAILED))
+        val first = launch { sut.earlierSend("first", "first") }
+        runCurrent()
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
+            .doSuspendableAnswer { throw LdkError(NodeException.PersistenceFailed("sent, not saved")) }
+        assertTrue(sut.payInvoice("h").isFailure)
+        val second = launch { sut.earlierSend("second", "second") }
+        runCurrent()
+
+        older.complete(listOf(nodeSend("h", PaymentStatus.PENDING)))
+        joinAll(first, second)
+
+        assertEquals(EarlierSend.Pending("h"), sut.earlierSend("h", "h").getOrThrow())
+        assertTrue(repoWith(store).isNodeSendOpen("h"), "Restarted")
+    }
+
+    @Test
+    fun `an older list read as pending doesn't bring back a send a newer one showed as failed`() = test {
+        val kept = AppCacheData(ldkSendHashesSeeded = true, ldkSendHashes = listOf("h"))
+        val (store, tell) = startWithKeptSends(CacheStore(InMemoryDataStore(kept)))
+        val failed = nodeSend("h", PaymentStatus.FAILED)
+        val older = stubOlderListing(failed)
+        val first = launch { sut.earlierSend("first", "first") }
+        runCurrent()
+        whenever(lightningService.sentPayment("h")).thenReturn(failed)
+        tell(nodeFailure("h"))
+        runCurrent()
+        val second = launch { sut.earlierSend("second", "second") }
+        runCurrent()
+
+        older.complete(listOf(nodeSend("h", PaymentStatus.PENDING, updatedAt = Clock.System.now().epochSeconds)))
+        joinAll(first, second)
+
+        assertFalse(sut.isNodeSendOpen("h"))
+        assertFalse(repoWith(store).isNodeSendOpen("h"), "Restarted")
+    }
+
+    /** Has the next list of the node's payments wait for the returned one, and those after it show [newer]. */
+    private suspend fun stubOlderListing(newer: PaymentDetails): CompletableDeferred<List<PaymentDetails>> {
+        val older = CompletableDeferred<List<PaymentDetails>>()
+        var lists = 0
+        whenever(lightningService.listPayments()).doSuspendableAnswer {
+            if (lists++ == 0) older.await() else listOf(newer)
+        }
+        return older
     }
 
     @Test

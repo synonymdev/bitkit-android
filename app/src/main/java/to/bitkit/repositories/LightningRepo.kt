@@ -228,6 +228,9 @@ class LightningRepo @Inject constructor(
     private val ldkSendRecords = AtomicLong()
     private val ldkSendRecordedAt = ConcurrentHashMap<String, Long>()
 
+    /** Held while the node's payments are listed and its sends kept from them, so an older list never comes last. */
+    private val ldkSendListingMutex = Mutex()
+
     /** The rail holding each invoice's admitted sends and their count, by send key, guarded by itself. */
     private val admittedSends = HashMap<String, Pair<LightningRail, Int>>()
 
@@ -2936,7 +2939,7 @@ class LightningRepo @Inject constructor(
     }
 
     /** The node's payments after keeping its send hashes from them, or null while it can't list them. */
-    private suspend fun listPaymentsKeepingSendHashes(): List<PaymentDetails>? {
+    private suspend fun listPaymentsKeepingSendHashes(): List<PaymentDetails>? = ldkSendListingMutex.withLock {
         // Read after the records, as a send counts as in flight before it is recorded, so one of the two shows it.
         val recordsBefore = ldkSendRecords.get()
         val inFlightBefore = ldkSendsInFlight.keys.toSet()
@@ -2945,7 +2948,7 @@ class LightningRepo @Inject constructor(
         val wasWiping = isWiping
         val listedAt = nowMillis().milliseconds.inWholeSeconds
         val endedBefore = cacheStore.data.first().let { it.ldkFailedSends + it.ldkUncertainSends }
-        return listPaymentsOrNull()?.also {
+        listPaymentsOrNull()?.also {
             keepLdkSendHashes(it, listedAt, recordsBefore, inFlightBefore, endedBefore) {
                 !wasWiping && !isWiping && wipeCount.get() == wipesBefore
             }
