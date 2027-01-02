@@ -656,9 +656,11 @@ class SparkRepo @Inject constructor(
         // An ended exit forgets the balance kept before it: a cancel already showed it again.
         if (!isExiting) keptBeforeExit = null
         if (isCurrent && !reconnect) return@withContext Result.success(Unit)
+        val exit = exitRecord()
         _state.update {
             it.copy(
                 isExiting = isExiting,
+                balanceSats = SparkExitMath.balanceAfterExit(it.balanceSats, lastSyncedAt = null, exit),
                 isHeldForExit = false,
                 keptBalanceSats = it.keptBalanceSats.takeUnless { isExiting },
             )
@@ -986,6 +988,8 @@ class SparkRepo @Inject constructor(
     }
 
     private fun exitStore(walletIndex: Int) = SparkExitStore(File(Env.sparkExitRecordPath(walletIndex)))
+
+    private fun exitRecord(): SparkExitRecord? = runCatching { exitStore(walletIndex).load() }.getOrNull()
 
     fun canReceive(): Boolean = _state.value.isReady && !_state.value.isExiting
 
@@ -3509,18 +3513,19 @@ class SparkRepo @Inject constructor(
             .map { (withdrawal, _) -> withdrawal }.toImmutableList()
         clearWithdrawalMarkers(info.balanceSats, info.lastSyncedAt, info.lastSyncError, isUnreconciled)
         val isStale = withdrawalFailedAtSecs != null || info.lastSyncError != null
+        val exit = exitRecord()
         _state.update {
             if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update it
-            val balanceSats = balanceForState(it, info.balanceSats, isUnreconciled)
+            val readSats = balanceForState(it, info.balanceSats, isUnreconciled)
             it.copy(
                 // A refresh that read an SDK disconnected meanwhile leaves the readiness its reconnect set.
                 isReady = sparkService.isConnected || it.isReady,
                 hasReadState = it.hasReadState || !isUnreconciled,
                 hasReadSinceSync = !isUnreconciled && hadSynced && it.hasSynced,
                 isBalanceCurrent = isBalanceCurrent && syncBefore === expectedSync && goneOutputs.isEmpty(),
-                balanceSats = balanceSats,
+                balanceSats = SparkExitMath.balanceAfterExit(readSats, info.lastSyncedAt, exit),
                 // An exit moves the balance to savings, so a zero read during one keeps nothing.
-                keptBalanceSats = keptBalanceForState(it, balanceSats, isStale),
+                keptBalanceSats = keptBalanceForState(it, readSats, isStale),
                 pendingDepositSats = pending.sumOf { deposit -> deposit.amountSats },
                 deposits = (pending + claimed).toImmutableList(),
                 withdrawals = transfers,

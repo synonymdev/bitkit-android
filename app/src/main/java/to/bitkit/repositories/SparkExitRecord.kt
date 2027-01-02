@@ -191,6 +191,12 @@ data class SparkExitRecord(
     val fundingPaymentMissingSince: UInt? = null,
     /** The user cancelled the exit after funding had reached its address; the leftover sweep sends it back. */
     val isCancelled: Boolean = false,
+    /** When the exit ended: until Spark synced since, its balance can still hold the leaves the exit paid out. */
+    val endedAt: Long? = null,
+    /** Spark's `lastSyncedAt` as the exit ended, null when it couldn't be read. */
+    val sparkSyncedAt: ULong? = null,
+    /** The earlier exits Spark hadn't synced since when this one started. */
+    val earlierExits: List<EarlierExit> = emptyList(),
 ) {
     companion object {
         const val CURRENT_VERSION = 1
@@ -275,6 +281,9 @@ data class SparkExitRecord(
     )
 
     data class LostLeaf(val leafId: String, val valueSats: ULong)
+
+    /** What an exit this one followed took out of Spark, when it ended and when Spark's last sync then had begun. */
+    data class EarlierExit(val sats: ULong, val endedAt: Long, val sparkSyncedAt: ULong?)
 
     /** [sats] the user confirmed savings pays to the funding address, refused at a fee of [feeSats]. */
     data class SavingsRefusal(val sats: ULong, val feeSats: ULong)
@@ -861,6 +870,9 @@ object SparkExitJson {
             leafSats = read { leafSatsFromJson(o) }.orEmpty(),
             landedSweepTxid = read { o.stringOrNull("landedSweepTxid") },
             sweptLeftover = read { sweptLeftoverFromJson(o) }.orEmpty(),
+            endedAt = read { o.millisOrNull("endedAt") },
+            sparkSyncedAt = read { o.ulongOrNull("sparkSyncedAt") },
+            earlierExits = read { earlierExitsFromJson(o) }.orEmpty(),
         )
     }
 
@@ -1131,6 +1143,11 @@ object SparkExitJson {
         r.fundingPaymentSeenAtHeight?.let { put("fundingPaymentSeenAtHeight", it.toLong()) }
         r.fundingPaymentMissingSince?.let { put("fundingPaymentMissingSince", it.toLong()) }
         if (r.isCancelled) put("isCancelled", true)
+        r.endedAt?.let { put("endedAt", it) }
+        r.sparkSyncedAt?.let { put("sparkSyncedAt", it.toLong()) }
+        if (r.earlierExits.isNotEmpty()) {
+            put("earlierExits", buildJsonArray { r.earlierExits.forEach { add(toJson(it)) } })
+        }
         putSatsByTxid("earlierReceivedSats", r.earlierReceivedSats)
         putSatsByTxid("earlierExitSats", r.earlierExitSats)
         putSatsByTxid("earlierReturnedFundingSats", r.earlierReturnedFundingSats)
@@ -1249,6 +1266,9 @@ object SparkExitJson {
         fundingPaymentSeenAtHeight = o.ulongOrNull("fundingPaymentSeenAtHeight")?.toUInt(),
         fundingPaymentMissingSince = o.ulongOrNull("fundingPaymentMissingSince")?.toUInt(),
         isCancelled = o.booleanOrNull("isCancelled") ?: false,
+        endedAt = o.millisOrNull("endedAt"),
+        sparkSyncedAt = o.ulongOrNull("sparkSyncedAt"),
+        earlierExits = earlierExitsFromJson(o),
         earlierReceivedSats = o.objectOrNull("earlierReceivedSats")
             ?.mapValues { it.value.jsonPrimitive.content.toULong() }
             .orEmpty(),
@@ -1263,6 +1283,17 @@ object SparkExitJson {
 
     private fun leafSatsFromJson(o: JsonObject) =
         o.objectOrNull("leafSats")?.mapValues { it.value.jsonPrimitive.content.toULong() }.orEmpty()
+
+    private fun toJson(exit: SparkExitRecord.EarlierExit) = buildJsonObject {
+        put("sats", exit.sats.toLong())
+        put("endedAt", exit.endedAt)
+        exit.sparkSyncedAt?.let { put("sparkSyncedAt", it.toLong()) }
+    }
+
+    private fun earlierExitsFromJson(o: JsonObject) = o.arrayOrEmpty("earlierExits").map {
+        val e = it.jsonObject
+        SparkExitRecord.EarlierExit(e.ulong("sats"), e.ulong("endedAt").toLong(), e.ulongOrNull("sparkSyncedAt"))
+    }
 
     private fun sweptLeftoverFromJson(o: JsonObject) = o.arrayOrEmpty("sweptLeftover").map {
         val l = it.jsonObject

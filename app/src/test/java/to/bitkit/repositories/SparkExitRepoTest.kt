@@ -1890,6 +1890,23 @@ class SparkExitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a cancelled second exit stays for what spark still counts of the first`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(SparkExitFixtures.record(Phase.Done).copy(leafTotalSats = 90_000uL, endedAt = 4_000_000_000_000L))
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        sut.loadQuote().getOrThrow()
+        sut.start(fundFromSavings = false).getOrThrow()
+        sut.onAppBackgrounded()
+        assertEquals(listOf(90_000uL), assertNotNull(store.load()).earlierExits.map { it.sats })
+
+        assertEquals(SparkExitCancel.Cancelled, sut.cancel().getOrThrow())
+
+        assertEquals(listOf(90_000uL), assertNotNull(store.load()).earlierExits.map { it.sats })
+        assertEquals(false, sut.state.value.record?.isActive)
+    }
+
+    @Test
     fun `a second exit is refused while the first one's transfer can't be read`() = test {
         val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
         val ended = SparkExitFixtures.record(Phase.Done)

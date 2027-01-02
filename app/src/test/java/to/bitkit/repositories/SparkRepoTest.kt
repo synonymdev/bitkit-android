@@ -1772,6 +1772,35 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an ended exit's money stays out of spending until spark synced, also after a restart`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val endedAt = now
+        val lastSync = info(100_000uL).copy(lastSyncedAt = (endedAt - 1.hours).epochSeconds.toULong())
+        whenever { sparkService.getInfo() }.thenReturn(lastSync.copy(lastSyncError = SyncError.Network("offline")))
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        val exit = SparkExitFixtures.record(SparkExitRecord.Phase.Running)
+            .copy(leafTotalSats = 80_000uL, outsideSats = 20_000uL)
+        store.save(exit)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        assertEquals(100_000uL, sut.state.value.balanceSats)
+
+        store.save(exit.copy(phase = SparkExitRecord.Phase.Done, endedAt = endedAt.toEpochMilliseconds()))
+        sut.setExiting(false).getOrThrow()
+
+        assertEquals(20_000uL, sut.state.value.shownSpendingSats)
+        assertFalse(sut.state.value.canSend(20_001uL))
+        val restarted = createSut()
+        restarted.start(0).getOrThrow()
+        assertEquals(20_000uL, restarted.state.value.shownSpendingSats)
+
+        val synced = info(25_000uL).copy(lastSyncedAt = endedAt.epochSeconds.toULong() + 1uL)
+        whenever { sparkService.getInfo() }.thenReturn(synced)
+        restarted.refreshState().getOrThrow()
+        assertEquals(25_000uL, restarted.state.value.shownSpendingSats)
+    }
+
+    @Test
     fun `offers no withdrawal to a Paykit contact during an emergency exit`() = test {
         val sut = readySpark(balanceSats = 50_000uL)
         assertTrue(sut.canWithdraw(20_500uL))
