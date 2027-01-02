@@ -17123,6 +17123,47 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(LnurlParams.LnurlWithdraw(scan.data), sut.sendUiState.value.lnurl)
     }
 
+    @Test
+    fun `a withdrawal leaves a send opened during the scanner transition alone`() = test {
+        whenever(coreService.decode("lnurl1range"))
+            .thenReturn(withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL))
+        sut.setIsAuthenticated(true)
+        sut.showScannerSheet()
+        runCurrent()
+        sut.onScannerSheetResult("lnurl1range")
+        runCurrent()
+        verify(coreService, never()).decode(any())
+
+        openSendWith10kSats()
+        val session = sut.sendUiState.value.session
+        advanceUntilIdle()
+
+        verify(coreService).decode("lnurl1range")
+        assertEquals(Sheet.Send(SendRoute.Recipient), sut.currentSheet.value)
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        assertEquals(session, sut.sendUiState.value.session)
+    }
+
+    @Test
+    fun `an invoice still takes over a send opened during the scanner transition`() = test {
+        val bolt11 = "lnbcrt1gap"
+        whenever(coreService.decode(bolt11)).thenReturn(Scanner.Lightning(lightningInvoice(bolt11, 500u)))
+        whenever { lightningRepo.canSend(any()) }.thenReturn(true)
+        sut.setIsAuthenticated(true)
+        sut.showScannerSheet()
+        runCurrent()
+        sut.onScannerSheetResult(bolt11)
+        runCurrent()
+
+        openSendWith10kSats()
+        val session = sut.sendUiState.value.session
+        advanceUntilIdle()
+
+        assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
+        assertEquals(500uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.session > session)
+    }
+
     /** Unlocked first, as a scan behind the lock only waits for the unlock. */
     private fun TestScope.scanFromHome(data: String) {
         sut.setIsAuthenticated(true)

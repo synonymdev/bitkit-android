@@ -6280,7 +6280,11 @@ class AppViewModel @Inject constructor(
             if (handled || scanCrossedLock()) return@withContext
         }
 
-        if (!resetSendState(walletGeneration = walletGeneration)) return@withContext
+        // A sheet opened since the scan can be a new Send, which a withdrawal leaves as it is, so it's only emptied
+        // once the decoding shows another kind.
+        val resetsOnceDecoded = contactSource.visit != sheetVisit &&
+            !SamRockSetupRequest.isProtocolUrl(input) && !PubkyAuthRequest.isProtocolUrl(input)
+        if (!resetsOnceDecoded && !resetSendState(walletGeneration = walletGeneration)) return@withContext
 
         val session = sendSession
         // No Send began and no sheet opened since the scan
@@ -6333,6 +6337,11 @@ class AppViewModel @Inject constructor(
         currentCoroutineContext().ensureActive()
         if (!canPrepareSend(walletGeneration)) {
             return@withContext
+        }
+        if (resetsOnceDecoded) {
+            if (scan is Scanner.LnurlWithdraw || !resetSendState(walletGeneration = walletGeneration)) {
+                return@withContext
+            }
         }
         handleDecodedScan(scan, input, fromMainScanner, request.suppressQuickPay, walletGeneration, isCurrent)
     }
