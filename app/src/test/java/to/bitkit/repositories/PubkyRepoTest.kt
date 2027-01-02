@@ -2929,11 +2929,26 @@ class PubkyRepoTest : BaseUnitTest() {
             val saved = sut.saveProfile("Test", "", emptyList(), listOf("friend"), null, base)
 
             // With a revision the save only ever changes a profile that is still there.
-            assertEquals(revision != null, saved.isSuccess)
+            assertEquals(PubkyProfileDeletionOpenError.takeIf { revision == null }, saved.exceptionOrNull())
             verifyBlocking(pubkyService, times(if (revision == null) 0 else 1)) {
                 publishPubkyProfile(any(), anyOrNull(), any())
             }
             assertEquals(VALID_SELF_KEY.takeIf { revision == null }, deletedProfile.value)
+        }
+    }
+
+    @Test
+    fun `a profile whose copy alone is left after a failed deletion shows as gone from pubky app at once`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+
+        sut.isProfileOnPubkyApp.test {
+            assertTrue(awaitItem())
+
+            assertTrue(sut.deleteProfile().isFailure)
+
+            assertFalse(awaitItem())
+            assertEquals("Test", sut.profile.value?.name)
         }
     }
 

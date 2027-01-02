@@ -221,6 +221,9 @@ class PubkyProfileChangedError(cause: Throwable) : AppError("Profile changed in 
 class PubkyProfileTagsNotSavedError(val base: ProfileEditBase, cause: Throwable? = null) :
     AppError("Profile tags were not saved", cause = cause)
 
+/** A tag was not saved, as it would create the profile again that the user wanted deleted. */
+data object PubkyProfileDeletionOpenError : AppError("The profile's deletion is still open")
+
 private class PubkyProfileNotFoundError : AppError("Profile not found")
 
 private sealed interface DeletionMark {
@@ -451,8 +454,10 @@ class PubkyRepo @Inject constructor(
     private val profileSavesRunning = AtomicInteger(0)
 
     /** Revision of the loaded pubky.app profile, which a save must still match; null when none exists. */
-    @Volatile
-    private var ownProfileRevision: String? = null
+    private val ownProfileRevision = MutableStateFlow<String?>(null)
+
+    /** Whether the loaded profile is on pubky.app, rather than only Bitkit's copy of it. */
+    val isProfileOnPubkyApp: Flow<Boolean> = ownProfileRevision.map { it != null }.distinctUntilChanged()
 
     /** Whether the shown tags may omit tags from Bitkit's profile copy. */
     @Volatile
@@ -1841,7 +1846,7 @@ class PubkyRepo @Inject constructor(
             }.onSuccess { loaded ->
                 val installed = synchronized(profileStateLock) {
                     if (!isCurrentLoad()) return@synchronized false
-                    ownProfileRevision = loaded.revision
+                    ownProfileRevision.value = loaded.revision
                     tagsReadEpoch.incrementAndGet()
                     tagsUnavailable = loaded.tagsUnread
                     isCopyUnseen = loaded.isCopyUnseen
@@ -1864,7 +1869,7 @@ class PubkyRepo @Inject constructor(
                 if (it is PubkyProfileNotFoundError) {
                     val cleared = synchronized(profileStateLock) {
                         if (!isCurrentLoad()) return@synchronized false
-                        ownProfileRevision = null
+                        ownProfileRevision.value = null
                         tagsUnavailable = false
                         isCopyUnseen = false
                         tagsReadEpoch.incrementAndGet()
@@ -1967,7 +1972,7 @@ class PubkyRepo @Inject constructor(
                     }
                     val installed = synchronized(profileStateLock) {
                         if (!isCurrentLoad()) return@synchronized false
-                        ownProfileRevision = loaded.revision
+                        ownProfileRevision.value = loaded.revision
                         tagsReadEpoch.incrementAndGet()
                         tagsUnavailable = loaded.tagsUnread
                         isCopyUnseen = loaded.isCopyUnseen
@@ -2401,7 +2406,7 @@ class PubkyRepo @Inject constructor(
      * against that revision and fails once that sign-in has ended.
      */
     fun profileEditBase() = synchronized(profileStateLock) {
-        ProfileEditBase(_profile.value, ownProfileRevision, tagsUnavailable || isCopyUnseen, currentSignIn())
+        ProfileEditBase(_profile.value, ownProfileRevision.value, tagsUnavailable || isCopyUnseen, currentSignIn())
     }
 
     suspend fun saveProfile(
@@ -2452,7 +2457,7 @@ class PubkyRepo @Inject constructor(
                     // A session change while the save ran leaves the new session's revision alone.
                     synchronized(profileStateLock) {
                         if (isCurrent(signIn)) {
-                            ownProfileRevision = null
+                            ownProfileRevision.value = null
                             scope.launch { loadProfile() }
                         }
                     }
@@ -2892,7 +2897,7 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun deletePubkyAppProfile(signIn: PubkySignIn) {
         val publicKey = signIn.publicKey
-        val known = ownProfileRevision
+        val known = ownProfileRevision.value
         val revision = known ?: pubkyService.fetchPubkyProfileWithRevision(publicKey)?.revision ?: return
         requireCurrent(signIn)
         runSuspendCatching {
@@ -2903,7 +2908,7 @@ class PubkyRepo @Inject constructor(
             requireCurrent(signIn)
             if (current != null) withPubkyAppScope(signIn) { pubkyService.deletePubkyProfile(current, publicKey) }
         }
-        synchronized(profileStateLock) { if (isCurrent(signIn)) ownProfileRevision = null }
+        synchronized(profileStateLock) { if (isCurrent(signIn)) ownProfileRevision.value = null }
     }
 
     private suspend fun writeProfile(
@@ -3001,7 +3006,7 @@ class PubkyRepo @Inject constructor(
         signIn?.let { requireCurrent(it) }
         // Signing up has no sign-in yet: it installs the revision once signed in.
         synchronized(profileStateLock) {
-            if (signIn != null && isCurrent(signIn)) ownProfileRevision = snapshot.revision
+            if (signIn != null && isCurrent(signIn)) ownProfileRevision.value = snapshot.revision
         }
         // After a save whose tags failed, the next one counts as changing them, as they can be stored all the same.
         val unchangedTags = openedTags.takeIf { triedTags.isEmpty() }
@@ -3237,7 +3242,7 @@ class PubkyRepo @Inject constructor(
         val writes = profileWrites(publicKey)
         val missingCopy = writes.missingCopy
         val copyToCome = copyToCome(publicKey)
-        val seenRevision = synchronized(profileStateLock) { ownProfileRevision }
+        val seenRevision = synchronized(profileStateLock) { ownProfileRevision.value }
         var paykitRead = readCopyForLoad(publicKey)
         val fetched = readRetryingOnce(publicKey) { pubkyService.fetchPubkyProfileWithRevision(publicKey) }
         // The copy that was still to come can have failed to be written meanwhile, and another phone's can be there.
@@ -3468,7 +3473,7 @@ class PubkyRepo @Inject constructor(
     /** Run under [profileWrite]'s lock, which a deletion takes once it is recorded and holds until it ends. */
     private suspend fun requireDeletionKept(keepsDeletion: Boolean, publicKey: String) {
         if (!keepsDeletion) return
-        check(settingsStore.deletedPubkyProfile.first() != publicKey) { "The profile's deletion is still open" }
+        if (settingsStore.deletedPubkyProfile.first() == publicKey) throw PubkyProfileDeletionOpenError
     }
 
     private suspend fun <T> withPubkyAppScope(
@@ -5212,7 +5217,7 @@ class PubkyRepo @Inject constructor(
         profileWriteGeneration.incrementAndGet()
         isCopyUnseen = false
         if (profile == null) {
-            ownProfileRevision = null
+            ownProfileRevision.value = null
             tagsUnavailable = false
         } else {
             pendingProfileRetrySignIn.value = null
@@ -5226,7 +5231,7 @@ class PubkyRepo @Inject constructor(
         signIn: PubkySignIn? = null,
     ): Boolean = synchronized(profileStateLock) {
         if (signIn != null && !isCurrent(signIn)) return@synchronized false
-        ownProfileRevision = saved.revision
+        ownProfileRevision.value = saved.revision
         saved.tagsUnread?.let { unread ->
             // A completed copy write has the installed tags. A read alone must respect any newer load.
             val currentRead = saved.tagsReadEpoch == null || tagsReadEpoch.get() == saved.tagsReadEpoch
