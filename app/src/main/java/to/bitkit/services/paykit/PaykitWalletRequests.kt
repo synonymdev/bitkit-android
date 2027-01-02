@@ -4436,11 +4436,15 @@ class PaykitWalletRequests internal constructor(
 
     // A request's own address or invoice says who paid what, so its payment counts also when no proof of it comes.
     private suspend fun creditReceived(wallet: NativeWallet): Boolean {
-        val found = orderPayments.find(synchronized(ordersLock) { orders.load() })
+        val searched = synchronized(ordersLock) { orders.load() }
+        val found = orderPayments.find(searched)
         if (found.isEmpty()) return false
+        // Before the save, which can fail.
+        orderPayments.keepLooking(found.keys)
         return mutateOrders(wallet) { orders ->
             orders.map { order ->
-                val payment = found[order.id] ?: return@map order
+                // One that changed during the search, as by a payment recorded since, is looked up again instead.
+                val payment = found[order.id]?.takeIf { order in searched } ?: return@map order
                 order.copy(
                     status = PaykitSentRequest.Status.PAID,
                     paidWith = payment.rail,
