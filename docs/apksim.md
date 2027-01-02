@@ -42,6 +42,9 @@ brew install aglose/apksim/apksim
 apksim use 0.112.0      # pin the version this page was checked with
 ```
 
+When Homebrew already supplies that version, `apksim use` stores no pin, and a later `brew upgrade` changes what runs.
+Run `apksim --version` after an upgrade, and `apksim use 0.112.0` again if it changed.
+
 The first launch builds a startup cache in the background and downloads a 22 MB test app. App data, caches and wallets
 live in `~/Library/Application Support/apksim`, and pinned releases in `~/.apksim-versions`. `brew uninstall --zap apksim`
 removes all of it, wallets included.
@@ -75,10 +78,10 @@ With `--adb`, the commands in the Agent CLI section of `AGENTS.md` work unchange
 ```sh
 apk="$(ls app/build/outputs/bitkit/devDebug/bitkit-dev-debug-*-arm64-v8a.apk)"
 apksim --headless --adb 5601 --permissions grant --jvm -Djdk.tls.namedGroups=secp256r1,secp384r1 "$apk" &
+apksim_pid=$!
 export ANDROID_SERIAL=127.0.0.1:5601
 for _ in $(seq 60); do
   adb connect "$ANDROID_SERIAL" >/dev/null 2>&1
-apksim_pid=$!
   [ "$(adb get-state 2>/dev/null)" = device ] && break
   sleep 1
 done
@@ -97,15 +100,11 @@ option, so HTTPS calls fail in every instance it launches. It is still fine for 
 
 ```sh
 ./gradlew :app:assembleDevDebug :app:assembleDevDebugAndroidTest
-scripts="$(dirname "$(readlink -f "$(command -v apksim)")")/scripts"
-python3 "$scripts/instrument.py" \
+apksim instrument \
   app/build/outputs/apk/dev/debug/app-dev-arm64-v8a-debug.apk \
   app/build/outputs/apk/androidTest/dev/debug/app-dev-debug-androidTest.apk \
   --shards 4 --grant-permissions -e annotation to.bitkit.test.annotations.ComposeUi
 ```
-
-`instrument.py` comes from the Homebrew copy, so keep that on the pinned version too. `--apksim` splits its value on
-spaces, so do not pass it a path containing one.
 
 **A failure here is not a regression until the emulator shows it too.** On unmodified `master`, 82 of the 297 tests fail
 with four shards and 84 with one, while the same lane passes in CI. Almost all have one cause: `ClickDebouncer` in
