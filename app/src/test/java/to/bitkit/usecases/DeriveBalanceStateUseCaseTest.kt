@@ -617,7 +617,8 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             txHex = "0200000001" + "11".repeat(32) + "0000000000ffffffff" +
                 "01905f01000000000016" + script + "00000000",
         )
-        val sent = SparkExitRecord.BroadcastAttempt(1, "sweep", 1, 0, 1L, "accepted", isAccepted = true)
+        // A node took it, then refused it when it was sent again.
+        val sent = SparkExitRecord.BroadcastAttempt(1, "sweep", 2, 1, 1L, "rejected", isAccepted = false)
         sparkExitState.value = SparkExitState(
             record = SparkExitFixtures.record(SparkExitRecord.Phase.Running).copy(
                 transferId = "exit-1",
