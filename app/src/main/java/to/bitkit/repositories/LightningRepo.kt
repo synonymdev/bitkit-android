@@ -2612,11 +2612,12 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * The refusal of [recheck] in place of Spark's answer that it was told not to send. A pending answer stays, as
-     * then a repeat was refused, and the try before it may have gone out.
+     * The refusal of [recheck] in place of Spark's answer that it was told not to send. A paid or pending answer stays,
+     * as then a repeat was refused, and the try before it went out or may have.
      */
     private fun Result<PaymentId>.orRefusalOf(recheck: NodeRecheck): Result<PaymentId> {
-        val refusal = recheck.refusal?.takeIf { exceptionOrNull() !is PaymentPendingException } ?: return this
+        val refusal = recheck.refusal?.takeIf { isFailure && exceptionOrNull() !is PaymentPendingException }
+            ?: return this
         // The node has a send of it, so its caller settles from the node's payment.
         if (refusal is PaymentPendingException) recordSendRail(refusal.paymentHash, LightningRail.Ldk)
         return Result.failure(refusal)

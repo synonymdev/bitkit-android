@@ -4100,6 +4100,24 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark only send whose first try was paid stays paid once its repeat is refused`() = test {
+        holdNodeListing()
+        val store = launchWhileNodeStarts()
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            val authorize = it.getArgument<suspend () -> Boolean>(4)
+            check(authorize())
+            store.update { data -> data.copy(ldkSendHashesCompleteAt = null) }
+            check(!authorize())
+            Result.success("hash")
+        }
+
+        val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true }
+
+        assertEquals("hash", payment.getOrThrow())
+        assertTrue(sut.isSparkSend("hash"), "Spark's send must stay the one that settles it")
+    }
+
+    @Test
     fun `a paykit payment spark alone makes is told as not sent once the node may have paid its invoice`() = test {
         holdNodeListing()
         val store = launchWhileNodeStarts()
