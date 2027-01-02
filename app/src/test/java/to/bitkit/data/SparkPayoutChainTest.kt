@@ -56,6 +56,20 @@ class SparkPayoutChainTest : BaseUnitTest() {
         assertEquals(SPENDER, SparkPayoutChain(client).confirmedSpender("c0", 3u, SPENDER.uppercase()))
     }
 
+    @Test
+    fun `blocks added after the spend of a coin was read don't count as its confirmations`() = test {
+        var tip = TIP
+        val client = HttpClient(
+            MockEngine { request ->
+                if (request.url.toString().endsWith("/blocks/tip/height")) return@MockEngine respond("$tip")
+                tip++
+                respond(spentAt(TIP - 4))
+            },
+        )
+
+        assertNull(SparkPayoutChain(client).confirmedSpender("c0", 3u, OWN))
+    }
+
     private fun spentAt(height: Int) =
         """{"spent":true,"txid":"$SPENDER","status":{"confirmed":true,"block_height":$height}}"""
 }

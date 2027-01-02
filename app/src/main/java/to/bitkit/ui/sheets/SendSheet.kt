@@ -1201,6 +1201,11 @@ fun SendSheet(
                                 )
                             )
                         },
+                        onClose = if (route.isInvoicePending) {
+                            { appViewModel.hideSheet() }
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -1375,7 +1380,7 @@ enum class SendRetryRoute(val sendRoute: SendRoute) {
 }
 
 /** Whether an earlier payment of the invoice can still go through, which is told as pending and never as not sent. */
-private val SendRoute.Error.isInvoicePending: Boolean
+internal val SendRoute.Error.isInvoicePending: Boolean
     get() = failureType == PaykitPaymentFailure.INVOICE_PENDING.name
 
 internal fun SendRoute.Error.isFirstPaymentFailure(state: SendUiState): Boolean =

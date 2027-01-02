@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -21,7 +23,9 @@ import org.robolectric.annotation.Config
 import to.bitkit.R
 import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.ui.navigateTo
+import to.bitkit.ui.screens.wallets.send.SendErrorScreen
 import to.bitkit.ui.screens.wallets.send.collectConfirmResets
+import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import kotlin.test.assertEquals
@@ -504,5 +508,34 @@ class SendErrorNavigationTest {
         assertEquals(R.string.wallet__send_instant_failed, failed.failureTitle(single))
         assertEquals(R.string.subscriptions__first_payment_failed, failed.failureTitle(first))
         assertTrue(failed.isFirstPaymentFailure(first))
+        assertTrue(pending.isInvoicePending)
+        assertFalse(failed.isInvoicePending)
+    }
+
+    @Test
+    fun `an error there is nothing to try again for can only be closed`() {
+        var closed = 0
+        var onClose by mutableStateOf<(() -> Unit)?>(null)
+        composeRule.setContent {
+            AppThemeSurface {
+                SendErrorScreen(
+                    title = "title",
+                    message = "message",
+                    isRetrying = false,
+                    onRetry = {},
+                    onContactSupport = {},
+                    onClose = onClose,
+                )
+            }
+        }
+        composeRule.onNodeWithTag("Retry").assertExists()
+        composeRule.onNodeWithTag("Close").assertDoesNotExist()
+
+        composeRule.runOnUiThread { onClose = { closed++ } }
+
+        composeRule.onNodeWithTag("Retry").assertDoesNotExist()
+        composeRule.onNodeWithTag("Support").assertDoesNotExist()
+        composeRule.onNodeWithTag("Close").performClick()
+        composeRule.runOnIdle { assertEquals(1, closed) }
     }
 }
