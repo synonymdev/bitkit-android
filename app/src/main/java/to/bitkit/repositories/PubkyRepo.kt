@@ -2444,9 +2444,6 @@ class PubkyRepo @Inject constructor(
                     "No session available"
                 }
                 val pk = signIn.publicKey
-                val saveEpoch = profileSaveEpoch.get()
-                val readEpoch = tagsReadEpoch.get()
-                val deletion = profileDeletionGeneration(signIn)
                 val saved = runSuspendCatching {
                     writeProfile(
                         pk,
@@ -2475,16 +2472,19 @@ class PubkyRepo @Inject constructor(
                     throw PubkyProfileChangedError(it)
                 }
                 // A session change while the save ran leaves the new session's profile alone, and the save reports it.
-                if (!installSavedProfile(saved, signIn)) throw PubkyContactError.SignInChanged
-                val writeGeneration = profileWriteGeneration.get()
-                saved.laterCopy?.let {
-                    showCopyTags(it, signIn) {
-                        // A save moves its epoch on twice, so no other one ran since.
-                        profileSaveEpoch.get() == saveEpoch + 2 && tagsReadEpoch.get() == readEpoch &&
-                            profileWriteGeneration.get() == writeGeneration &&
+                // Read as the profile is installed, so only something newer shown since then counts.
+                val isAsSaved = synchronized(profileStateLock) {
+                    if (!installSavedProfile(saved, signIn)) throw PubkyContactError.SignInChanged
+                    val writeGeneration = profileWriteGeneration.get()
+                    val readEpoch = tagsReadEpoch.get()
+                    val deletion = profileDeletionGeneration(signIn)
+                    val isUnchanged = {
+                        profileWriteGeneration.get() == writeGeneration && tagsReadEpoch.get() == readEpoch &&
                             profileDeletionGeneration(signIn) == deletion
                     }
+                    isUnchanged
                 }
+                saved.laterCopy?.let { showCopyTags(it, signIn, isAsSaved) }
                 cacheMetadata(saved.profile) { isCurrent(signIn) }
                 notifyBackupStateChanged()
                 saved.tagError?.let { throw it }
