@@ -4827,6 +4827,11 @@ class LightningRepoTest : BaseUnitTest() {
         )
         for ((name, send) in sends) {
             val (store, tell) = startWithKeptSends()
+            whenever(lightningService.sentPayment("h")).thenReturn(null)
+            stubNodeSend {
+                whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
+                "h"
+            }
             send().getOrThrow()
             assertTrue(sut.isNodeSendOpen("H"), name)
             assertFalse(sut.isNodeSendOpen("other"), name)
@@ -4837,7 +4842,6 @@ class LightningRepoTest : BaseUnitTest() {
             assertFalse(sut.isNodeSendOpen("h"), "$name failed")
             assertFalse(repoWith(store).isNodeSendOpen("h"), "$name failed, restarted")
 
-            whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
             send().getOrThrow()
             assertTrue(sut.isNodeSendOpen("h"), "$name again")
             tell(nodeFailure("h"))
@@ -4875,17 +4879,16 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `a failure told as the node is given another send leaves that one open until it fails itself`() = test {
         val (store, tell) = startWithKeptSends()
-        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
         sut.payInvoice("h").getOrThrow()
+        var row = nodeSend("h", PaymentStatus.FAILED)
+        stubNodeSend {
+            row = nodeSend("h", PaymentStatus.PENDING)
+            "h"
+        }
         var looks = 0
         whenever(lightningService.sentPayment("h")).doSuspendableAnswer {
             // The retry goes out, and its call returns, before the first look at the failed one answers.
-            if (looks++ == 0) {
-                sut.payInvoice("h").getOrThrow()
-                nodeSend("h", PaymentStatus.FAILED)
-            } else {
-                nodeSend("h", PaymentStatus.PENDING)
-            }
+            if (looks++ == 0) row.also { sut.payInvoice("h").getOrThrow() } else row
         }
         tell(nodeFailure("h"))
         assertTrue(sut.isNodeSendOpen("h"), "Sent meanwhile")
@@ -5093,9 +5096,9 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.failedSendAt("h")).thenReturn(5L)
         stubNodeSend {
             isStorageFull = true
+            whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
             "h"
         }
-        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
         sut.payInvoice("h").getOrThrow()
         isStorageFull = false
         assertEquals(setOf("h"), sut.uncertainNodeSends())
@@ -5187,10 +5190,13 @@ class LightningRepoTest : BaseUnitTest() {
         val records = mapOf(null to true, PaymentStatus.FAILED to true, PaymentStatus.PENDING to false)
         for ((status, isUncertain) in records) {
             val (store) = startWithKeptSends()
-            whenever(lightningService.sentPayment("h")).thenReturn(status?.let { nodeSend("h", it) })
-            stubNodeSend { throw LdkError(NodeException.DuplicatePayment("still under way")) }
+            whenever(lightningService.sentPayment("h")).thenReturn(null)
+            stubNodeSend {
+                whenever(lightningService.sentPayment("h")).thenReturn(status?.let { nodeSend("h", it) })
+                throw LdkError(NodeException.DuplicatePayment("still under way"))
+            }
 
-            assertTrue(sut.payInvoice("h").isFailure)
+            assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull(), "$status")
 
             assertEquals(if (isUncertain) setOf("h") else emptySet(), store.data.first().ldkUncertainSends, "$status")
             assertTrue(sut.isNodeSendOpen("h"), "$status")
@@ -5200,17 +5206,64 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `a repeat the node refuses isn't held when the first one fails right after`() = test {
         val (store) = startWithKeptSends()
-        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
+        whenever(lightningService.failedSendAt("h")).thenReturn(null)
         stubNodeSend {
             whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED, updatedAt = 6))
             throw LdkError(NodeException.DuplicatePayment("still under way"))
         }
 
-        assertIs<NodeException.DuplicatePayment>(sut.payInvoice("h").exceptionOrNull()?.asNodeException())
+        // The node gets the first one on record after the look for it.
+        val error = sut.payInvoiceRecheckedAtSubmission("h", null, null) {
+            whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
+            true
+        }.exceptionOrNull()
         runCurrent()
 
+        assertIs<PaymentPendingException>(error)
+        assertIs<NodeException.DuplicatePayment>(error.asNodeException())
+        assertIs<Event.PaymentFailed>(sut.settledSparkSendEvent("h"), "Its caller settles it")
         assertEquals(emptySet(), store.data.first().ldkUncertainSends)
         assertFalse(sut.isNodeSendOpen("h"))
+    }
+
+    @Test
+    fun `an invoice the node has on record is sent again only once it failed`() = test {
+        startWithKeptSends()
+        var sends = 0
+        stubNodeSend { "h".also { sends++ } }
+
+        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
+        assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull())
+        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.SUCCEEDED))
+        assertEquals("h", sut.payInvoice("h").getOrThrow())
+        assertEquals(0, sends)
+
+        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED))
+        assertEquals("h", sut.payInvoice("h").getOrThrow())
+        assertEquals(1, sends)
+    }
+
+    @Test
+    fun `a hold another phone's backup brings while a send waits for the node stops that send`() = test {
+        val kept = InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true))
+        val (store) = startWithKeptSends(CacheStore(kept))
+        val merged = AppCacheData(
+            ldkSendHashesSeeded = true,
+            ldkSendHashes = listOf("h"),
+            ldkUncertainSends = setOf("h"),
+        )
+        var sends = 0
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            kept.updateData { merged }
+            // The node's queue wraps what the check throws.
+            runCatching { it.getArgument<suspend () -> Boolean>(4)() }.getOrElse { error -> throw AppError(error) }
+            "h".also { sends++ }
+        }
+
+        assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull())
+
+        assertEquals(0, sends)
+        assertEquals(merged, store.data.first())
     }
 
     @Test
@@ -5283,7 +5336,10 @@ class LightningRepoTest : BaseUnitTest() {
         val lookUp = CompletableDeferred<Unit>()
         var row = nodeSend("h", PaymentStatus.FAILED, updatedAt = 5)
         whenever(lightningService.failedSendAt("h")).thenReturn(5L)
-        whenever(lightningService.sentPayment("h")).doSuspendableAnswer { row.also { lookUp.await() } }
+        var looks = 0
+        whenever(lightningService.sentPayment("h")).doSuspendableAnswer {
+            row.also { if (looks++ == 0) lookUp.await() }
+        }
         stubNodeSend {
             row = nodeSend("h", PaymentStatus.PENDING, updatedAt = 6)
             "h"
@@ -5438,11 +5494,11 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `a node send that begins while spark is asked is open though neither rail told of one`() = test {
         startWithKeptSends()
-        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
         val answer = CompletableDeferred<EarlierSend?>()
         whenever(sparkRepo.earlierLightningSend("h", "h")).doSuspendableAnswer { answer.await() }
         val sent = CompletableDeferred<String>()
         stubNodeSend {
+            whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
             sent.await()
         }
         val asked = async { sut.earlierSend("h", "h") }
@@ -5486,10 +5542,11 @@ class LightningRepoTest : BaseUnitTest() {
                 }
             }
             startWithKeptSends(CacheStore(slow))
-            whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
+            whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED))
             assertFalse(sut.isNodeSendOpen("h"), "Returns: $returns, before")
             val sent = CompletableDeferred<String>()
             stubNodeSend {
+                whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
                 if (returns) "h" else sent.await()
             }
             onRead = {
@@ -5506,7 +5563,8 @@ class LightningRepoTest : BaseUnitTest() {
     fun `nothing waits for the look at a failed send, which marks nothing once the wallet was wiped`() = test {
         val (store, tell) = startWithKeptSends()
         val answer = CompletableDeferred<PaymentDetails>()
-        var looks = 0
+        // The first look is for an earlier send.
+        var looks = -1
         whenever(lightningService.failedSendAt("h")).thenReturn(0L)
         whenever(lightningService.sentPayment("h")).doSuspendableAnswer {
             if (looks++ == 0) answer.await() else nodeSend("h", PaymentStatus.FAILED)

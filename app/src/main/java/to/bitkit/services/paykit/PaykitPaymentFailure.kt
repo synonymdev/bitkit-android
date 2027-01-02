@@ -24,6 +24,9 @@ enum class PaykitPaymentFailure(
 ) {
     ALREADY_PAID(R.string.wallet__send_quickpay__already_paid),
 
+    /** An earlier payment of the invoice can still go through, so paying another way could pay twice. */
+    INVOICE_PENDING(R.string.hardware__send_payment_pending_text),
+
     /** Paid for another request or billing period, whose payee could not tell this payment from that one. */
     ADDRESS_ALREADY_PAID(R.string.wallet__payment_request_refused),
     REQUEST_EXPIRED(R.string.wallet__payment_request_expired),
