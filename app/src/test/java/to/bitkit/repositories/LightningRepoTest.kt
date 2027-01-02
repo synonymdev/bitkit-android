@@ -5271,7 +5271,7 @@ class LightningRepoTest : BaseUnitTest() {
             "h".also { sends++ }
         }
 
-        assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull())
+        assertTrue(assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull()).isUnsent)
 
         assertEquals(0, sends)
         assertEquals(merged, store.data.first())
