@@ -22,12 +22,12 @@ internal fun resolveAddContactValidation(
         return AddContactValidationResult.Empty
     }
 
-    if (PubkyPublicKeyFormat.matches(trimmedInput, ownPublicKey)) {
-        return AddContactValidationResult.OwnKey
-    }
-
     val normalizedKey = PubkyPublicKeyFormat.canonicalized(trimmedInput)
         ?: return AddContactValidationResult.InvalidKey
+
+    if (PubkyPublicKeyFormat.matches(normalizedKey, ownPublicKey)) {
+        return AddContactValidationResult.OwnKey
+    }
 
     if (contacts.any { PubkyPublicKeyFormat.matches(it.publicKey, normalizedKey) }) {
         return AddContactValidationResult.ExistingContact(normalizedKey)

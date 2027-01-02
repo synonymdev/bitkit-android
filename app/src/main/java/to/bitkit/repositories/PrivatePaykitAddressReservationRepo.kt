@@ -1060,7 +1060,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             ?: throw PrivatePaykitAddressReservationError.AddressReservationFailed
 
     private fun normalizedPublicKeyOrNull(publicKey: String): String? =
-        PubkyPublicKeyFormat.normalized(publicKey)
+        PubkyPublicKeyFormat.normalizedStored(publicKey)
 
     private fun redacted(publicKey: String): String =
         PubkyPublicKeyFormat.redacted(publicKey)

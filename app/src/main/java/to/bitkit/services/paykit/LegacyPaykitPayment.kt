@@ -127,7 +127,7 @@ internal fun LegacyPaykitBackup.hadSubscription(now: Instant): Boolean {
  */
 internal val LegacyPaykitReceipt.occasionKey: String
     get() = listOf(
-        PubkyPublicKeyFormat.normalized(counterparty).orEmpty(),
+        PubkyPublicKeyFormat.normalizedStored(counterparty).orEmpty(),
         paymentRequestId.orEmpty(),
         periodStartsAt.orEmpty(),
     ).joinToString("|")
@@ -174,7 +174,7 @@ private fun payment(
     kind: LegacyPaykitPayment.Kind,
     paidFor: String,
 ): LegacyPaykitPayment? {
-    val contact = PubkyPublicKeyFormat.canonicalized(counterparty)
+    val contact = PubkyPublicKeyFormat.canonicalizedStored(counterparty)
     val at = instant(time)
     if (contact == null || value == null || asset == null || at == null) return null
     val isMade = kind == LegacyPaykitPayment.Kind.PAID || kind == LegacyPaykitPayment.Kind.PENDING

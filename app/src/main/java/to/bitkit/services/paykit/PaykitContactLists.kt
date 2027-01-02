@@ -548,8 +548,12 @@ class PaykitContactLists internal constructor(
         return cancelledPublish || cancelledAllocation
     }
 
-    /** Whether a contact may still hold a list of [appId] that the end of a sign-in or a wipe has to withdraw. */
-    fun hasListsToWithdraw(appId: String?): Boolean = record().run { this.appId == appId && hasLists }
+    /**
+     * Whether a contact may still hold a list of [appId] that the end of a sign-in or a wipe has to withdraw. What was
+     * kept before the first pass names no app yet.
+     */
+    fun hasListsToWithdraw(appId: String?): Boolean =
+        record().run { (this.appId == null || this.appId == appId) && hasLists }
 
     /** Forgets every list without taking one back: each contact gets a new one once the wallet goes on here. */
     fun forgetAll() = change { it.copy(lists = emptyMap()) }

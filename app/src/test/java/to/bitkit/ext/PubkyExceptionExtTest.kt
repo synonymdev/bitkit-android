@@ -25,4 +25,19 @@ class PubkyExceptionExtTest {
         )
         for (error in others) assertFalse(error.isPubkySessionUnauthorized(), "$error")
     }
+
+    @Test
+    fun `a failed write counts as stored nothing once the homeserver refused it`() {
+        val refused = listOf("400 Bad Request", "423 Locked", "429 Too Many Requests", "499 Unknown", "507 Full")
+        for (status in refused) assertTrue(AppError(writeFailed(status)).isPubkyWriteNotSent(), status)
+        assertTrue(PubkyException.Transport("check Pubky session (request timeout)").isPubkyWriteNotSent())
+
+        val unclear = listOf("408 Request Timeout", "500 Server Error", "502 Bad Gateway", "503 Down", "504 Timeout")
+        for (status in unclear) assertFalse(AppError(writeFailed(status)).isPubkyWriteNotSent(), status)
+        assertFalse(PubkyException.WriteFailed("Request failed: connection reset").isPubkyWriteNotSent())
+        assertFalse(AppError("timeout").isPubkyWriteNotSent())
+    }
+
+    private fun writeFailed(status: String) =
+        PubkyException.WriteFailed("Request failed: Server responded with an error: $status - reason")
 }

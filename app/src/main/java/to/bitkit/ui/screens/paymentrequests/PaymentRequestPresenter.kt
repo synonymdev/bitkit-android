@@ -364,7 +364,7 @@ class PaymentRequestPresenter internal constructor(
                 if (generation != started || requested != null) return true
                 request.key in shown
             }
-            if (!isShown) {
+            if (!isShown && !isDismissed(request)) {
                 present(PaykitNextToOpen.Request(request, destinations))
                 return true
             }
@@ -568,9 +568,14 @@ class PaymentRequestPresenter internal constructor(
             if (generation != started || requested != key) return true
             requested = null
         }
-        next?.let(present)
+        val isGone = next is PaykitNextToOpen.Request && isDismissed(next.request)
+        (if (isGone) PaykitNextToOpen.Gone(null) else next)?.let(present)
         return next != null
     }
+
+    // Whether the user dismissed this period of a subscription, which can be after it was read. It is never due again.
+    private fun isDismissed(request: PaykitIncomingRequest) =
+        request.isDuePeriod && request.key in requests.dismissed.value
 
     private fun tappedPayment(
         key: String,
