@@ -243,6 +243,7 @@ import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.repositories.WithdrawalCannotArriveError
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.security.PinResult
 import to.bitkit.security.PinVerifier
@@ -842,6 +843,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         whenever(lightningRepo.nodeEvents).thenReturn(nodeEventUpdates.map { it.event })
         whenever { lightningRepo.canStillPay(any(), any()) }.thenReturn(false)
+        whenever { lightningRepo.awaitCanReceive(any()) }.thenReturn(true)
         whenever { lightningRepo.isOfEarlierAttempt(any(), any()) }.thenReturn(false)
         whenever(hwWalletRepo.receivedTxs).thenReturn(hwReceivedTxs)
         whenever(hwWalletRepo.wallets).thenReturn(hwWallets)
@@ -16841,7 +16843,405 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo).createInvoiceMsats(eq(5_000_000uL), any(), any())
     }
 
-    private fun withdrawal(uri: String, min: ULong, max: ULong) = Scanner.LnurlWithdraw(
+    @Test
+    fun `a withdrawal whose least amount can't arrive is refused at the scan`() = test {
+        whenever(context.getString(R.string.other__lnurl_withdr_error_no_capacity)).thenReturn("No capacity")
+        whenever { lightningRepo.awaitCanReceive(1_001_000uL) }.thenReturn(false)
+        for ((min, isTaken) in listOf(1_000_000uL to true, 1_000_500uL to false)) {
+            whenever(coreService.decode("lnurl1range")).thenReturn(withdrawal("lnurl1range", min, max = 50_000_000uL))
+            setSendState(SendUiState())
+            sut.showSheet(Sheet.Send(SendRoute.Recipient))
+            advanceUntilIdle()
+            clearInvocations(toastManager)
+
+            sut.onScanResult("lnurl1range")
+            advanceUntilIdle()
+
+            assertEquals(isTaken, sut.sendUiState.value.lnurl != null, "$min")
+            assertEquals(isTaken, sut.currentSheet.value != null, "$min")
+            if (!isTaken) verify(toastManager).enqueue(check { assertEquals("No capacity", it.description) })
+        }
+    }
+
+    @Test
+    fun `a withdrawal without a whole sat to receive is refused at the scan`() = test {
+        for ((min, max) in listOf(null to 500uL, 0uL to 0uL)) {
+            whenever(coreService.decode("lnurl1range")).thenReturn(withdrawal("lnurl1range", min, max))
+            scanFromHome("lnurl1range")
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value, "$min $max")
+            assertNull(sut.sendUiState.value.lnurl, "$min $max")
+        }
+        verify(lightningRepo, never()).awaitCanReceive(any())
+    }
+
+    @Test
+    fun `a withdrawal without a minimum is checked for a sat`() = test {
+        whenever(coreService.decode("lnurl1range")).thenReturn(withdrawal("lnurl1range", null, max = 50_000_000uL))
+        scanFromHome("lnurl1range")
+        advanceUntilIdle()
+
+        verify(lightningRepo).awaitCanReceive(1_000uL)
+        assertEquals(Sheet.Send(SendRoute.Amount), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a withdrawal that can't arrive any more at confirm is never requested`() = test {
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
+        whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
+            .thenReturn(Result.success(LnurlWithdrawResponse(status = "OK")))
+        for ((scan, neededMsats) in listOf(
+            withdrawal("lnurl1fixed", min = 5_000_500uL, max = 5_000_500uL) to 5_000_500uL,
+            withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL) to 20_000_000uL,
+        )) {
+            whenever { lightningRepo.awaitCanReceive(neededMsats) }.thenReturn(false)
+            sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+            runCurrent()
+            setSendState(
+                SendUiState(
+                    payMethod = SendMethod.LIGHTNING,
+                    amount = 20_000uL,
+                    lnurl = LnurlParams.LnurlWithdraw(scan.data),
+                )
+            )
+
+            sut.sendEffect.test {
+                sut.onConfirmWithdraw()
+                advanceUntilIdle()
+                assertEquals(SendEffect.NavigateToWithdrawError, awaitItem())
+            }
+            assertEquals(R.string.other__lnurl_withdr_error_no_capacity, sut.sendUiState.value.withdrawErrorText)
+            assertFalse(sut.sendUiState.value.isLoading)
+            // An open Send is replaced only after a delay, without a sheet meanwhile
+            sut.hideSheet()
+            runCurrent()
+        }
+        verify(lightningRepo, never()).createInvoiceMsats(any(), any(), any())
+        verify(lightningRepo, never()).requestLnurlWithdraw(any(), any(), any())
+    }
+
+    @Test
+    fun `a withdrawal whose room is taken while its invoice is made is never requested`() = test {
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any()))
+            .thenReturn(Result.failure(WithdrawalCannotArriveError(20_000_000uL)))
+        val withdraw = withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL).data
+        sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                payMethod = SendMethod.LIGHTNING,
+                amount = 20_000uL,
+                lnurl = LnurlParams.LnurlWithdraw(withdraw),
+            )
+        )
+
+        sut.sendEffect.test {
+            sut.onConfirmWithdraw()
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToWithdrawError, awaitItem())
+        }
+
+        assertEquals(R.string.other__lnurl_withdr_error_no_capacity, sut.sendUiState.value.withdrawErrorText)
+        verify(lightningRepo).createInvoiceMsats(eq(20_000_000uL), any(), any())
+        verify(lightningRepo, never()).requestLnurlWithdraw(any(), any(), any())
+    }
+
+    @Test
+    fun `a withdrawal confirmed before its send closed leaves the next send's amount alone`() = test {
+        val canReceive = CompletableDeferred<Boolean>()
+        whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
+        whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
+            .thenReturn(Result.success(LnurlWithdrawResponse(status = "OK")))
+        val withdraw = withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL).data
+        sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                payMethod = SendMethod.LIGHTNING,
+                amount = 20_000uL,
+                lnurl = LnurlParams.LnurlWithdraw(withdraw),
+            )
+        )
+
+        sut.onConfirmWithdraw()
+        runCurrent()
+        openSendWith10kSats()
+        canReceive.complete(true)
+        advanceUntilIdle()
+
+        verify(lightningRepo).createInvoiceMsats(eq(20_000_000uL), any(), any())
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `a withdrawal scanned from home leaves a send opened while it waits alone`() = test {
+        val scan = withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL)
+        whenever(coreService.decode("lnurl1range")).thenReturn(scan)
+        for (arrives in listOf(true, false)) {
+            val canReceive = CompletableDeferred<Boolean>()
+            whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }
+            clearInvocations(lightningRepo)
+            scanFromHome("lnurl1range")
+            verify(lightningRepo).awaitCanReceive(1_000_000uL)
+
+            assertTrue(sut.isSendWaitingForNode.value)
+            openSendWith10kSats()
+            runCurrent()
+            assertFalse(sut.isSendWaitingForNode.value)
+            canReceive.complete(arrives)
+            advanceUntilIdle()
+
+            assertEquals(Sheet.Send(SendRoute.Recipient), sut.currentSheet.value, "$arrives")
+            assertEquals(10_000uL, sut.sendUiState.value.amount, "$arrives")
+            assertNull(sut.sendUiState.value.lnurl, "$arrives")
+            sut.hideSheet()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `a withdrawal scanned from home leaves any sheet opened while it waits alone`() = test {
+        whenever(coreService.decode("lnurl1range"))
+            .thenReturn(withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL))
+        for (sheet in listOf(Sheet.Receive(), Sheet.ActivityDateRangeSelector)) {
+            for (arrives in listOf(true, false)) {
+                val canReceive = CompletableDeferred<Boolean>()
+                whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }
+                clearInvocations(lightningRepo)
+                scanFromHome("lnurl1range")
+                verify(lightningRepo).awaitCanReceive(1_000_000uL)
+
+                assertTrue(sut.isSendWaitingForNode.value)
+                sut.showSheet(sheet)
+                runCurrent()
+                assertFalse(sut.isSendWaitingForNode.value, "$sheet $arrives")
+                canReceive.complete(arrives)
+                advanceUntilIdle()
+
+                assertEquals(sheet, sut.currentSheet.value, "$sheet $arrives")
+                assertNull(sut.sendUiState.value.lnurl, "$sheet $arrives")
+                sut.hideSheet()
+                runCurrent()
+            }
+        }
+    }
+
+    @Test
+    fun `a withdrawal refused while a hardware wallet's send loads its rates leaves that send open`() = test {
+        val canReceive = CompletableDeferred<Boolean>()
+        whenever(coreService.decode("lnurl1range"))
+            .thenReturn(withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL))
+        whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }
+        val rates = CompletableDeferred<Result<Unit>>()
+        whenever { blocktankRepo.refreshInfo() }.doSuspendableAnswer { rates.await() }
+        scanFromHome("lnurl1range")
+        verify(lightningRepo).awaitCanReceive(1_000_000uL)
+
+        val sheet = Sheet.Send(SendRoute.Recipient, hardwareWalletId = HARDWARE_WALLET_ID)
+        sut.showSheet(sheet)
+        runCurrent()
+        val begun = async { sut.beginSend(HARDWARE_WALLET_ID) }
+        runCurrent()
+        assertFalse(begun.isCompleted)
+        canReceive.complete(false)
+        advanceUntilIdle()
+        assertEquals(sheet, sut.currentSheet.value)
+
+        rates.complete(Result.success(Unit))
+        assertTrue(begun.await())
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+    }
+
+    @Test
+    fun `a withdrawal entered below a minimum with a part of a sat is confirmed at the amount asked for`() = test {
+        val withdraw = withdrawal("lnurl1range", min = 1_000_500uL, max = 50_000_000uL).data
+        sut.showSheet(Sheet.Send(SendRoute.Amount))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                payMethod = SendMethod.LIGHTNING,
+                amount = 1_000uL,
+                lnurl = LnurlParams.LnurlWithdraw(withdraw),
+            )
+        )
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToWithdrawConfirm, awaitItem())
+        }
+
+        assertEquals(1_001uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `a withdrawal is never asked for below a minimum with a part of a sat`() = test {
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
+        whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
+            .thenReturn(Result.success(LnurlWithdrawResponse(status = "OK")))
+        val withdraw = withdrawal("lnurl1range", min = 1_000_500uL, max = 50_000_000uL).data
+        sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                payMethod = SendMethod.LIGHTNING,
+                amount = 1_000uL,
+                lnurl = LnurlParams.LnurlWithdraw(withdraw),
+            )
+        )
+
+        sut.onConfirmWithdraw()
+        advanceUntilIdle()
+
+        verify(lightningRepo).createInvoiceMsats(eq(1_001_000uL), any(), any())
+    }
+
+    @Test
+    fun `a withdrawal scanned from home leaves a send opened while it is decoded alone`() = test {
+        val decoded = CompletableDeferred<Scanner>()
+        whenever(coreService.decode("lnurl1range")).doSuspendableAnswer { decoded.await() }
+        scanFromHome("lnurl1range")
+        verify(coreService).decode("lnurl1range")
+
+        openSendWith10kSats()
+        decoded.complete(withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL))
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.Recipient), sut.currentSheet.value)
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        assertNull(sut.sendUiState.value.lnurl)
+    }
+
+    @Test
+    fun `a fixed withdrawal scanned from home doesn't replace a send opened before its confirm shows`() = test {
+        whenever(coreService.decode("lnurl1fixed"))
+            .thenReturn(withdrawal("lnurl1fixed", min = 5_000_000uL, max = 5_000_000uL))
+        scanFromHome("lnurl1fixed")
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+
+        openSendWith10kSats()
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.Recipient), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a fixed withdrawal scanned from home doesn't replace a receive opened before its confirm shows`() = test {
+        whenever(coreService.decode("lnurl1fixed"))
+            .thenReturn(withdrawal("lnurl1fixed", min = 5_000_000uL, max = 5_000_000uL))
+        scanFromHome("lnurl1fixed")
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+
+        val sheet = Sheet.Receive()
+        sut.showSheet(sheet)
+        advanceUntilIdle()
+
+        assertEquals(sheet, sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a fixed withdrawal scanned from home opens its confirm`() = test {
+        val scan = withdrawal("lnurl1fixed", min = 5_000_000uL, max = 5_000_000uL)
+        whenever(coreService.decode("lnurl1fixed")).thenReturn(scan)
+        sut.setIsAuthenticated(true)
+        sut.showScannerSheet()
+        runCurrent()
+        assertTrue(sut.currentSheet.value is Sheet.QrScanner)
+
+        sut.onScannerSheetResult("lnurl1fixed")
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.WithdrawConfirm), sut.currentSheet.value)
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+        assertEquals(LnurlParams.LnurlWithdraw(scan.data), sut.sendUiState.value.lnurl)
+    }
+
+    @Test
+    fun `a withdrawal leaves a send opened during the scanner transition alone`() = test {
+        whenever(coreService.decode("lnurl1range"))
+            .thenReturn(withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL))
+        sut.setIsAuthenticated(true)
+        sut.showScannerSheet()
+        runCurrent()
+        sut.onScannerSheetResult("lnurl1range")
+        runCurrent()
+        verify(coreService, never()).decode(any())
+
+        openSendWith10kSats()
+        val session = sut.sendUiState.value.session
+        advanceUntilIdle()
+
+        verify(coreService).decode("lnurl1range")
+        assertEquals(Sheet.Send(SendRoute.Recipient), sut.currentSheet.value)
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        assertEquals(session, sut.sendUiState.value.session)
+    }
+
+    @Test
+    fun `an invoice still takes over a send opened during the scanner transition`() = test {
+        val bolt11 = "lnbcrt1gap"
+        whenever(coreService.decode(bolt11)).thenReturn(Scanner.Lightning(lightningInvoice(bolt11, 500u)))
+        whenever { lightningRepo.canSend(any()) }.thenReturn(true)
+        sut.setIsAuthenticated(true)
+        sut.showScannerSheet()
+        runCurrent()
+        sut.onScannerSheetResult(bolt11)
+        runCurrent()
+
+        openSendWith10kSats()
+        val session = sut.sendUiState.value.session
+        advanceUntilIdle()
+
+        assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
+        assertEquals(500uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.session > session)
+    }
+
+    @Test
+    fun `a withdrawal scanned again while the first scan waits still opens`() = test {
+        val scan = withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL)
+        for (isDecoded in listOf(true, false)) {
+            val decoded = CompletableDeferred<Scanner>()
+            whenever(coreService.decode("lnurl1range")).doSuspendableAnswer { decoded.await() }
+            val canReceive = CompletableDeferred<Boolean>()
+            whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }
+            if (isDecoded) decoded.complete(scan)
+            scanFromHome("lnurl1range")
+
+            sut.showScannerSheet()
+            runCurrent()
+            sut.onScannerSheetResult("lnurl1range")
+            runCurrent()
+            decoded.complete(scan)
+            canReceive.complete(true)
+            advanceUntilIdle()
+
+            assertEquals(Sheet.Send(SendRoute.Amount), sut.currentSheet.value, "$isDecoded")
+            assertEquals(LnurlParams.LnurlWithdraw(scan.data), sut.sendUiState.value.lnurl, "$isDecoded")
+            sut.hideSheet()
+            runCurrent()
+        }
+    }
+
+    /** Unlocked first, as a scan behind the lock only waits for the unlock. */
+    private fun TestScope.scanFromHome(data: String) {
+        sut.setIsAuthenticated(true)
+        assertNull(sut.currentSheet.value)
+        sut.onScanResult(data)
+        runCurrent()
+    }
+
+    private suspend fun TestScope.openSendWith10kSats() {
+        sut.hideSheet()
+        sut.showSheet(Sheet.Send(SendRoute.Recipient))
+        runCurrent()
+        assertTrue(sut.beginSend(hardwareWalletId = null))
+        setSendState(SendUiState(amount = 10_000uL))
+    }
+
+    private fun withdrawal(uri: String, min: ULong?, max: ULong) = Scanner.LnurlWithdraw(
         LnurlWithdrawData(
             uri = uri,
             callback = "https://lnurl.test/withdraw",

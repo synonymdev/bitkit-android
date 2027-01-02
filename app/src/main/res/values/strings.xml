@@ -741,6 +741,7 @@
     <string name="other__lnurl_pay_error_no_capacity">Not enough outbound/sending capacity to complete lnurl-pay request.</string>
     <string name="other__lnurl_withdr_error">Withdraw Failed (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Incorrect LNURL withdraw params, min/max not set correctly.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">Not enough receiving capacity to complete withdraw request.</string>
     <string name="other__lnurl_withdr_success_msg">Your withdraw was successfully requested. Waiting for payment.</string>
     <string name="other__lnurl_withdr_success_title">Withdraw Requested</string>
     <string name="other__logs_export_error">Failed to create log zip file</string>

@@ -56,7 +56,7 @@ fun WithdrawErrorScreen(
             VerticalSpacer(46.dp)
 
             BodyM(
-                text = stringResource(R.string.wallet__withdraw_error),
+                text = stringResource(uiState.withdrawErrorText),
                 color = Colors.White64,
             )
 

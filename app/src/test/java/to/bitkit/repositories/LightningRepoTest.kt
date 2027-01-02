@@ -6203,7 +6203,8 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.canReceive()).thenReturn(true)
         readyChannelWithInbound(0uL)
         // A payment brings inbound with no channel event, so nothing syncs the state.
-        val paid = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = 60_000_000uL)
+        val paid = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 60_000_000uL)
         whenever(lightningService.channels).thenReturn(listOf(paid))
         whenever(lightningService.receive(20_000uL, "test", 86_400u)).thenReturn("node")
         whenever(lightningService.receiveMsats(1_000_000uL, "withdraw", 86_400u)).thenReturn("node")
@@ -6311,6 +6312,148 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertIs<WalletBackupRestorePendingError>(sut.createInvoice(description = "test").exceptionOrNull())
         verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `without spark the inbound of the usable channels now, added up, decides what can arrive`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
+        startNodeForTesting()
+        readyChannelWithInbound(0uL)
+        val channel = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 30_000_000uL)
+        val pending = channel.copy(isChannelReady = false, isUsable = false)
+        // A payment brings inbound with no channel event, so nothing syncs the state.
+        whenever(lightningService.channels).thenReturn(listOf(channel, channel, pending))
+
+        assertTrue(sut.awaitCanReceive(60_000_000uL))
+        assertFalse(sut.awaitCanReceive(60_000_001uL))
+    }
+
+    @Test
+    fun `a disconnected channel takes a payment only once it is back, which is waited for up to 10 seconds`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
+        startNodeForTesting()
+        val usable = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 1_000_000uL)
+        val disconnected = usable.copy(isUsable = false, inboundCapacityMsat = 20_000_000uL)
+        whenever(lightningService.channels).thenReturn(listOf(usable, disconnected))
+
+        val startedAt = currentTime
+        assertFalse(sut.awaitCanReceive(15_000_000uL))
+        assertEquals(10_000L, currentTime - startedAt)
+
+        val answer = async { sut.awaitCanReceive(15_000_000uL) }
+        runCurrent()
+        assertFalse(answer.isCompleted)
+        whenever(lightningService.channels).thenReturn(listOf(usable, disconnected.copy(isUsable = true)))
+        assertTrue(answer.await())
+        assertTrue(currentTime - startedAt < 20_000L)
+    }
+
+    @Test
+    fun `a part of a sat is taken by the channels that have room for it, never by spark`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        startNodeForTesting()
+        val channel = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 5_000_750uL)
+        whenever(lightningService.channels).thenReturn(listOf(channel))
+        whenever(lightningService.receiveMsats(5_000_500uL, "withdraw", 86_400u)).thenReturn("node")
+
+        assertTrue(sut.awaitCanReceive(5_000_500uL))
+        assertEquals("node", sut.createInvoiceMsats(5_000_500uL, "withdraw").getOrThrow())
+        assertFalse(sut.awaitCanReceive(5_000_751uL))
+        assertTrue(sut.awaitCanReceive(6_000_000uL))
+    }
+
+    @Test
+    fun `a withdrawal goes to spark while the channels need a disconnected one for it`() = test {
+        startNodeForTesting()
+        val usable = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 1_000_500uL)
+        val disconnected = usable.copy(isUsable = false, inboundCapacityMsat = 20_000_000uL)
+        whenever(lightningService.receiveMsats(15_000_000uL, "withdraw", 86_400u)).thenReturn("node")
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.createInvoice(15_000uL, "withdraw", 86_400u)).thenReturn(Result.success("spark"))
+
+        for (channels in listOf(
+            listOf(disconnected),
+            listOf(usable, disconnected.copy(inboundCapacityMsat = 13_999_500uL)),
+        )) {
+            whenever(lightningService.channels).thenReturn(channels)
+            assertEquals("spark", sut.createInvoiceMsats(15_000_000uL, "withdraw").getOrThrow())
+        }
+    }
+
+    @Test
+    fun `a withdrawal invoice made where its payment can't arrive any more is refused despite the other one`() = test {
+        startNodeForTesting()
+        val channel = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 20_000_000uL)
+        var channels = listOf(channel)
+        var isSparkReady = true
+        whenever(lightningService.channels).thenAnswer { channels }
+        whenever(sparkRepo.canReceive()).thenAnswer { isSparkReady }
+        whenever(lightningService.receiveMsats(1_000_000uL, "withdraw", 86_400u)).thenAnswer {
+            channels = listOf(channel.copy(isUsable = false))
+            "node"
+        }
+        whenever(sparkRepo.createInvoice(1_000uL, "withdraw", 86_400u)).doSuspendableAnswer {
+            isSparkReady = false
+            channels = listOf(channel)
+            Result.success("spark")
+        }
+
+        assertIs<WithdrawalCannotArriveError>(sut.createInvoiceMsats(1_000_000uL, "withdraw").exceptionOrNull())
+        verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
+
+        assertIs<WithdrawalCannotArriveError>(sut.createInvoiceMsats(1_000_000uL, "withdraw").exceptionOrNull())
+        verify(sparkRepo).createInvoice(1_000uL, "withdraw", 86_400u)
+    }
+
+    @Test
+    fun `what can arrive waits for a spark that connects, until it is ready, fails or takes 10 seconds`() = test {
+        val connecting = SparkState(isSupported = true)
+        val spark = MutableStateFlow(connecting)
+        whenever(sparkRepo.state).thenReturn(spark)
+        whenever(sparkRepo.canReceive()).thenAnswer { spark.value.isUsable }
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(emptyList())
+
+        for ((end, isTaken) in listOf(
+            connecting.copy(isReady = true) to true,
+            connecting.copy(hasStartFailed = true) to false,
+        )) {
+            spark.value = connecting
+            val answer = async { sut.awaitCanReceive(1_000_000uL) }
+            runCurrent()
+            assertFalse(answer.isCompleted)
+            spark.value = end
+            runCurrent()
+            assertTrue(answer.isCompleted)
+            assertEquals(isTaken, answer.await())
+        }
+
+        spark.value = connecting
+        val startedAt = currentTime
+        assertFalse(sut.awaitCanReceive(1_000_000uL))
+        assertEquals(10_000L, currentTime - startedAt)
+    }
+
+    @Test
+    fun `what can arrive waits for a node that starts`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
+        val channel = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 60_000_000uL)
+        whenever(lightningService.channels).thenReturn(listOf(channel))
+        sut.setInitNodeLifecycleState()
+
+        val answer = async { sut.awaitCanReceive(1_000_000uL) }
+        runCurrent()
+        assertFalse(answer.isCompleted)
+
+        startNodeForTesting()
+        assertTrue(answer.await())
     }
 
     private fun readyChannelWithInbound(sats: ULong) {

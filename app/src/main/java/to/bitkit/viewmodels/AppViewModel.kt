@@ -243,6 +243,7 @@ import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.repositories.WithdrawalCannotArriveError
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.repositories.paykitRate
 import to.bitkit.security.PinResult
@@ -795,9 +796,9 @@ class AppViewModel @Inject constructor(
     val pubkyPublicKey = pubkyRepo.publicKey
     private var sheetTransitionJob: Job? = null
 
-    // A sheet can update its contents in place. Only a new presentation supersedes a contact scan.
-    @Volatile
-    private var sheetVisit = 0L
+    // A sheet can update its contents in place. Only a new presentation supersedes a contact or withdrawal scan.
+    private val sheetVisits = MutableStateFlow(0L)
+    private val sheetVisit: Long get() = sheetVisits.value
 
     @Volatile
     private var receiptVisit = 0L
@@ -3008,6 +3009,7 @@ class AppViewModel @Inject constructor(
         val isSameActiveScan = walletGeneration == scheduled?.walletGeneration &&
             normalized == scheduled?.normalizedInput &&
             !(deferrable.opensContact() && scheduled.noLongerOpensContact(receiptAtStart, linkSignIn)) &&
+            scheduled.source.isCurrent() &&
             scheduled.job.isActive
         if (isSameActiveScan) {
             Logger.info("Skipping duplicate scan from '${source.label}': '$scanId'", context = TAG)
@@ -3060,6 +3062,7 @@ class AppViewModel @Inject constructor(
             walletGeneration = walletGeneration,
             receiptAtStart = receiptAtStart,
             linkSignIn = linkSignIn,
+            source = contactSource,
         )
 
         scheduledScan = nextScheduledScan
@@ -5965,6 +5968,8 @@ class AppViewModel @Inject constructor(
 
         val lnurl = _sendUiState.value.lnurl
         if (lnurl is LnurlParams.LnurlWithdraw) {
+            // Raised here too, so Confirm shows the amount its invoice is made for
+            _sendUiState.update { it.copy(amount = it.amount.coerceAtLeast(lnurl.data.minWithdrawableSat())) }
             setSendEffect(SendEffect.NavigateToWithdrawConfirm)
             return
         }
@@ -6288,8 +6293,16 @@ class AppViewModel @Inject constructor(
             if (handled || scanCrossedLock()) return@withContext
         }
 
-        if (!resetSendState(walletGeneration = walletGeneration)) return@withContext
+        // A sheet opened since the scan can be a new Send, which a withdrawal leaves as it is, so it's only emptied
+        // once the decoding shows another kind.
+        val resetsOnceDecoded = contactSource.visit != sheetVisit &&
+            !SamRockSetupRequest.isProtocolUrl(input) && !PubkyAuthRequest.isProtocolUrl(input)
+        if (!resetsOnceDecoded && !resetSendState(walletGeneration = walletGeneration)) return@withContext
 
+        val session = sendSession
+        // No Send began and no sheet opened since the scan
+        val isCurrent = { session == sendSession && contactSource.visit == sheetVisit }
+        contactSource.isCurrent = isCurrent
         val fromMainScanner = isMainScanner
 
         SamRockSetupRequest.parse(input)?.let {
@@ -6335,11 +6348,19 @@ class AppViewModel @Inject constructor(
             .onSuccess { Logger.info("Handling decoded scan data: $it", context = TAG) }
             .getOrNull()
 
+        // Every other kind goes on over a newer sheet
+        if (scan !is Scanner.LnurlWithdraw) contactSource.isCurrent = { true }
+
         currentCoroutineContext().ensureActive()
         if (!canPrepareSend(walletGeneration)) {
             return@withContext
         }
-        handleDecodedScan(scan, input, fromMainScanner, request.suppressQuickPay, walletGeneration)
+        if (resetsOnceDecoded) {
+            if (scan is Scanner.LnurlWithdraw || !resetSendState(walletGeneration = walletGeneration)) {
+                return@withContext
+            }
+        }
+        handleDecodedScan(scan, input, fromMainScanner, request.suppressQuickPay, walletGeneration, isCurrent)
     }
 
     private suspend fun handleContactScan(
@@ -6508,6 +6529,7 @@ class AppViewModel @Inject constructor(
         fromMainScanner: Boolean,
         suppressQuickPay: Boolean,
         walletGeneration: Long?,
+        isCurrent: () -> Boolean,
     ) {
         requireCurrentPaymentPreparation(walletGeneration)
         if (activeHardwareWalletId != null && scan != null && scan !is Scanner.OnChain) {
@@ -6532,7 +6554,7 @@ class AppViewModel @Inject constructor(
             )
             is Scanner.LnurlPay -> onScanLnurlPay(scan.data, fromMainScanner, suppressQuickPay, walletGeneration)
             is Scanner.LnurlWithdraw -> handleNonPaymentScan {
-                onScanLnurlWithdraw(scan.data, fromMainScanner, walletGeneration)
+                onScanLnurlWithdraw(scan.data, fromMainScanner, walletGeneration, isCurrent)
             }
             is Scanner.LnurlAuth -> handleNonPaymentScan {
                 onScanLnurlAuth(scan.data, fromMainScanner, walletGeneration)
@@ -7253,20 +7275,35 @@ class AppViewModel @Inject constructor(
         data: LnurlWithdrawData,
         fromMainScanner: Boolean,
         walletGeneration: Long?,
+        isCurrent: () -> Boolean,
     ) {
         Logger.debug("LNURL: $data", context = TAG)
+
+        // Another sheet can open during the decoding and the waits, which this one must neither close nor replace.
+        if (!isCurrent()) return
 
         val isFixed = data.isFixedAmount()
         val minWithdrawable = data.minWithdrawableSat()
         val maxWithdrawable = data.maxWithdrawableSat()
 
         if (!isFixed && minWithdrawable > maxWithdrawable) {
-            hideSheet()
-            toast(
-                type = Toast.ToastType.WARNING,
-                title = context.getString(R.string.other__lnurl_withdr_error),
-                description = context.getString(R.string.other__lnurl_withdr_error_minmax)
-            )
+            rejectLnurlWithdrawScan(R.string.other__lnurl_withdr_error_minmax)
+            return
+        }
+
+        val leastMsats = if (isFixed) data.maxWithdrawable else satsToMsat(minWithdrawable)
+        var canReceive = false
+        // Ended with its Send or sheet, as the wait would cover what opened since
+        showingNodeWait {
+            waitUnless({ combine(sendSessions, sheetVisits) { _, _ -> }.first { !isCurrent() } }) {
+                canReceive = lightningRepo.awaitCanReceive(leastMsats)
+            }
+        }
+        requireCurrentPaymentPreparation(walletGeneration)
+        if (!isCurrent()) return
+        if (!canReceive) {
+            Logger.warn("Refused an LNURL withdrawal above what can be received", context = TAG)
+            rejectLnurlWithdrawScan(R.string.other__lnurl_withdr_error_no_capacity)
             return
         }
 
@@ -7287,11 +7324,27 @@ class AppViewModel @Inject constructor(
                 SendRoute.WithdrawConfirm,
                 SendEffect.NavigateToWithdrawConfirm,
                 walletGeneration,
+                isCurrent,
             )
             return
         }
 
-        navigateToSendRoute(fromMainScanner, SendRoute.Amount, SendEffect.NavigateToAmount, walletGeneration)
+        navigateToSendRoute(
+            fromMainScanner,
+            SendRoute.Amount,
+            SendEffect.NavigateToAmount,
+            walletGeneration,
+            isCurrent,
+        )
+    }
+
+    private fun rejectLnurlWithdrawScan(@StringRes description: Int) {
+        hideSheet()
+        toast(
+            type = Toast.ToastType.WARNING,
+            title = context.getString(R.string.other__lnurl_withdr_error),
+            description = context.getString(description),
+        )
     }
 
     @VisibleForTesting
@@ -7312,8 +7365,9 @@ class AppViewModel @Inject constructor(
         route: SendRoute,
         effect: SendEffect,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
+        isCurrent: () -> Boolean = { true },
     ) {
-        if (!canPrepareSend(walletGeneration)) return
+        if (!canPrepareSend(walletGeneration) || !isCurrent()) return
         if (fromMainScanner) {
             if (isScanCurrent(walletGeneration)) showSheet(Sheet.Send(route)) { canPrepareSend(walletGeneration) }
             return
@@ -8451,16 +8505,17 @@ class AppViewModel @Inject constructor(
         val isCurrentWithdrawal = { ownsSend() && visit == withdrawConfirmVisit }
         // Amount's Continue waits while loading, so the same Send clears it even when the payer has left Confirm
         val endLoading = { if (ownsSend()) _sendUiState.update { it.copy(isLoading = false) } }
-        val onWithdrawFailed = {
+        fun onWithdrawFailed(@StringRes reason: Int = R.string.wallet__withdraw_error) {
             endLoading()
             if (isCurrentWithdrawal()) {
+                _sendUiState.update { it.copy(withdrawErrorText = reason) }
                 setSendEffect(SendEffect.NavigateToWithdrawError)
             } else {
                 // The payer left this Confirm or closed its Send: the failure is told without replacing what they see
                 toast(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.other__lnurl_withdr_error),
-                    description = context.getString(R.string.wallet__withdraw_error),
+                    description = context.getString(reason),
                 )
             }
         }
@@ -8472,26 +8527,30 @@ class AppViewModel @Inject constructor(
                 return@launch
             }
 
-            val invoice = if (lnurl.data.isFixedAmount()) {
-                lightningRepo.createInvoiceMsats(
-                    amountMsats = lnurl.data.maxWithdrawable,
-                    description = lnurl.data.defaultDescription,
-                    expirySeconds = LNURL_WITHDRAW_EXPIRY_SEC,
-                )
-            } else {
-                val withdrawAmountSats = _sendUiState.value.amount.coerceAtLeast(
-                    msatFloorOf(lnurl.data.minWithdrawable ?: 0u)
-                )
-                _sendUiState.update { it.copy(amount = withdrawAmountSats) }
-                lightningRepo.createInvoice(
-                    amountSats = withdrawAmountSats,
-                    description = lnurl.data.defaultDescription,
-                    expirySeconds = LNURL_WITHDRAW_EXPIRY_SEC,
-                )
-            }.getOrNull()
+            val isFixed = lnurl.data.isFixedAmount()
+            val withdrawAmountSats = _sendUiState.value.amount.coerceAtLeast(lnurl.data.minWithdrawableSat())
+            val withdrawAmountMsats = if (isFixed) lnurl.data.maxWithdrawable else satsToMsat(withdrawAmountSats)
+            // Before the wait, as the state can be another Send's after it
+            if (!isFixed) _sendUiState.update { it.copy(amount = withdrawAmountSats) }
+            // Asked again, as the amount is chosen only now and the inbound can have changed since the scan. The
+            // service accepts any invoice, so one that can't be paid would read as a withdrawal under way.
+            if (!lightningRepo.awaitCanReceive(withdrawAmountMsats)) {
+                Logger.warn("Refused an LNURL withdrawal above what can be received", context = TAG)
+                onWithdrawFailed(R.string.other__lnurl_withdr_error_no_capacity)
+                return@launch
+            }
 
-            if (invoice == null) {
-                onWithdrawFailed()
+            val invoice = lightningRepo.createInvoiceMsats(
+                amountMsats = withdrawAmountMsats,
+                description = lnurl.data.defaultDescription,
+                expirySeconds = LNURL_WITHDRAW_EXPIRY_SEC,
+            ).getOrElse {
+                if (it is WithdrawalCannotArriveError) {
+                    Logger.warn("Dropped an LNURL withdrawal that can't be received any more", context = TAG)
+                    onWithdrawFailed(R.string.other__lnurl_withdr_error_no_capacity)
+                } else {
+                    onWithdrawFailed()
+                }
                 return@launch
             }
 
@@ -8702,6 +8761,8 @@ class AppViewModel @Inject constructor(
     suspend fun beginSend(hardwareWalletId: String?): Boolean {
         val sheet = currentSheet.value
         if (sheet != null && sheet === begunSendSheet) return true
+        // The reset can wait for the rates, and what is still under way for the send before must leave this one alone.
+        endSendSession()
         if (!resetSendState(hardwareWalletId = hardwareWalletId)) return false
         begunSendSheet = sheet
         return true
@@ -9536,7 +9597,7 @@ class AppViewModel @Inject constructor(
     }
 
     private fun beginSheetVisit() {
-        sheetVisit++
+        sheetVisits.update { it + 1 }
         _contactScan.value?.cancel()
     }
 
@@ -10681,9 +10742,14 @@ private data class ScheduledScan(
     val walletGeneration: Long?,
     val receiptAtStart: Long?,
     var linkSignIn: PubkySignIn?,
+    val source: ContactScanSource,
 )
 
-private class ContactScanSource(val visit: Long, val sheet: Sheet?, val receiptVisit: Long?)
+private class ContactScanSource(val visit: Long, val sheet: Sheet?, val receiptVisit: Long?) {
+    /** False once a newer sheet or Send ends the scan, so the same code read again is a new scan. */
+    @Volatile
+    var isCurrent: () -> Boolean = { true }
+}
 
 /** The sign-in a contact link's wait loaded the contacts under; the link routes only while it lasts. */
 private class AwaitedContacts(val signIn: PubkySignIn?)
@@ -10769,6 +10835,7 @@ data class SendUiState(
     val isPreparedFeeReview: Boolean = false,
     val selectedUtxos: ImmutableList<SpendableUtxo>? = null,
     val lnurl: LnurlParams? = null,
+    @StringRes val withdrawErrorText: Int = R.string.wallet__withdraw_error,
     val isLoading: Boolean = false,
     val speed: TransactionSpeed = TransactionSpeed.default(),
     val comment: String = "",

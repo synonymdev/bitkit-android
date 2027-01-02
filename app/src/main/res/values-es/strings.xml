@@ -603,6 +603,7 @@
     <string name="other__lnurl_pay_error_no_capacity">No hay suficiente capacidad de salida para completar la solicitud lnurl-pay.</string>
     <string name="other__lnurl_withdr_error">Retiro Fallido (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Parámetros de retiro LNURL incorrectos, min/max no configurados correctamente.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">No hay suficiente capacidad de recepción para completar la solicitud de retiro.</string>
     <string name="other__lnurl_withdr_success_msg">Tu retiro se solicitó correctamente. Esperando el pago.</string>
     <string name="other__logs_export_error">Error al crear el archivo zip de registros</string>
     <string name="other__node_error_starting">Error al iniciar: %1$s</string>

@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onSubscription
@@ -91,6 +92,7 @@ import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.calculateRemoteBalance
+import to.bitkit.ext.filterOpen
 import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
@@ -2050,6 +2052,11 @@ class LightningRepo @Inject constructor(
         }
     }
 
+    /**
+     * Creates the invoice of an LNURL withdrawal, on the node when its usable channels take [amountMsats], else on
+     * Spark. Fails with [WithdrawalCannotArriveError] when that one can't receive it once the invoice is made, as
+     * making it can wait for the node, and another payment can take the room meanwhile.
+     */
     suspend fun createInvoiceMsats(
         amountMsats: ULong,
         description: String,
@@ -2058,7 +2065,9 @@ class LightningRepo @Inject constructor(
         // An LNURL withdrawal is paid at exactly this amount, which a whole-sat Spark invoice can't hold unless it
         // has no sub-sat part; the channels take such an amount when they can, else it is refused before the callback.
         val amountSats = (amountMsats.safe() + (MSATS_PER_SAT - 1uL).safe()) / MSATS_PER_SAT
+        var isOnSpark = false
         val createOnSpark = suspend {
+            isOnSpark = true
             requireWalletRestoreComplete()
             if (amountMsats % MSATS_PER_SAT != 0uL) {
                 Result.failure(SubSatAmountUnsupportedError(amountMsats))
@@ -2068,14 +2077,21 @@ class LightningRepo @Inject constructor(
         }
         // A sub-sat amount waits for the node's channels, which take it exactly
         val isWholeSat = amountMsats % MSATS_PER_SAT == 0uL
-        if (isWholeSat && isReceivedOnSparkBeforeNodeRuns()) {
-            return executeWithoutNode("createInvoiceMsats", createOnSpark)
+        val invoice = if (isWholeSat && isReceivedOnSparkBeforeNodeRuns()) {
+            executeWithoutNode("createInvoiceMsats", createOnSpark)
+        } else {
+            executeWhenNodeRunning("createInvoiceMsats") {
+                if (sparkRepo.canReceive() && !canUsableChannelsReceive(amountMsats)) {
+                    return@executeWhenNodeRunning createOnSpark()
+                }
+                requireWalletRestoreComplete()
+                runCatching { lightningService.receiveMsats(amountMsats, description, expirySeconds) }
+            }
         }
-        return executeWhenNodeRunning("createInvoiceMsats") {
-            if (shouldReceiveWithSpark(amountSats)) return@executeWhenNodeRunning createOnSpark()
-            requireWalletRestoreComplete()
-            runCatching { lightningService.receiveMsats(amountMsats, description, expirySeconds) }
+        if (invoice.isSuccess && !awaitCanArrive(amountMsats, isOnSpark)) {
+            return Result.failure(WithdrawalCannotArriveError(amountMsats))
         }
+        return invoice
     }
 
     private fun isReceivedOnSparkBeforeNodeRuns(): Boolean =
@@ -2129,6 +2145,47 @@ class LightningRepo @Inject constructor(
             inboundCapacitySats = readyChannels.calculateRemoteBalance(),
             invoiceAmountSats = neededSats,
         )
+    }
+
+    /** Whether the inbound of these channels, added up, takes [amountMsats], and is there at all. */
+    private fun List<ChannelDetails>.canReceiveMsats(amountMsats: ULong): Boolean =
+        sumOf { it.inboundCapacityMsat } >= amountMsats.coerceAtLeast(1u)
+
+    private fun canUsableChannelsReceive(amountMsats: ULong): Boolean =
+        getChannels().orEmpty().filter { it.isUsable }.canReceiveMsats(amountMsats)
+
+    /**
+     * Whether a payment of [amountMsats] can arrive now: through Spark, which takes whole sats, or over the usable
+     * channels, whose inbound adds up, as the node's invoices take a payment in several parts. While neither takes it,
+     * waits for a node that starts, up to [NODE_RUN_WAIT_TIMEOUT], and then for a Spark that connects or channels that
+     * reconnect, up to [RECEIVE_CONNECT_WAIT_TIMEOUT].
+     */
+    suspend fun awaitCanReceive(amountMsats: ULong): Boolean = awaitCanArrive(amountMsats, isOnSpark = null)
+
+    /** As [awaitCanReceive], but for an invoice already made only where it was made: on Spark or, if not, the node. */
+    private suspend fun awaitCanArrive(amountMsats: ULong, isOnSpark: Boolean?): Boolean = withContext(bgDispatcher) {
+        val goesBySpark = isOnSpark != false && amountMsats % MSATS_PER_SAT == 0uL
+        val goesByChannels = isOnSpark != true
+        val canReceive = {
+            goesBySpark && sparkRepo.canReceive() || goesByChannels && canUsableChannelsReceive(amountMsats)
+        }
+        val isConnecting = {
+            goesBySpark && sparkRepo.state.value.run { isSupported && !isReady && !hasStartFailed && !isExiting } ||
+                goesByChannels && getChannels().orEmpty().filterOpen().canReceiveMsats(amountMsats)
+        }
+        // A peer that reconnects changes no state
+        val polls = flow {
+            while (true) {
+                emit(Unit)
+                delay(CHANNEL_POLL_DELAY)
+            }
+        }
+        val changes = combine(_lightningState, pendingStartCount, sparkRepo.state, polls) { _, _, _, _ -> }
+        withTimeoutOrNull(NODE_RUN_WAIT_TIMEOUT) {
+            changes.first { canReceive() || !isNodeStartPending(isStopAwaited = true) }
+        }
+        withTimeoutOrNull(RECEIVE_CONNECT_WAIT_TIMEOUT) { changes.first { canReceive() || !isConnecting() } }
+        canReceive()
     }
 
     /** Pays with Spark when no channel has the outbound capacity for the invoice amount. */
@@ -4269,13 +4326,14 @@ class LightningRepo @Inject constructor(
     private suspend fun awaitNodeStart(timeout: Duration, isStopAwaited: Boolean) {
         val changes = combine(_lightningState, pendingStartCount) { _, _ -> }
         withTimeoutOrNull(timeout) {
-            changes.first {
-                val lifecycle = _lightningState.value.nodeLifecycleState
-                val isStopping = isStopAwaited && lifecycle is NodeLifecycleState.Stopping
-                val isComing = lifecycle.canRun() || isStopping || pendingStartCount.value > 0
-                lifecycle.isRunning() || !isComing
-            }
+            changes.first { !isNodeStartPending(isStopAwaited) }
         }
+    }
+
+    private fun isNodeStartPending(isStopAwaited: Boolean): Boolean {
+        val lifecycle = _lightningState.value.nodeLifecycleState
+        val isStopping = isStopAwaited && lifecycle is NodeLifecycleState.Stopping
+        return !lifecycle.isRunning() && (lifecycle.canRun() || isStopping || pendingStartCount.value > 0)
     }
 
     /** Whether [bolt11], with [paymentHash] in hex, pays this wallet's Spark balance, see [SparkRepo.isOwnInvoice]. */
@@ -4930,6 +4988,8 @@ class LightningRepo @Inject constructor(
 
         /** Max time an operation waits for a starting node to run. */
         private val NODE_RUN_WAIT_TIMEOUT = 1.minutes
+        private val RECEIVE_CONNECT_WAIT_TIMEOUT = 10.seconds
+        private val CHANNEL_POLL_DELAY = 500.milliseconds
         private val NODE_LISTING_POLL_DELAY = 500.milliseconds
 
         /**
@@ -5180,6 +5240,10 @@ sealed interface EarlierSend {
 /** Spark invoices hold whole sats, so an exact msat amount the channels can't receive has nowhere to go. */
 class SubSatAmountUnsupportedError(amountMsats: ULong) :
     AppError("Spark can only receive whole sats, not '$amountMsats' msat, and the channels can't receive it")
+
+/** The invoice of a withdrawal was made where its payment can't arrive any more. */
+class WithdrawalCannotArriveError(amountMsats: ULong) :
+    AppError("A withdrawal of '$amountMsats' msat can't arrive any more")
 
 private enum class LegacyRoutingDataVssResult { Deleted, UnsupportedSchema, Failed }
 

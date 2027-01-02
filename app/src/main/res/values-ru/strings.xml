@@ -587,6 +587,7 @@
     <string name="other__lnurl_pay_error_no_capacity">Недостаточно исходящей/отправляющей ёмкости для выполнения запроса lnurl-pay.</string>
     <string name="other__lnurl_withdr_error">Ошибка Вывода (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Неправильные параметры LNURL вывода, min/max установлены неправильно.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">Недостаточно принимающей ёмкости для выполнения запроса на вывод.</string>
     <string name="other__lnurl_withdr_success_msg">Ваш запрос на вывод успешно отправлен. Ожидание платежа.</string>
     <string name="other__lnurl_withdr_success_title">Запрос на Вывод</string>
     <string name="other__logs_export_error">Не удалось создать zip-файл логов</string>
