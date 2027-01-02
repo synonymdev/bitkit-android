@@ -3361,16 +3361,26 @@ class LightningRepo @Inject constructor(
         Result.success(winningOutcome.copy(amountSats = recorded.amountSats.takeIf { recorded.isMaxAmount }))
     }
 
-    /** Runs a send to [address], which [isPreparingOnchainSend] tells of until [operation] recorded it or it ended. */
     private suspend fun executeOnchainSend(
         address: Address,
         operation: suspend (onRecorded: () -> Unit) -> Result<OnchainSendOutcome>,
+    ): Result<OnchainSendOutcome> = tellingOfOnchainSend(address) { onRecorded ->
+        executeWhenNodeRunning("sendOnChain") { operation(onRecorded) }
+    }
+
+    /**
+     * Runs a send to [address], which [isPreparingOnchainSend] tells of until [send] recorded it or it ended. For a
+     * caller of [sendOnChain] that waits for something else first.
+     */
+    suspend fun tellingOfOnchainSend(
+        address: Address,
+        send: suspend (onRecorded: () -> Unit) -> Result<OnchainSendOutcome>,
     ): Result<OnchainSendOutcome> {
-        val send = Any()
-        val onRecorded: () -> Unit = { unrecordedOnchainSends.remove(send) }
-        unrecordedOnchainSends[send] = address
+        val key = Any()
+        val onRecorded: () -> Unit = { unrecordedOnchainSends.remove(key) }
+        unrecordedOnchainSends[key] = address
         return try {
-            executeWhenNodeRunning("sendOnChain") { operation(onRecorded) }
+            send(onRecorded)
         } finally {
             onRecorded()
         }

@@ -127,6 +127,7 @@ import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
+import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.RepoModule
 import to.bitkit.env.Env
 import to.bitkit.ext.createChannelDetails
@@ -161,6 +162,7 @@ import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitMethodJournal
 import to.bitkit.services.paykit.PaykitPaymentPlanStage
 import to.bitkit.services.paykit.PaykitRailNotSent
+import to.bitkit.services.paykit.PaykitSavingsChoice
 import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
@@ -4364,7 +4366,7 @@ class LightningRepoTest : BaseUnitTest() {
         }
     }
 
-    private fun paykitRails() = PaykitLivePaymentRails(
+    private fun paykitRails(store: PaykitWalletStore = mock()) = PaykitLivePaymentRails(
         lightningRepo = { sut },
         lightningService = { lightningService },
         sparkRepo = { sparkRepo },
@@ -4375,7 +4377,7 @@ class LightningRepoTest : BaseUnitTest() {
         currencyRepo = { mock() },
         chain = mock(),
         settingsStore = settingsStore,
-        store = mock(),
+        store = store,
         stage = PaykitPaymentPlanStage(),
         cacheStore = cacheStore,
         activityRepo = { mock() },
@@ -7850,6 +7852,28 @@ class LightningRepoTest : BaseUnitTest() {
         assertFalse(repo.isPreparingOnchainSend("bcrt1qpayee"))
         assertTrue(send.isActive)
         send.cancelAndJoin()
+    }
+
+    @Test
+    fun `a paykit savings send is told of while the look at its picked coins waits for the node`() = test {
+        sut.setInitNodeLifecycleState()
+        val sends = exitStorage.newFile("onchain-sends.json").apply { writeText("{}") }
+        val store = mock<PaykitWalletStore> {
+            on { file(any()) } doReturn sends
+            on { writeFile(any()) } doAnswer { it.getArgument<() -> Unit>(0)() }
+            on { withFiles<Any?>(any()) } doAnswer { it.getArgument<() -> Any?>(0)() }
+        }
+        val everyCoin = PaykitSavingsChoice(coins = listOf(OnchainSendInput("11".repeat(32), 0u)), sendMax = true)
+        val send = launch {
+            paykitRails(store).sendOnchain("address", 1_000uL, 1u, false, null, "attempt", "", everyCoin) {}
+        }
+        runCurrent()
+
+        assertTrue(send.isActive)
+        assertTrue(sut.isPreparingOnchainSend("address"))
+
+        send.cancelAndJoin()
+        assertFalse(sut.isPreparingOnchainSend("address"))
     }
 
     @Test

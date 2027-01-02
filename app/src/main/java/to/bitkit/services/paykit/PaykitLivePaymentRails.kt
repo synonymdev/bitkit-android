@@ -671,28 +671,32 @@ class PaykitLivePaymentRails @Inject constructor(
         spending.beginSavingsSend(attemptId, address, sats, isWalletOpen, onBegun)
         var isPrepared = false
         var broadcast: String? = null
-        val outcome = lightningRepo.get().sendOnChain(
-            address = address,
-            sats = sats,
-            speed = TransactionSpeed.Custom(satsPerVbyte),
-            // The wallet reads a coin's value itself, as when it recovers a send from its saved inputs.
-            utxosToSpend = savings.coins?.map { SpendableUtxo(OutPoint(it.txid, it.vout), 0uL) },
-            isMaxAmount = savings.sendMax && isWholeWallet(savings.coins),
-            tags = savings.tags,
-            // A prepared fee above the reviewed one sends nothing.
-            approvedMiningFeeSats = maxFeeSats,
-            recheckBeforeSubmission = { beforeSubmit() },
-            onPrepared = { txid ->
-                isPrepared = true
-                spending.notePrepared(attemptId, txid)
-            },
-            onBroadcast = { txid ->
-                broadcast = txid
-                spending.noteSavingsBroadcast(attemptId, txid)
-                onTxid(txid)
-            },
-            paykitAttemptId = attemptId,
-        ).getOrElse {
+        val repo = lightningRepo.get()
+        // Looking at the picked coins can wait for the node too.
+        val outcome = repo.tellingOfOnchainSend(address) {
+            repo.sendOnChain(
+                address = address,
+                sats = sats,
+                speed = TransactionSpeed.Custom(satsPerVbyte),
+                // The wallet reads a coin's value itself, as when it recovers a send from its saved inputs.
+                utxosToSpend = savings.coins?.map { SpendableUtxo(OutPoint(it.txid, it.vout), 0uL) },
+                isMaxAmount = savings.sendMax && isWholeWallet(savings.coins),
+                tags = savings.tags,
+                // A prepared fee above the reviewed one sends nothing.
+                approvedMiningFeeSats = maxFeeSats,
+                recheckBeforeSubmission = { beforeSubmit() },
+                onPrepared = { txid ->
+                    isPrepared = true
+                    spending.notePrepared(attemptId, txid)
+                },
+                onBroadcast = { txid ->
+                    broadcast = txid
+                    spending.noteSavingsBroadcast(attemptId, txid)
+                    onTxid(txid)
+                },
+                paykitAttemptId = attemptId,
+            )
+        }.getOrElse {
             // The send may have been dispatched: its candidate is kept, so a later look-up tells whether it paid.
             if (it is OnchainSendPendingError && broadcast == null) {
                 it.txid?.let { txid -> spending.noteSavingsInDoubt(attemptId, txid) }

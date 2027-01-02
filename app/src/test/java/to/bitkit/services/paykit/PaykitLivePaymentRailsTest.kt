@@ -2398,6 +2398,9 @@ class PaykitLivePaymentRailsTest {
         stage: PaykitPaymentPlanStage = PaykitPaymentPlanStage(),
     ): PaykitLivePaymentRails {
         whenever(repo.nodeEvents).thenReturn(events)
+        whenever { repo.tellingOfOnchainSend(any(), any()) }.doSuspendableAnswer {
+            it.getArgument<suspend (() -> Unit) -> Result<OnchainSendOutcome>>(1)({})
+        }
         whenever(core.onchain).thenReturn(onchain)
         whenever(core.activity).thenReturn(history)
         return PaykitLivePaymentRails(
