@@ -126,7 +126,10 @@ data class PaykitIncomingRequest(
     val sharedEndpoints: List<String>? = null,
     /** Paykit pays nothing of it, as its record contradicts itself. A subscription's counts once the user accepted. */
     val isContradictory: Boolean = false,
-    /** What a request being paid was until then, which it is again when Paykit was never told to pay it. */
+    /**
+     * What a request being paid was until then, which it is again when Paykit was never told to pay it. Declined once
+     * the user dismissed it meanwhile.
+     */
     val statusBeforePayment: Status? = null,
     /** Its payment reference as Paykit has it, which [note] doesn't always say; null where that isn't known. */
     val paymentReference: String? = null,
@@ -432,10 +435,14 @@ data class PaykitIncomingRequest(
 
     /**
      * A one-time request as it is while Paykit keeps its decline, unless it is over or a payment may have gone out. One
-     * being paid isn't open again when that payment is never made.
+     * being paid is declined when that payment is never made.
      */
     fun declined(): PaykitIncomingRequest =
-        if (isOpen) copy(status = Status.DECLINED, isEndKept = true) else copy(statusBeforePayment = null)
+        if (isOpen) {
+            copy(status = Status.DECLINED, isEndKept = true)
+        } else {
+            copy(statusBeforePayment = statusBeforePayment?.let { Status.DECLINED })
+        }
 
     /** Whether it can't be paid any more, or not by this wallet. */
     val isOver: Boolean

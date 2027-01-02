@@ -292,7 +292,7 @@ class PaymentRequestsViewModel @Inject constructor(
     private fun List<PaykitIncomingRequest>.withDismissed(keys: List<String>) = asOfNow().mapNotNull {
         when {
             it.key !in keys -> it
-            !it.isOpen -> it.copy(statusBeforePayment = null)
+            !it.isOpen -> it.declined()
             it.isDuePeriod -> null
             else -> it.copy(status = PaykitIncomingRequest.Status.DECLINED, awaitsAutomaticPayment = false)
         }
@@ -307,12 +307,13 @@ class PaymentRequestsViewModel @Inject constructor(
         (received + periods).asOfNow().toImmutableList()
 
     // Paid from the tap on: neither paid again nor dismissed, unless Paykit was never told to pay it. Nor is one that
-    // expired.
+    // expired. One dismissed meanwhile is then as [withDismissed] leaves it.
     private fun List<PaykitIncomingRequest>.asOfNow(): List<PaykitIncomingRequest> {
         val paying = requests.paying.value
         val nowMs = clock.nowMs()
-        return map {
+        return mapNotNull {
             val before = it.statusBeforePayment
+            val isDismissed = before == PaykitIncomingRequest.Status.DECLINED
             when {
                 it.isOpen && it.key in paying -> it.copy(
                     status = PaykitIncomingRequest.Status.BEING_PAID,
@@ -320,8 +321,11 @@ class PaymentRequestsViewModel @Inject constructor(
                     statusBeforePayment = it.status,
                 )
 
-                before != null && it.key !in paying && requests.wasNeverMade(it.key) ->
-                    it.copy(status = before, statusBeforePayment = null).shown(nowMs, isBeingPaid = false)
+                before != null && it.key !in paying && requests.wasNeverMade(it.key) -> it.copy(
+                    status = before,
+                    awaitsAutomaticPayment = it.awaitsAutomaticPayment && !isDismissed,
+                    statusBeforePayment = null,
+                ).takeUnless { period -> isDismissed && period.isDuePeriod }?.shown(nowMs, isBeingPaid = false)
 
                 else -> it.shown(nowMs, isBeingPaid = false)
             }

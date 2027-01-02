@@ -1475,6 +1475,11 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         runCurrent()
 
         assertEquals(setOf(kept.key), open())
+        // No read has ended since, so nothing else takes them out of "Pending".
+        assertEquals(
+            listOf(OPEN.copy(status = PaykitIncomingRequest.Status.DECLINED), kept),
+            sut.uiState.value.incoming,
+        )
         sut.viewModelScope.cancel()
     }
 
