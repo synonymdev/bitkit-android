@@ -63,6 +63,7 @@ class SendFeeViewModel @Inject constructor(
     private lateinit var sendUiState: SendUiState
     private var maxFee: ULong = 0u
     private var initJob: Job? = null
+    private var totalFeeJob: Job? = null
     private var customFeeCheck: Job? = null
 
     fun init(sendUiState: SendUiState) {
@@ -75,6 +76,7 @@ class SendFeeViewModel @Inject constructor(
 
         // A fee it still looks up is for what was sent before, and would disable a rate that can be paid now.
         initJob?.cancel()
+        totalFeeJob?.cancel()
         initJob = viewModelScope.launch {
             val custom = when (val speed = sendUiState.speed) {
                 is TransactionSpeed.Custom -> speed
@@ -186,7 +188,8 @@ class SendFeeViewModel @Inject constructor(
     }
 
     private fun updateTotalFeeText() {
-        viewModelScope.launch {
+        totalFeeJob?.cancel()
+        totalFeeJob = viewModelScope.launch {
             val satsPerVByte = _uiState.value.custom?.satsPerVByte ?: 0u
             val totalFee = if (satsPerVByte > 0u) calculateTotalFee(satsPerVByte).toLong() else 0L
             val fiat = if (totalFee != 0L) currencyRepo.convertSatsToFiat(totalFee).getOrNull() else null

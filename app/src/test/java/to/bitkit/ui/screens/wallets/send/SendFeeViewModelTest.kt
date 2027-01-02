@@ -367,6 +367,27 @@ class SendFeeViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a total fee looked up for the amount before doesn't replace the one for the amount now`() = test {
+        whenever(context.getString(R.string.wallet__send_fee_total)).thenReturn("{feeSats}")
+        stubHardwareWallet(balanceSats = 100_000uL)
+        val answer = CompletableDeferred<Unit>()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            if (it.getArgument<Long>(2) == 1_000L) return@doSuspendableAnswer Result.success(500uL)
+            answer.await()
+            Result.success(900uL)
+        }
+        val before = createSendUiState(amount = 11_000uL)
+            .copy(hardwareWalletId = HARDWARE_WALLET_ID, speed = TransactionSpeed.Custom(3u))
+        sut.init(before)
+
+        sut.init(before.copy(amount = 1_000uL))
+        assertEquals("500", sut.uiState.value.totalFeeText)
+        answer.complete(Unit)
+
+        assertEquals("500", sut.uiState.value.totalFeeText)
+    }
+
+    @Test
     fun `a check left with back doesn't accept the rate once the list shows again`() = test {
         stubHardwareWallet(balanceSats = 10_000uL)
         val answer = CompletableDeferred<Unit>()
