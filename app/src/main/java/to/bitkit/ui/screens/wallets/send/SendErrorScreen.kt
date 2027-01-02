@@ -27,6 +27,7 @@ import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 
+/** Shows why a payment wasn't made. With [onClose] there is nothing to try again, so it can only be closed. */
 @Composable
 fun SendErrorScreen(
     title: String,
@@ -36,6 +37,7 @@ fun SendErrorScreen(
     secondaryText: String? = null,
     onRetry: () -> Unit,
     onContactSupport: () -> Unit,
+    onClose: (() -> Unit)? = null,
 ) {
     Content(
         title = title,
@@ -45,6 +47,7 @@ fun SendErrorScreen(
         secondaryText = secondaryText,
         onRetry = onRetry,
         onContactSupport = onContactSupport,
+        onClose = onClose,
     )
 }
 
@@ -58,6 +61,7 @@ private fun Content(
     secondaryText: String? = null,
     onRetry: () -> Unit = {},
     onContactSupport: () -> Unit = {},
+    onClose: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -90,25 +94,35 @@ private fun Content(
             )
             FillHeight()
 
-            SecondaryButton(
-                text = secondaryText ?: stringResource(R.string.wallet__send_error_support),
-                onClick = onContactSupport,
-                enabled = !isRetrying,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("Support")
-            )
+            if (onClose != null) {
+                PrimaryButton(
+                    text = stringResource(R.string.common__close),
+                    onClick = onClose,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("Close")
+                )
+            } else {
+                SecondaryButton(
+                    text = secondaryText ?: stringResource(R.string.wallet__send_error_support),
+                    onClick = onContactSupport,
+                    enabled = !isRetrying,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("Support")
+                )
 
-            VerticalSpacer(16.dp)
+                VerticalSpacer(16.dp)
 
-            PrimaryButton(
-                text = retryText ?: stringResource(R.string.common__try_again),
-                onClick = onRetry,
-                isLoading = isRetrying,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("Retry")
-            )
+                PrimaryButton(
+                    text = retryText ?: stringResource(R.string.common__try_again),
+                    onClick = onRetry,
+                    isLoading = isRetrying,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("Retry")
+                )
+            }
 
             VerticalSpacer(16.dp)
         }
