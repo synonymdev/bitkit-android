@@ -8891,6 +8891,24 @@ class BackupRepoTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `nobody knows the v0 1 usdt transfers once the capture left out this phone's unreadable record`() = test {
+        for (theirs in listOf(usdtAttempts("new" to true), usdtState(receipt("42161:0xaa:0")))) {
+            stubWalletBackup(paykitPaymentState = PaykitPaymentStateBackup(usdt = theirs))
+            val phoneKeychain = memoryKeychain()
+            phoneKeychain.upsertString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name, """{"receipts":[{"wallet":"w"}]}""")
+            val legacyBackupStore = PaykitLegacyBackupStore(phoneKeychain, json)
+            val sut = createSut(legacyBackupStore = legacyBackupStore, phoneKeychain = phoneKeychain)
+            whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+                .thenAnswer { it.getArgument<ByteArray>(1) }
+
+            sut.mergeOtherPhonesWallet().getOrThrow()
+
+            assertEquals(theirs, legacyBackupStore.load()?.paymentState?.usdt)
+            assertFailsWith<SerializationException> { legacyBackupStore.recordedUsdtTransfers() }
+        }
+    }
+
     private fun usdtAttempts(vararg attempts: Pair<String, Boolean>): JsonObject {
         val entries = attempts.joinToString(",") { (id, isStarted) ->
             """{"wallet":"w","quoteId":"$id","paymentStarted":$isStarted,"proof":null,"proofQueued":false}"""

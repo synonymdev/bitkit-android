@@ -75,6 +75,18 @@ class PaykitLegacyBackupStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a transfer only this phone recorded is told beside the kept ones, also if the capture couldn't read it`() {
+        // Without its amount, which the capture needs, it leaves out the whole record.
+        values[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] = """{"receipts":[{"paymentId":"42161:0xAA:0"}]}"""
+
+        keep("""{"attempts":[{"quoteId":"q"}],"receipts":[]}""")
+        assertEquals(setOf("42161:0xaa:0"), sut.recordedUsdtTransfers())
+
+        keep("""{"receipts":[${receipt("42161:0xbb:1")}]}""")
+        assertEquals(setOf("42161:0xaa:0", "42161:0xbb:1"), sut.recordedUsdtTransfers())
+    }
+
+    @Test
     fun `damaged kept fields aren't replaced by this phone's record, which lacks another phone's payments`() {
         values[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] = """{"receipts":[${receipt("42161:0xaa:0")}]}"""
 
