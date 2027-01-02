@@ -2962,7 +2962,7 @@ class LightningRepo @Inject constructor(
         val key = ldkSendKey(bolt11, paymentHash)
         if (!admitSend(key) { sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash) }) {
             Logger.warn("Refused a node send of '$key', it was sent meanwhile", context = TAG)
-            return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key))
+            return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key, isUnsent = true))
         }
         // Counted until the send returns, also when the hash write before it fails or is cancelled.
         var isCounted = false

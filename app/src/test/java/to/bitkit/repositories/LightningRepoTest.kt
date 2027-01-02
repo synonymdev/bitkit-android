@@ -5654,7 +5654,9 @@ class LightningRepoTest : BaseUnitTest() {
 
         sut.payInvoice("h", 1_000uL)
 
-        assertIs<PaymentPendingException>(nodeResult?.exceptionOrNull(), "the node paid an invoice Spark is sending")
+        val refusal = nodeResult?.exceptionOrNull()
+        assertIs<PaymentPendingException>(refusal, "the node paid an invoice Spark is sending")
+        assertTrue(refusal.isUnsent)
         verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
     }
 
