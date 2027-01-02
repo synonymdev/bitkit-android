@@ -11,6 +11,7 @@ import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -18,11 +19,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
+import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.models.FeeRate
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.safe
 import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.HwInsufficientFundsError
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainRecoveryFeeRate
@@ -59,10 +62,13 @@ class SendFeeViewModel @Inject constructor(
 
     private lateinit var sendUiState: SendUiState
     private var maxFee: ULong = 0u
+    private var customFeeCheck: Job? = null
 
     fun init(sendUiState: SendUiState) {
         this.sendUiState = sendUiState
         this.maxFee = getFeeLimit()
+        // The list shows again after Back, which ends what Custom was asked before.
+        endCustomFeeCheck()
         val selected = sendUiState.onchainFeeUi.rate
         val fees = sendUiState.onchainFeeUi.estimates
 
@@ -90,6 +96,19 @@ class SendFeeViewModel @Inject constructor(
                 )
             }
             updateTotalFeeText()
+            disableUnpayableRates()
+        }
+    }
+
+    private suspend fun disableUnpayableRates() {
+        if (sendUiState.hardwareWalletId == null) return
+        val feeRates = sendUiState.feeRates ?: return
+        // One without a fee can be unknown or too high for the wallet's coins. Custom asks for a rate of its own.
+        val unknown = sendUiState.onchainFeeUi.estimates.filter { it.key != FeeRate.CUSTOM && it.value == 0L }.keys
+        for (rate in unknown) {
+            val satsPerVByte = feeRates.getSatsPerVByteFor(rate.toSpeed())
+            if (satsPerVByte == 0u || feeAt(satsPerVByte).exceptionOrNull() !is HwInsufficientFundsError) continue
+            _uiState.update { it.copy(disabledRates = (it.disabledRates + rate).toImmutableSet()) }
         }
     }
 
@@ -108,6 +127,8 @@ class SendFeeViewModel @Inject constructor(
     }
 
     fun onKeyPress(key: String) {
+        // The check was for the rate before.
+        endCustomFeeCheck()
         val newInput = feeInputAfterKey(_uiState.value.input, key, _uiState.value.isPresetSelected)
 
         val satsPerVByte = newInput.toUIntOrNull() ?: 0u
@@ -117,7 +138,6 @@ class SendFeeViewModel @Inject constructor(
                 input = newInput,
                 isPresetSelected = false,
                 custom = TransactionSpeed.Custom(satsPerVByte),
-                // The check was for the rate before
                 shouldContinue = false,
             )
         }
@@ -125,12 +145,17 @@ class SendFeeViewModel @Inject constructor(
     }
 
     fun validateCustomFee() {
-        viewModelScope.launch {
-            val custom = _uiState.value.custom
-            val isValid = performValidation(custom?.satsPerVByte ?: 0u)
-            // Another rate can be typed while the fee of this one is looked up
-            _uiState.update { if (it.custom == custom) it.copy(shouldContinue = isValid) else it }
+        endCustomFeeCheck()
+        customFeeCheck = viewModelScope.launch {
+            val isValid = performValidation(_uiState.value.custom?.satsPerVByte ?: 0u)
+            _uiState.update { it.copy(shouldContinue = isValid) }
         }
+    }
+
+    private fun endCustomFeeCheck() {
+        customFeeCheck?.cancel()
+        customFeeCheck = null
+        _uiState.update { it.copy(shouldContinue = null) }
     }
 
     private suspend fun performValidation(satsPerVByte: UInt): Boolean {
@@ -177,17 +202,20 @@ class SendFeeViewModel @Inject constructor(
     }
 
     private suspend fun isAffordable(satsPerVByte: UInt): Boolean {
-        // A hardware wallet can take other coins at another rate, so its fee at this one tells, unless it has none.
-        if (sendUiState.hardwareWalletId != null) feeAt(satsPerVByte)?.let { return it <= maxFee }
-        val feeFor1SatPerVByte = feeAt(1u) ?: 0uL
+        // A hardware wallet can take other coins at another rate, so its fee at this one tells, unless it isn't known.
+        if (sendUiState.hardwareWalletId != null) {
+            feeAt(satsPerVByte)
+                .onSuccess { return it <= maxFee }
+                .onFailure { if (it is HwInsufficientFundsError) return false }
+        }
+        val feeFor1SatPerVByte = feeAt(1u).getOrDefault(0uL)
         if (feeFor1SatPerVByte == 0uL) return satsPerVByte <= MAX_VALUE
         return satsPerVByte <= (maxFee / feeFor1SatPerVByte).toUInt().coerceAtLeast(1u)
     }
 
-    suspend fun calculateTotalFee(satsPerVByte: UInt): ULong = feeAt(satsPerVByte) ?: 0uL
+    suspend fun calculateTotalFee(satsPerVByte: UInt): ULong = feeAt(satsPerVByte).getOrDefault(0uL)
 
-    /** What the wallet that pays has to pay at [satsPerVByte], null when that can't be told. */
-    private suspend fun feeAt(satsPerVByte: UInt): ULong? {
+    private suspend fun feeAt(satsPerVByte: UInt): Result<ULong> {
         val hardwareWalletId = sendUiState.hardwareWalletId
         val address = sendUiState.address
         val rate = satsPerVByte.toULong()
@@ -203,7 +231,7 @@ class SendFeeViewModel @Inject constructor(
             sendUiState.paysHardwareMax -> hwWalletRepo.maxSpendableFunding(hardwareWalletId, address, rate)
                 .map { payingBalance().safe() - it.safe() }
             else -> hwWalletRepo.estimateFundingMiningFee(hardwareWalletId, address, sendUiState.onchainAmount, rate)
-        }.getOrNull()
+        }
     }
 }
 

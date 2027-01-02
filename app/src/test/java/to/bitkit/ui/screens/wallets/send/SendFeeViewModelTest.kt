@@ -26,6 +26,7 @@ import to.bitkit.models.HwWallet
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.TransportType
 import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.HwInsufficientFundsError
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.WalletRepo
@@ -310,6 +311,60 @@ class SendFeeViewModelTest : BaseUnitTest() {
 
         assertEquals("30", sut.uiState.value.input)
         assertEquals(false, sut.uiState.value.shouldContinue)
+    }
+
+    @Test
+    fun `a custom rate the hardware wallet's coins can't cover isn't accepted, unlike one whose fee isn't known`() =
+        test {
+            stubHardwareWallet(balanceSats = 11_500uL)
+            val hardware = createSendUiState(amount = 10_000uL).copy(hardwareWalletId = HARDWARE_WALLET_ID)
+            val errors = listOf(HwInsufficientFundsError("Insufficient funds") to false, AppError("offline") to true)
+            for ((error, isAccepted) in errors) {
+                // One coin pays the lowest rate. A higher one takes a second coin, whose own fee the balance lacks.
+                whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+                    if (it.getArgument<Long>(3) == 1L) Result.success(120uL) else Result.failure(error)
+                }
+                sut.init(hardware)
+                sut.onKeyPress("9")
+
+                sut.validateCustomFee()
+
+                assertEquals(isAccepted, sut.uiState.value.shouldContinue, "$error")
+            }
+        }
+
+    @Test
+    fun `a preset the hardware wallet's coins can't cover can't be picked, unlike one whose fee isn't known`() = test {
+        stubHardwareWallet(balanceSats = 11_500uL)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            val isFast = it.getArgument<Long>(3) == 10L
+            Result.failure(if (isFast) HwInsufficientFundsError("Insufficient funds") else AppError("offline"))
+        }
+        val fees = mapOf(FeeRate.FAST to 0L, FeeRate.NORMAL to 0L, FeeRate.SLOW to 500L, FeeRate.CUSTOM to 0L)
+
+        sut.init(createSendUiState(fees = fees).copy(hardwareWalletId = HARDWARE_WALLET_ID))
+
+        assertEquals(setOf(FeeRate.FAST), sut.uiState.value.disabledRates)
+    }
+
+    @Test
+    fun `a check left with back doesn't accept the rate once the list shows again`() = test {
+        stubHardwareWallet(balanceSats = 10_000uL)
+        val answer = CompletableDeferred<Unit>()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            answer.await()
+            Result.success(423uL)
+        }
+        val state = createSendUiState(amount = 9_000uL)
+            .copy(hardwareWalletId = HARDWARE_WALLET_ID, speed = TransactionSpeed.Custom(3u))
+        sut.init(state)
+        sut.validateCustomFee()
+
+        sut.init(state)
+        answer.complete(Unit)
+
+        assertEquals("3", sut.uiState.value.input)
+        assertNotEquals(true, sut.uiState.value.shouldContinue)
     }
 
     private fun assertCustomRate(state: SendUiState, rate: String, fee: String, isAccepted: Boolean) {
