@@ -2832,7 +2832,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion that stops leaves a record made while it looked for one`() = test {
+    fun `a profile deletion that stops leaves the record of another one that began at the same time`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val reading = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -2844,22 +2844,71 @@ class PubkyRepoTest : BaseUnitTest() {
                 emit(record)
             },
         )
+        val requested = CompletableDeferred<Unit>()
         var withdrawals = 0
-        whenever(paykitWalletService.withdrawPublicEndpoints()).thenAnswer {
-            if (++withdrawals == 2) isWalletPaused.value = true
+        whenever { paykitWalletService.withdrawPublicEndpoints() }.doSuspendableAnswer {
+            // The one that withdraws last stops, once the other one sent its request.
+            if (++withdrawals == 2) {
+                requested.await()
+                isWalletPaused.value = true
+            }
         }
-        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)))
-            .thenAnswer { throw TestAppError("lost reply") }
-        val first = async { sut.deleteProfile() }
+        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY))).thenAnswer {
+            requested.complete(Unit)
+            throw TestAppError("lost reply")
+        }
+        val deletions = List(2) { async { sut.deleteProfile() } }
         reading.await()
 
-        assertTrue(sut.deleteProfile().isFailure)
         release.complete(Unit)
-        assertTrue(first.await().isFailure)
+        assertTrue(deletions.awaitAll().all { it.isFailure })
 
         assertEquals(2, withdrawals)
         assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        verifyBlocking(pubkyService, times(1)) { deletePubkyProfile(any(), any()) }
         verify(paykitWalletService, never()).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a profile deletion that stops leaves what it began to another one still under way`() = test {
+        listOf(true, false).forEachCase({ "other one stops too: $it" }) { stopsToo ->
+            resetForCase()
+            clearInvocations(paykitWalletService)
+            val stored = stubStoredPubky()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            val withdrawing = List(2) { CompletableDeferred<Unit>() }
+            val release = List(2) { CompletableDeferred<Unit>() }
+            var withdrawals = 0
+            whenever { paykitWalletService.withdrawPublicEndpoints() }.doSuspendableAnswer {
+                val index = withdrawals++
+                withdrawing[index].complete(Unit)
+                release[index].await()
+            }
+            whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)))
+                .thenAnswer { throw TestAppError("lost reply") }
+            val first = async { sut.deleteProfile() }
+            withdrawing[0].await()
+            val second = async { sut.deleteProfile() }
+            withdrawing[1].await()
+
+            isWalletPaused.value = true
+            release[0].complete(Unit)
+            assertTrue(first.await().isFailure)
+
+            assertEquals(VALID_SELF_KEY, deletedProfile.value)
+            assertTrue(stored.value.hasWithdrawnLegacyPaykitEndpoints(VALID_SELF_KEY))
+            verify(paykitWalletService, never()).resumePublicEndpoints()
+
+            isWalletPaused.value = stopsToo
+            release[1].complete(Unit)
+            assertTrue(second.await().isFailure)
+            isWalletPaused.value = false
+
+            assertEquals(VALID_SELF_KEY.takeIf { !stopsToo }, deletedProfile.value)
+            assertEquals(!stopsToo, stored.value.hasWithdrawnLegacyPaykitEndpoints(VALID_SELF_KEY))
+            verify(paykitWalletService, times(if (stopsToo) 1 else 0)).resumePublicEndpoints()
+            verifyBlocking(pubkyService, times(if (stopsToo) 0 else 1)) { deletePubkyProfile(any(), any()) }
+        }
     }
 
     @Test
