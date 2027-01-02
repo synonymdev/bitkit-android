@@ -5020,6 +5020,37 @@ class LightningRepoTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a send that may be out is pending, and only its own failure is told`() = test {
+        val errors = listOf(NodeException.PersistenceFailed("sent, not saved"), NodeException.DuplicatePayment("sent"))
+        for (error in errors) {
+            val (_, tell) = startWithKeptSends()
+            val events = mutableListOf<Event>()
+            val told = sut
+            backgroundScope.launch { told.nodeEvents.collect { events += it } }
+            runCurrent()
+            whenever(lightningService.failedSendAt("h")).thenReturn(5L)
+            whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED, updatedAt = 5))
+            whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
+                .doSuspendableAnswer { throw LdkError(error) }
+
+            assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull(), "$error")
+
+            tell(nodeFailure("h"))
+            runCurrent()
+            assertEquals(emptyList(), events.toList(), "$error, the one's before it")
+            assertNull(sut.settledSparkSendEvent("h"), "$error, the one's before it")
+            assertTrue(sut.canStillPay("h"), "$error, the one's before it")
+
+            whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED, updatedAt = 6))
+            assertIs<Event.PaymentFailed>(sut.settledSparkSendEvent("h"), "$error")
+            tell(nodeFailure("h"))
+            runCurrent()
+            assertEquals(listOf<Event>(nodeFailure("h")), events.toList(), "$error")
+            assertFalse(sut.canStillPay("h"), "$error")
+        }
+    }
+
     private var isStorageFull = false
 
     /** Saves nothing while [isStorageFull]. */

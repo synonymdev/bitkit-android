@@ -981,8 +981,8 @@ class PaykitLivePaymentRailsTest {
         whenever(repo.canListSparkPayments()).thenReturn(true)
         val sut = rails(repo)
 
-        stubPayInvoice(repo, Result.failure(LdkError(NodeException.PersistenceFailed("failed"))))
-        assertFailsWith<LdkError> { sut.submit(HASH, "bolt11", null, "refused") }
+        stubPayInvoice(repo, Result.failure(PaymentPendingException(HASH)))
+        assertFailsWith<PaymentPendingException> { sut.submit(HASH, "bolt11", null, "refused") }
 
         stubPayInvoice(repo, Result.failure(LdkError(NodeException.InvalidInvoice("refused"))))
         assertFailsWith<PaykitRailNotSent> { sut.submit(HASH, "bolt11", null, "refused") }

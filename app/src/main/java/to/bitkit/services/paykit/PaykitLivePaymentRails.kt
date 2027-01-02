@@ -65,6 +65,7 @@ import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainSendPendingError
+import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
@@ -546,7 +547,7 @@ class PaykitLivePaymentRails @Inject constructor(
             throw PaykitRailNotSent(reason, ALREADY_PAID.takeIf { isPaid })
         }
         // The node saves its record only after sending, so when it couldn't, the payment may be out.
-        if (error.asNodeException() is NodeException.PersistenceFailed) throw error
+        if (error is PaymentPendingException && sentOver == LightningRail.Ldk) throw error
         // Only a send its own rail lacks and the other has neither pending nor paid, both having listed their payments,
         // is one that went nowhere.
         val known = runSuspendCatching { lightningPayment(paymentHash, sentOver) }.getOrElse { throw error }
