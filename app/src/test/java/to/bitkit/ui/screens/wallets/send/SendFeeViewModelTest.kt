@@ -268,7 +268,7 @@ class SendFeeViewModelTest : BaseUnitTest() {
 
         assertCustomRate(hardware, rate = "3", fee = "423", isAccepted = true)
         assertCustomRate(hardware, rate = "7", fee = "987", isAccepted = true)
-        assertCustomRate(hardware, rate = "8", fee = "0", isAccepted = false)
+        assertCustomRate(hardware, rate = "8", fee = "", isAccepted = false)
         // Another rate can take other coins, whose fee is not a multiple of the lowest rate's
         whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), eq(6uL)) }
             .thenReturn(Result.success(1_001uL))
@@ -383,8 +383,7 @@ class SendFeeViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a fee that gets no answer stops no payment, and the user is told`() = test {
-        whenever(context.getString(R.string.wallet__send_fee_unknown)).thenReturn("unknown")
+    fun `a fee that gets no answer stops no payment, without a message`() = test {
         stubHardwareWallet(balanceSats = 11_500uL)
         whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
             awaitCancellation()
@@ -396,14 +395,13 @@ class SendFeeViewModelTest : BaseUnitTest() {
             sut.onSelectRate(FeeRate.FAST)
             advanceTimeBy(10_001)
             assertEquals(FeeRate.FAST, sut.uiState.value.pickedRate)
-            assertEquals("unknown", awaitItem().description)
 
             sut.validateCustomFee()
             assertTrue(sut.uiState.value.isCheckingCustom)
             advanceTimeBy(10_001)
             assertEquals(true, sut.uiState.value.shouldContinue)
             assertFalse(sut.uiState.value.isCheckingCustom)
-            assertEquals("unknown", awaitItem().description)
+            expectNoEvents()
         }
     }
 

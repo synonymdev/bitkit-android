@@ -167,7 +167,6 @@ class SendFeeViewModel @Inject constructor(
                 tellPresetTooHigh()
                 return@launch
             }
-            if (rate != FeeRate.CUSTOM && state.fees[rate] == 0L) tellFeeUnknown()
             _uiState.update { it.copy(waitingRate = null, pickedRate = rate) }
         }
     }
@@ -234,13 +233,9 @@ class SendFeeViewModel @Inject constructor(
             return false
         }
 
-        when (withTimeoutOrNull(FEE_CHECK_TIMEOUT) { isAffordable(satsPerVByte) }) {
-            true -> Unit
-            false -> {
-                tellFeeTooHigh()
-                return false
-            }
-            null -> tellFeeUnknown()
+        if (withTimeoutOrNull(FEE_CHECK_TIMEOUT) { isAffordable(satsPerVByte) } == false) {
+            tellFeeTooHigh()
+            return false
         }
 
         return true
@@ -258,31 +253,27 @@ class SendFeeViewModel @Inject constructor(
         title = context.getString(R.string.wallet__max_possible_fee_rate),
     )
 
-    private suspend fun tellFeeUnknown() = ToastEventBus.send(
-        type = Toast.ToastType.INFO,
-        title = context.getString(R.string.wallet__send_fee_and_speed),
-        description = context.getString(R.string.wallet__send_fee_unknown),
-    )
-
     private fun updateTotalFeeText() {
         totalFeeJob?.cancel()
         totalFeeJob = viewModelScope.launch {
             val satsPerVByte = _uiState.value.custom?.satsPerVByte ?: 0u
             val totalFee = if (satsPerVByte > 0u) calculateTotalFee(satsPerVByte).toLong() else 0L
-            val fiat = if (totalFee != 0L) currencyRepo.convertSatsToFiat(totalFee).getOrNull() else null
-
-            val totalFeeText = fiat?.let {
-                context.getString(R.string.wallet__send_fee_total_fiat)
-                    .replace("{feeSats}", "$totalFee")
-                    .replace("{fiatSymbol}", it.symbol)
-                    .replace("{fiatFormatted}", it.formatted)
-            } ?: context.getString(R.string.wallet__send_fee_total).replace("{feeSats}", "$totalFee")
+            // One that isn't known shows no amount, as in the list
+            val totalFeeText = if (totalFee != 0L) formatTotalFee(totalFee) else ""
 
             _uiState.update {
                 if ((it.custom?.satsPerVByte ?: 0u) == satsPerVByte) it.copy(totalFeeText = totalFeeText) else it
             }
         }
     }
+
+    private suspend fun formatTotalFee(totalFee: Long): String =
+        currencyRepo.convertSatsToFiat(totalFee).getOrNull()?.let {
+            context.getString(R.string.wallet__send_fee_total_fiat)
+                .replace("{feeSats}", "$totalFee")
+                .replace("{fiatSymbol}", it.symbol)
+                .replace("{fiatFormatted}", it.formatted)
+        } ?: context.getString(R.string.wallet__send_fee_total).replace("{feeSats}", "$totalFee")
 
     /** Null when the fee isn't known, so nobody can tell. */
     private suspend fun isAffordable(satsPerVByte: UInt): Boolean? {

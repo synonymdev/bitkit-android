@@ -140,11 +140,6 @@ private fun Content(
                 isSelected = uiState.selected == feeRate && payMethod == SendMethod.ONCHAIN,
                 isDisabled = feeRate in uiState.disabledRates,
                 onClick = { onSelect(feeRate) },
-                description = if (feeRate in uiState.checkingRates) {
-                    stringResource(R.string.wallet__send_fee_checking)
-                } else {
-                    stringResource(feeRate.description)
-                },
                 modifier = Modifier.testTag("fee_${feeRate.name}_button"),
             )
         }
@@ -154,7 +149,7 @@ private fun Content(
         PrimaryButton(
             text = stringResource(R.string.common__continue),
             onClick = onContinue,
-            enabled = uiState.waitingRate == null,
+            isLoading = uiState.waitingRate != null,
             modifier = Modifier
                 .padding(horizontal = 16.dp)
                 .testTag("continue_btn")
