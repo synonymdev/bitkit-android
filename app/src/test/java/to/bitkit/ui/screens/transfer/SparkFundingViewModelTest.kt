@@ -18,6 +18,7 @@ import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -99,7 +100,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.lightning__spending_amount__error_balance__title)).thenReturn("Short")
         whenever(walletRepo.balanceState).thenReturn(MutableStateFlow(BalanceState(maxSendOnchainSats = 100_000u)))
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
-        whenever(lightningRepo.walletCheck()).thenReturn({ isSameWallet })
+        doReturn({ isSameWallet }).whenever(lightningRepo).walletCheck()
         whenever(lightningRepo.onchainSendAttemptUpdates).thenReturn(attemptUpdates)
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(CurrencyState()))
         whenever(sparkRepo.depositClaims).thenReturn(MutableStateFlow(emptyMap()))
