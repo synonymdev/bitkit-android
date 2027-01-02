@@ -23,6 +23,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.R
 import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
@@ -30,6 +31,7 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
+import to.bitkit.repositories.PubkyProfileDeletionOpenError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.RingSignInError
@@ -384,6 +386,47 @@ class ProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `tags can't change any more once a deletion left only the copy of the profile`() = test {
+        val profile = createProfile()
+        val isOnPubkyApp = MutableStateFlow(true)
+        val sut = createSut(
+            profile = profile,
+            publicKey = profile.publicKey,
+            isOnPubkyApp = isOnPubkyApp,
+            isDeletionOpen = MutableStateFlow(true),
+        )
+        sut.uiState.test {
+            advanceUntilIdle()
+            assertTrue(expectMostRecentItem().canEditTags)
+
+            isOnPubkyApp.value = false
+            advanceUntilIdle()
+
+            expectMostRecentItem().let {
+                assertTrue(it.canEdit)
+                assertFalse(it.canEditTags)
+            }
+        }
+    }
+
+    @Test
+    fun `a tag refused as a deletion is still open says that the profile wasn't deleted yet`() = test {
+        val sut = createSut(createProfile(), revision = null)
+        whenever(context.getString(R.string.profile__delete_error_description)).thenReturn("Not deleted yet")
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.failure(PubkyProfileDeletionOpenError))
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.removeTag("Founder")
+        advanceUntilIdle()
+
+        assertEquals("Not deleted yet", toasts.single().description)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `tags of a profile that is still there change after a deletion that failed`() = test {
         val profile = createProfile()
         val sut = createSut(
@@ -614,6 +657,7 @@ class ProfileViewModelTest : BaseUnitTest() {
         cachedProfile: PubkyCachedProfile? = null,
         signIn: MutableStateFlow<PubkySignIn?> = MutableStateFlow(SIGN_IN),
         revision: String? = "revision",
+        isOnPubkyApp: MutableStateFlow<Boolean> = MutableStateFlow(revision != null),
         isDeletionOpen: MutableStateFlow<Boolean> = MutableStateFlow(false),
         onLoadProfile: () -> Unit = {},
         onRestore: suspend () -> Boolean = { false },
@@ -625,6 +669,7 @@ class ProfileViewModelTest : BaseUnitTest() {
             ProfileEditBase(profileFlow.value, revision, signIn = signIn.value)
         }
         whenever(pubkyRepo.isProfileDeletionOpen).thenReturn(isDeletionOpen)
+        whenever(pubkyRepo.isProfileOnPubkyApp).thenReturn(isOnPubkyApp)
         whenever(pubkyRepo.signIn).thenReturn(signIn)
         whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn.value }
         whenever(pubkyRepo.readOnlyProfile).thenReturn(readOnlyProfileFlow)

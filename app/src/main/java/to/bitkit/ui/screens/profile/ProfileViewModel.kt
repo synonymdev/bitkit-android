@@ -88,7 +88,10 @@ class ProfileViewModel @Inject constructor(
             ProfileControls(showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey, showsAuthorizedApps)
         },
         pubkyRepo.isProfileDeletionOpen,
-    ) { controls, isDeletionOpen -> controls.copy(isDeletionOpen = isDeletionOpen) }
+        pubkyRepo.isProfileOnPubkyApp,
+    ) { controls, isDeletionOpen, isOnPubkyApp ->
+        controls.copy(isOnlyCopyLeft = isDeletionOpen && !isOnPubkyApp)
+    }
 
     init {
         if (pubkyRepo.isLoadingProfile.value) loadProfileAfterInFlightLoad() else loadProfile()
@@ -282,7 +285,7 @@ class ProfileViewModel @Inject constructor(
         publicKey = publicKey ?: profile?.publicKey,
         canEdit = publicKey != null && publicKey == pubkyRepo.profile.value?.publicKey,
         canEditTags = publicKey != null && publicKey == pubkyRepo.profile.value?.publicKey &&
-            !(controls.isDeletionOpen && pubkyRepo.profileEditBase().revision == null),
+            !controls.isOnlyCopyLeft,
         isLoading = isLoading,
         showSignOutDialog = controls.showSignOutDialog,
         isSigningOut = controls.isSigningOut,
@@ -356,7 +359,7 @@ private data class ProfileControls(
     val showAddTagSheet: Boolean = false,
     val copiedPublicKey: String? = null,
     val showsAuthorizedApps: Boolean = false,
-    val isDeletionOpen: Boolean = false,
+    val isOnlyCopyLeft: Boolean = false,
 )
 
 sealed interface ProfileEffect {

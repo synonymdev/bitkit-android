@@ -12,6 +12,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -41,6 +42,7 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.ProfileDeletion
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
+import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
@@ -422,6 +424,143 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `save creates a profile again that is only left as a copy, once it looked what is left`() = test {
+        for (tags in listOf(listOf("friend"), listOf("friend", "work"))) {
+            reset(pubkyRepo)
+            val steps = mutableListOf<String>()
+            val sut = createSut(revision = null, isDeletionOpen = true)
+            stubLook(steps) { Result.success(ProfileEditBase(createProfile(emptyList()), null, signIn = SIGN_IN)) }
+            stubPhotoSaves(steps) { Result.success(Unit) }
+            advanceUntilIdle()
+            (tags - "friend").forEach(sut::addTag)
+
+            sut.save()
+            advanceUntilIdle()
+
+            assertEquals(listOf("look", "save Alice $IMAGE_URL on null"), steps)
+            verify(pubkyRepo).saveProfile(
+                eq("Alice"),
+                eq("Hello"),
+                any(),
+                eq(tags),
+                eq(IMAGE_URL),
+                argThat { revision == null && !keepsDeletion },
+            )
+        }
+    }
+
+    @Test
+    fun `after a failed deletion the form keeps what the user changed and takes the rest from what is left`() = test {
+        val left = ProfileEditBase(
+            createProfile(emptyList()).copy(bio = "Left", imageUrl = null, tags = listOf("friend", "other")),
+            revision = null,
+            signIn = SIGN_IN,
+        )
+        val steps = mutableListOf<String>()
+        val sut = createSut()
+        stubLook(steps) { Result.success(left) }
+        stubPhotoSaves(steps) { Result.success(Unit) }
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any()))
+            .thenReturn(Result.failure(TestAppError("Offline")))
+        advanceUntilIdle()
+        sut.onNameChange("Alicia")
+        sut.addTag("work")
+
+        sut.deleteProfile()
+        advanceUntilIdle()
+
+        sut.uiState.value.let {
+            assertEquals("Alicia" to "Left", it.name to it.bio)
+            assertEquals(listOf("friend", "other", "work"), it.tags.toList())
+            assertTrue(it.links.isEmpty())
+            assertNull(it.imageUrl)
+        }
+        sut.save()
+        advanceUntilIdle()
+        assertEquals(listOf("look", "save Alicia null on null"), steps)
+    }
+
+    @Test
+    fun `a save that can't tell what a failed deletion left says so and keeps the draft`() = test {
+        val steps = mutableListOf<String>()
+        val sut = createSut()
+        stubLook(steps) { Result.failure(TestAppError("Offline")) }
+        stubPhotoSaves(steps) { Result.success(Unit) }
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any()))
+            .thenReturn(Result.failure(TestAppError("Offline")))
+        advanceUntilIdle()
+        sut.onNameChange("Alicia")
+        sut.deleteProfile()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(listOf("look", "look"), steps)
+        assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+        assertEquals("Alicia", sut.uiState.value.name)
+        assertFalse(sut.uiState.value.isSaving)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a save refused after a failed deletion keeps the draft and the photo`() = test {
+        val live = ProfileEditBase(createProfile(emptyList()).copy(bio = "Live"), "live", signIn = SIGN_IN)
+        val steps = mutableListOf<String>()
+        val sut = createSut()
+        stubLook(steps) { Result.success(live) }
+        stubPhotoSaves(steps) {
+            val isRefused = steps.count { it.startsWith("save") } == 1
+            if (isRefused) Result.failure(PubkyProfileChangedError(TestAppError("Changed"))) else Result.success(Unit)
+        }
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).thenReturn(Result.success("pubky://avatar"))
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any()))
+            .thenReturn(Result.failure(TestAppError("Offline")))
+        selectAvatar(sut)
+        sut.onNameChange("Alicia")
+        sut.deleteProfile()
+        advanceUntilIdle()
+
+        sut.save()
+        advanceUntilIdle()
+
+        sut.uiState.value.let {
+            assertEquals("Alicia" to "Live", it.name to it.bio)
+            assertTrue(it.newAvatarBytes != null)
+        }
+        verifyBlocking(pubkyRepo, never()) { loadProfile() }
+        sut.save()
+        advanceUntilIdle()
+        assertEquals(
+            listOf("look", "save Alicia pubky://avatar on revision", "look", "save Alicia pubky://avatar on live"),
+            steps,
+        )
+    }
+
+    @Test
+    fun `a new photo that fails once the profile is gone brings no old picture back`() = test {
+        val gone = ProfileEditBase(createProfile(emptyList()).copy(imageUrl = null), null, signIn = SIGN_IN)
+        val steps = mutableListOf<String>()
+        val sut = createSut()
+        stubLook(steps) { Result.success(gone) }
+        stubPhotoSaves(steps) { Result.success(Unit) }
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN)))
+            .thenReturn(Result.failure(TestAppError("Offline")))
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any()))
+            .thenReturn(Result.failure(TestAppError("Offline")))
+        selectAvatar(sut)
+        sut.deleteProfile()
+        advanceUntilIdle()
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(listOf("look", "save Alice null on null"), steps)
+    }
+
+    @Test
     fun `a profile pubky app doesn't have yet is saved before its new photo`() = test {
         val created = ProfileEditBase(createProfile(emptyList()).copy(name = "Fitted"), "created", signIn = SIGN_IN)
         // The user is told about the tags only when the save with the photo leaves them out too.
@@ -449,6 +588,26 @@ class EditProfileViewModelTest : BaseUnitTest() {
                 steps,
             )
         }
+    }
+
+    @Test
+    fun `a new photo takes out no tag another phone added to what a deletion left`() = test {
+        val stored = createProfile(emptyList()).copy(tags = listOf("friend", "theirs"))
+        val saves = mutableListOf<Pair<List<String>, List<String>?>>()
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any())).doSuspendableAnswer {
+            saves += it.getArgument<List<String>>(3) to it.getArgument<ProfileEditBase>(5).profile?.tags
+            Result.success(Unit)
+        }
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).thenReturn(Result.success("pubky://avatar"))
+        val sut = createSut(revision = null)
+        selectAvatar(sut)
+        whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(stored, "created", signIn = SIGN_IN))
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(2, saves.size)
+        assertEquals(listOf("friend") to listOf("friend"), saves.last())
     }
 
     @Test
@@ -547,6 +706,28 @@ class EditProfileViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(listOf("upload", "save Alice pubky://avatar on revision"), steps)
+    }
+
+    @Test
+    fun `a save with a new photo counts the profile deletions from before the upload`() = test {
+        val saved = mutableListOf<Long>()
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any())).doSuspendableAnswer {
+            saved += it.getArgument<ProfileEditBase>(5).deletionGeneration
+            Result.success(Unit)
+        }
+        var generation = 2L
+        whenever(pubkyRepo.profileDeletionGeneration(SIGN_IN)).thenAnswer { generation }
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).doSuspendableAnswer {
+            generation = 4L
+            Result.success("pubky://avatar")
+        }
+        val sut = createSut()
+        selectAvatar(sut)
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(listOf(2L), saved)
     }
 
     @Test
@@ -1128,6 +1309,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         revision: String? = "revision",
         notLoadedFirst: Boolean = false,
         storedPublicKey: String? = TEST_PUBLIC_KEY,
+        isDeletionOpen: Boolean = false,
     ): EditProfileViewModel {
         whenever(context.getString(any<Int>())).thenReturn("")
         if (ringCheck != null) {
@@ -1144,6 +1326,8 @@ class EditProfileViewModelTest : BaseUnitTest() {
         } else {
             whenever(pubkyRepo.profileEditBase()).thenReturn(loaded)
         }
+        whenever(pubkyRepo.isProfileDeletionOpen).thenReturn(flowOf(isDeletionOpen))
+        whenever { pubkyRepo.reloadAfterFailedDeletion(any()) }.thenReturn(Result.success(loaded))
         // A deferred restore clears the published key with the sign-in; the stored identity's key stays readable.
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(signIn?.publicKey))
         whenever { pubkyRepo.storedIdentityPublicKey() }.thenReturn(storedPublicKey)
@@ -1154,6 +1338,13 @@ class EditProfileViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             paykitWalletService = paykitWalletService,
         )
+    }
+
+    private fun stubLook(steps: MutableList<String>, look: () -> Result<ProfileEditBase>) {
+        whenever { pubkyRepo.reloadAfterFailedDeletion(any()) }.doSuspendableAnswer {
+            steps += "look"
+            look()
+        }
     }
 
     private suspend fun stubPhotoSaves(steps: MutableList<String>, save: () -> Result<Unit>) {

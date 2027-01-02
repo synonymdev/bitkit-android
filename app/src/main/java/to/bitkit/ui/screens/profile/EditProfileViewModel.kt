@@ -46,9 +46,11 @@ import to.bitkit.repositories.ProfileDeletion
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyProfileChangedError
+import to.bitkit.repositories.PubkyProfileDeletionOpenError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.mergedTags
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.components.ProfileEditLink
@@ -74,6 +76,12 @@ class EditProfileViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var loadGeneration = 0
     private var deleteQuestion: Job? = null
+
+    /** Whether a deletion failed, so what the form started from can be gone. */
+    private var hasFailedDeletion = false
+
+    /** Whether it isn't known yet what a failed deletion left of the profile. */
+    private var isReloadOwed = false
 
     private val _uiState = MutableStateFlow(EditProfileUiState())
     val uiState = _uiState.asStateFlow()
@@ -105,7 +113,11 @@ class EditProfileViewModel @Inject constructor(
             val isRestoring = editBase.signIn == null && publicKey.isNotEmpty()
             if (isRestoring) reloadOnSignIn(publicKey)
             val removal = if (pubkyRepo.isRingAdoptedIdentity()) ProfileRemoval.UNLINK else ProfileRemoval.DELETE
+            // It can have failed before the screen opened.
+            val isDeletionOpen = pubkyRepo.isProfileDeletionOpen.first()
             if (generation != loadGeneration) return@launch
+            hasFailedDeletion = isDeletionOpen
+            isReloadOwed = isDeletionOpen
             if (profile != null) {
                 _uiState.update {
                     it.copy(
@@ -157,6 +169,59 @@ class EditProfileViewModel @Inject constructor(
         val needsLoad = base.signIn != null && base.revision == null
         if (needsLoad) pubkyRepo.loadProfile()
         return if (needsLoad) pubkyRepo.profileEditBase() else base
+    }
+
+    /**
+     * Has the form keep what the user changed, and take the rest from what a failed deletion left. An edit of a profile
+     * that changed since is refused once, unless the user [knowsOfChange]. The form stays as it is when this fails, and
+     * the next save tries it again.
+     */
+    private suspend fun reloadAfterFailedDeletion(
+        signIn: PubkySignIn?,
+        knowsOfChange: Boolean = false,
+    ): Result<Unit> {
+        hasFailedDeletion = true
+        isReloadOwed = true
+        if (signIn == null) return Result.failure(PubkyContactError.SignInChanged)
+        val generation = loadGeneration
+        val left = pubkyRepo.reloadAfterFailedDeletion(signIn).getOrElse { return Result.failure(it) }
+        // The screen shows another identity, or the same one afresh.
+        if (generation != loadGeneration) return Result.failure(PubkyContactError.SignInChanged)
+        isReloadOwed = false
+        val isSame = left.revision != null && left.revision == editBase.revision
+        val isRefusedOnce = left.revision != null && !knowsOfChange && _uiState.value.isChangedFrom(editBase.profile)
+        if (!isSame && !isRefusedOnce) keepEdits(left)
+        return Result.success(Unit)
+    }
+
+    private fun keepEdits(left: ProfileEditBase) {
+        val opened = editBase
+        val there = left.profile
+        val openedTags = opened.profile?.tags.orEmpty()
+        if (there != null) {
+            _uiState.update {
+                // Unread ones stay as the form has them, and a save adds its changes to the stored ones.
+                val tags = it.tags.takeIf { left.tagsUnread }
+                    ?: mergedTags(there.tags, openedTags, opened.triedTags, it.tags).toImmutableList()
+                it.copy(tags = tags, imageUrl = there.imageUrl)
+            }
+        } else {
+            _uiState.update { it.copy(imageUrl = null) }
+        }
+        val base = if (left.tagsUnread) {
+            left.copy(
+                profile = there?.copy(tags = openedTags.toImmutableList()),
+                triedTags = opened.triedTags,
+            )
+        } else {
+            left
+        }
+        goOnFrom(base, _uiState.value.withFieldsOf(opened.profile))
+    }
+
+    private fun reloadAfterRefusedSave(signIn: PubkySignIn?) {
+        if (!hasFailedDeletion) return reloadAfterExternalEdit()
+        viewModelScope.launch { reloadAfterFailedDeletion(signIn, knowsOfChange = true) }
     }
 
     private fun reloadAfterExternalEdit() {
@@ -281,14 +346,27 @@ class EditProfileViewModel @Inject constructor(
 
     fun save() {
         viewModelScope.launch {
-            val state = _uiState.value
-            if (state.isBusy || state.isRestoring || state.linkErrors.isNotEmpty()) return@launch
+            val isBlocked = _uiState.value.let { it.isBusy || it.isRestoring || it.linkErrors.isNotEmpty() }
+            if (isBlocked) return@launch
             _uiState.update { it.copy(isSaving = true) }
-            val base = editBase.copy(signIn = loadedIdentitySignIn())
+            val signIn = loadedIdentitySignIn()
             // A save begun without a sign-in fails with an error; only a sign-out mid-save ends quietly.
-            val wasSignedIn = base.signIn != null
+            val wasSignedIn = signIn != null
+            val look = if (isReloadOwed) reloadAfterFailedDeletion(signIn) else Result.success(Unit)
+            val state = _uiState.value
+            if (look.isSuccess && state.linkErrors.isNotEmpty()) {
+                _uiState.update { it.copy(isSaving = false) }
+                return@launch
+            }
 
-            save(state, base).onSuccess {
+            look.fold(
+                onSuccess = {
+                    // Taken before a photo goes out, which the profile can be deleted during.
+                    val generation = pubkyRepo.profileDeletionGeneration(signIn)
+                    save(state, editBase.copy(signIn = signIn, deletionGeneration = generation))
+                },
+                onFailure = { Result.failure(it) },
+            ).onSuccess {
                 _uiState.update { it.copy(isSaving = false) }
                 ToastEventBus.send(
                     type = Toast.ToastType.SUCCESS,
@@ -313,7 +391,7 @@ class EditProfileViewModel @Inject constructor(
                         context.getString(R.string.profile__edit_link_error, link.label)
                     } ?: it.profileSaveErrorText(context),
                 )
-                if (changed) reloadAfterExternalEdit()
+                if (changed) reloadAfterRefusedSave(signIn)
                 // The other fields are on pubky.app, so a retry starts from their revision.
                 if (it is PubkyProfileTagsNotSavedError) goOnFrom(it.base, state)
             }
@@ -335,7 +413,14 @@ class EditProfileViewModel @Inject constructor(
 
         // pubky.app takes an avatar only for a profile it has, so one it doesn't have yet is saved without it first.
         val created = when (val error = save(edited, base).exceptionOrNull()) {
-            null -> pubkyRepo.profileEditBase().copy(signIn = base.signIn)
+            // The form's tags are saved, so others it has by now are another phone's, not ones the user took out.
+            null -> pubkyRepo.profileEditBase().let {
+                it.copy(
+                    profile = it.profile?.copy(tags = state.tags),
+                    signIn = base.signIn,
+                    deletionGeneration = base.deletionGeneration,
+                )
+            }
             is PubkyProfileTagsNotSavedError -> error.base
             else -> return Result.failure(error)
         }
@@ -469,6 +554,8 @@ class EditProfileViewModel @Inject constructor(
             } else {
                 val error = requireNotNull(result.exceptionOrNull()) { "Profile delete failed without an error" }
                 Logger.error("Failed to delete profile", error, context = TAG)
+                // It can have taken the profile, so a save must not start from the one the form opened with.
+                viewModelScope.launch { reloadAfterFailedDeletion(loadedIdentitySignIn()) }
                 if (ToastEventBus.sendPaused(error, context)) return
                 _uiState.update { it.failedToDelete(error) }
             }
@@ -516,6 +603,17 @@ data class EditProfileUiState(
     /** Whether a deletion is prepared, asked about or under way, until its last question is answered. */
     val isDeletionOpen: Boolean
         get() = isCheckingDelete || isDeleting || showDeleteDialog || showDeleteFailureDialog || showSubscriptionsDialog
+
+    /** Whether the user changed anything since the form was filled from [profile]. */
+    fun isChangedFrom(profile: PubkyProfile?): Boolean =
+        newAvatarBytes != null || tags != profile?.tags.orEmpty() || this != withFieldsOf(profile)
+
+    /** This state with the name, bio and links the form showed when it was filled from [profile]. */
+    fun withFieldsOf(profile: PubkyProfile?): EditProfileUiState = copy(
+        name = profile?.name.orEmpty(),
+        bio = profile?.bio.orEmpty(),
+        links = profile?.links.orEmpty().map { ProfileEditLink(label = it.label, url = it.url) }.toImmutableList(),
+    )
 
     fun failedToDelete(error: Throwable): EditProfileUiState = when (error) {
         PubkyContactError.SubscriptionsToEnd -> copy(showDeleteDialog = true, endsSubscriptions = true)
@@ -593,6 +691,7 @@ private fun Throwable.rejectedLink(links: List<ProfileEditLink>): ProfileEditLin
 internal fun Throwable.profileSaveErrorText(context: Context): String? = when {
     this is PubkyProfileChangedError -> context.getString(R.string.profile__edit_changed_error)
     this is PubkyProfileTagsNotSavedError -> context.getString(R.string.profile__edit_tags_error)
+    this == PubkyProfileDeletionOpenError -> context.getString(R.string.profile__delete_error_description)
     // Their messages are internal; the error's title says enough.
     this == PubkyContactError.SignInChanged || isPubkyProfileIdentityChanged() -> null
     else -> toastDescription(context)
