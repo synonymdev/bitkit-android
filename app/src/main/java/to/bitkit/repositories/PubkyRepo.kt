@@ -2655,13 +2655,15 @@ class PubkyRepo @Inject constructor(
             // Whom the wallet has besides these is known only once it is asked.
             whileDeleting(_contacts.value.map { it.publicKey }) { deleteAllContacts(signIn) }
             profileWrites(signIn.publicKey).mutex.withLock {
-                // First, so a deletion cancelled before its request leaves nothing of it open.
+                // First, so a deletion that fails or is cancelled before its request leaves nothing of it open.
+                val known = ownProfileRevision.value
+                val revision = if (isRings) null else known ?: whileSignedIn(signIn) { fetchProfileRevision(signIn) }
                 currentCoroutineContext().ensureActive()
                 whileSignedIn(signIn) { moveProfileDeletionGeneration(signIn) }
                 try {
                     if (!isRings) {
                         progress.mayBeDeleted = true
-                        whileSignedIn(signIn) { deletePubkyAppProfile(signIn) }
+                        whileSignedIn(signIn) { deletePubkyAppProfile(signIn, revision, isFetched = known == null) }
                         // Only the request's success changes the sharing preference.
                         val isRecorded = withContext(NonCancellable) { markDeletion(DeletionMark.Deleted(signIn)) }
                         if (!isRecorded) throw PubkyContactError.SignInChanged
@@ -2797,6 +2799,11 @@ class PubkyRepo @Inject constructor(
 
             // A deletion that failed after withdrawing left the endpoints withdrawn, recorded or not.
             is DeletionMark.Created -> {
+                // One begun under the sign-in before may have sent its request since: a later load tells what is left.
+                val mayBeDeleted = recordedDeletions.any { (deletion, deleting) ->
+                    deleting.publicKey == mark.signIn.publicKey && deletion.mayBeDeleted
+                }
+                if (mayBeDeleted) return@withLock false
                 forgetDeletionRecord()
                 paykitWalletService.resumePublicEndpoints()
             }
@@ -2917,16 +2924,18 @@ class PubkyRepo @Inject constructor(
         Logger.info("Deleted all contacts", context = TAG)
     }
 
-    private suspend fun deletePubkyAppProfile(signIn: PubkySignIn) {
+    private suspend fun fetchProfileRevision(signIn: PubkySignIn): String? =
+        pubkyService.fetchPubkyProfileWithRevision(signIn.publicKey)?.revision
+
+    /** Deletes the profile at [revision]; without one there is none. One just fetched isn't looked up again. */
+    private suspend fun deletePubkyAppProfile(signIn: PubkySignIn, revision: String?, isFetched: Boolean) {
+        if (revision == null) return
         val publicKey = signIn.publicKey
-        val known = ownProfileRevision.value
-        val revision = known ?: pubkyService.fetchPubkyProfileWithRevision(publicKey)?.revision ?: return
-        requireCurrent(signIn)
         runSuspendCatching {
             withPubkyAppScope(signIn) { pubkyService.deletePubkyProfile(revision, publicKey) }
         }.getOrElse {
-            if (known == null || !it.isPubkyConcurrentUpdate()) throw it
-            val current = pubkyService.fetchPubkyProfileWithRevision(publicKey)?.revision
+            if (isFetched || !it.isPubkyConcurrentUpdate()) throw it
+            val current = fetchProfileRevision(signIn)
             requireCurrent(signIn)
             if (current != null) withPubkyAppScope(signIn) { pubkyService.deletePubkyProfile(current, publicKey) }
         }

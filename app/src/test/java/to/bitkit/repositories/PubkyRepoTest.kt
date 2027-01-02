@@ -2834,38 +2834,107 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `a profile deletion that stops leaves the record of another one that began at the same time`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        val reading = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
+        var reads = 0
+        val releaseRead = CompletableDeferred<Unit>()
         whenever(settingsStore.deletedPubkyProfile).thenReturn(
             flow {
                 val record = deletedProfile.value
                 // Only the first deletion's read waits, and then tells what it saw before.
-                if (reading.complete(Unit)) release.await()
+                if (++reads == 1) releaseRead.await()
                 emit(record)
             },
         )
-        val requested = CompletableDeferred<Unit>()
+        val release = List(2) { CompletableDeferred<Unit>() }
         var withdrawals = 0
         whenever { paykitWalletService.withdrawPublicEndpoints() }.doSuspendableAnswer {
-            // The one that withdraws last stops, once the other one sent its request.
-            if (++withdrawals == 2) {
-                requested.await()
-                isWalletPaused.value = true
-            }
-        }
-        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY))).thenAnswer {
-            requested.complete(Unit)
-            throw TestAppError("lost reply")
+            release[withdrawals++].await()
         }
         val deletions = List(2) { async { sut.deleteProfile() } }
-        reading.await()
+        advanceUntilIdle()
+        // The other one looks for an earlier record only once this one made its own.
+        assertEquals(1, reads)
+        releaseRead.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(2, withdrawals)
 
-        release.complete(Unit)
+        isWalletPaused.value = true
+        release[0].complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1, deletions.count { it.isCompleted })
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+
+        release[1].complete(Unit)
         assertTrue(deletions.awaitAll().all { it.isFailure })
 
-        assertEquals(2, withdrawals)
+        assertNull(deletedProfile.value)
+        verify(paykitWalletService).resumePublicEndpoints()
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+    }
+
+    @Test
+    fun `a profile deletion that can't look the profile up ends only its own record`() = test {
+        listOf("fails" to null, "cancelled" to null, "fails" to VALID_SELF_KEY)
+            .forEachCase({ "lookup: ${it.first}, recorded before: ${it.second != null}" }) { (lookup, before) ->
+                resetForCase()
+                authenticateForTesting(publicKey = VALID_SELF_KEY)
+                // No revision is known then.
+                whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }.thenReturn(null)
+                sut.loadProfile()
+                var recorded: String? = null
+                whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }.doSuspendableAnswer {
+                    recorded = deletedProfile.value
+                    if (lookup == "cancelled") awaitCancellation()
+                    throw TestAppError("offline")
+                }
+                deletedProfile.value = before
+                clearInvocations(paykitWalletService)
+
+                val deletion = async { sut.deleteProfile() }
+                advanceUntilIdle()
+                if (lookup == "cancelled") deletion.cancelAndJoin() else assertTrue(deletion.await().isFailure)
+
+                assertEquals(VALID_SELF_KEY, recorded)
+                assertEquals(before, deletedProfile.value)
+                verify(paykitWalletService, times(if (before == null) 1 else 0)).resumePublicEndpoints()
+                verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+            }
+    }
+
+    @Test
+    fun `a profile created while a deletion sends its request leaves the record`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        val withdrawing = CompletableDeferred<Unit>()
+        val withdrawn = CompletableDeferred<Unit>()
+        whenever { paykitWalletService.withdrawPublicEndpoints() }.doSuspendableAnswer {
+            withdrawing.complete(Unit)
+            withdrawn.await()
+        }
+        val requested = CompletableDeferred<Unit>()
+        val answered = CompletableDeferred<Unit>()
+        whenever { pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }.doSuspendableAnswer {
+            requested.complete(Unit)
+            answered.await()
+            throw TestAppError("lost reply")
+        }
+        val deletion = async { sut.deleteProfile() }
+        withdrawing.await()
+        // The created profile is out but its sign-in hasn't begun, so the deletion still goes on.
+        whenever { pubkyStore.update(any()) }.doSuspendableAnswer {
+            if (withdrawn.complete(Unit)) requested.await()
+        }
+
+        assertTrue(sut.createIdentity("Again", "", emptyList(), emptyList(), null).isSuccess)
+
+        assertTrue(requested.isCompleted)
+        assertFalse(deletion.isCompleted)
         assertEquals(VALID_SELF_KEY, deletedProfile.value)
-        verifyBlocking(pubkyService, times(1)) { deletePubkyProfile(any(), any()) }
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+        answered.complete(Unit)
+        assertTrue(deletion.await().isFailure)
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
         verify(paykitWalletService, never()).resumePublicEndpoints()
     }
 
@@ -2879,11 +2948,12 @@ class PubkyRepoTest : BaseUnitTest() {
             val withdrawing = List(2) { CompletableDeferred<Unit>() }
             val release = List(2) { CompletableDeferred<Unit>() }
             var withdrawals = 0
-            whenever { paykitWalletService.withdrawPublicEndpoints() }.doSuspendableAnswer {
+            // Stubbed without a call, which would run the earlier case's answer.
+            doSuspendableAnswer {
                 val index = withdrawals++
                 withdrawing[index].complete(Unit)
                 release[index].await()
-            }
+            }.whenever(paykitWalletService).withdrawPublicEndpoints()
             whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)))
                 .thenAnswer { throw TestAppError("lost reply") }
             val first = async { sut.deleteProfile() }
@@ -3047,6 +3117,8 @@ class PubkyRepoTest : BaseUnitTest() {
             clearInvocations(pubkyService, paykitWalletService)
 
             restarted.saveProfile(shown.name, shown.bio, shown.links, tags, shown.imageUrl, base).getOrThrow()
+            // The copy's write it started goes first, or that one would take the place of the call verified below.
+            yield()
 
             val update = argumentCaptor<PubkyProfileUpdate>()
             verifyBlocking(pubkyService) { publishPubkyProfile(update.capture(), isNull(), eq(VALID_SELF_KEY)) }
