@@ -679,6 +679,26 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `should count what a spark exit has on its way when a second one replaces it meanwhile`() = test {
+        givenArrivingExit()
+        val first = requireNotNull(sparkExitState.value.record)
+        val second = SparkExitFixtures.record(SparkExitRecord.Phase.Running)
+            .copy(transferId = "exit-2", expectedSats = 50_000uL, earlierExitSats = first.earlierReceivedSats)
+        val transfers = MutableStateFlow(emptyList<TransferEntity>())
+        whenever(transferRepo.activeTransfers).thenReturn(transfers)
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(newOnchainPayment("other")))
+        whenever(lightningRepo.getChannels()).thenAnswer {
+            sparkExitState.value = sparkExitState.value.copy(record = second)
+            transfers.value = listOf(
+                newTransferEntity(type = TransferType.SPARK_EXIT, amountSats = 50_000L).copy(id = "exit-2"),
+            )
+            emptyList<ChannelDetails>()
+        }
+
+        assertEquals(140_000uL, sut().getOrThrow().balanceInTransferToSavings)
+    }
+
+    @Test
     fun `should count a dust sweep while a new address type is staged`() = test {
         val sweep = PendingSweepBalance.PendingBroadcast(channelId = "force-closed", amountSatoshis = 300u)
         givenSweeps(listOf(sweep), walletTxids = emptyList())
