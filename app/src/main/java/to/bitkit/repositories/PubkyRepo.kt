@@ -2451,16 +2451,21 @@ class PubkyRepo @Inject constructor(
         val createdProfile = saved.profile
         startSignIn(publicKey, isCreated = true)
         creation.signIn = unfinishedCreation.value
-        creation.missingCopy = profileWrites(publicKey).missingCopy
+        val writes = profileWrites(publicKey)
+        // The sign-in before, which sends none any more, may have deleted the profile since it was published.
+        val mayBeDeleted = writes.deletionsSent != saved.deletionsSent
+        if (mayBeDeleted) writes.missingCopy = null
+        val owedCopy = saved.owedCopy.takeUnless { mayBeDeleted }
+        creation.missingCopy = writes.missingCopy
         val signIn = currentSignIn()
         if (saved.isNew && hasPhoto) {
             // The save of the photo writes the copy with it, and would wait for this one.
-            creation.copyWithoutPhoto = saved.owedCopy
-        } else if (signIn != null && saved.owedCopy != null) {
+            creation.copyWithoutPhoto = owedCopy
+        } else if (signIn != null && owedCopy != null) {
             // Before the profile shows, so an edit's copy always comes after this one.
-            launchProfileCopy(saved.owedCopy, signIn)
+            launchProfileCopy(owedCopy, signIn, deletionAtStart = NO_DELETION_SENT)
         }
-        installSavedProfile(saved)
+        installSavedProfile(saved, mayBeDeleted = mayBeDeleted)
         cacheMetadata(createdProfile) { signIn?.let(::isCurrent) == true }
         settingsStore.setPubkyProfileSetupPending(false)
         signIn?.let { markDeletion(DeletionMark.Created(it, saved.deletionsSent)) }
@@ -3187,7 +3192,7 @@ class PubkyRepo @Inject constructor(
         } else {
             writeProfileCopy(keptTags, unchangedTags, publicKey) {
                 val comparedTags = base?.tags.takeUnless { copyUnread }
-                updateProfileCopy(copyData, comparedTags, triedTags, publicKey, generation, signIn)
+                updateProfileCopy(copyData, comparedTags, triedTags, publicKey, generation, signIn, deletionsSent)
             }
         }
         val copySaved = keptTags != null && write.error == null
@@ -3260,8 +3265,8 @@ class PubkyRepo @Inject constructor(
     private suspend fun launchProfileCopy(
         copy: PubkyProfileData,
         signIn: PubkySignIn,
+        deletionAtStart: Long,
         onlyIfMissing: Boolean = false,
-        deletionAtStart: Long = profileDeletionGeneration(signIn),
     ): Job? {
         val writes = profileWrites(signIn.publicKey)
         return writes.copyOrder.withLock {
@@ -3281,8 +3286,9 @@ class PubkyRepo @Inject constructor(
         publicKey: String,
         generation: Long,
         signIn: PubkySignIn?,
+        deletionsSent: Long,
     ): CopyWrite {
-        if (openedTags == null) return publishProfileCopy(copy, publicKey, generation, signIn)
+        if (openedTags == null) return publishProfileCopy(copy, publicKey, generation, signIn, deletionsSent)
         val stored = runSuspendCatching { readStoredCopy(publicKey) }.getOrElse {
             Logger.warn("Failed to read Bitkit profile copy", it, context = TAG)
             return CopyWrite(copy.tags, it)
@@ -3290,7 +3296,7 @@ class PubkyRepo @Inject constructor(
         val tags = stored?.takeIf { it.tags != openedTags }
             ?.let { mergedTags(it.tags, openedTags, triedTags, copy.tags) }
             ?: copy.tags
-        return publishProfileCopy(copy.copy(tags = tags), publicKey, generation, signIn)
+        return publishProfileCopy(copy.copy(tags = tags), publicKey, generation, signIn, deletionsSent)
     }
 
     private suspend fun publishProfileCopy(
@@ -3298,10 +3304,14 @@ class PubkyRepo @Inject constructor(
         publicKey: String,
         generation: Long,
         signIn: PubkySignIn?,
+        deletionsSent: Long? = null,
     ): CopyWrite {
         var isSent = false
         val error = runSuspendCatching {
             profileWrite(publicKey, generation, signIn) {
+                // Signing up has no generation of its own, and the sign-in before can have sent a deletion.
+                val isUndeleted = deletionsSent == null || deletionsSent == profileWrites(publicKey).deletionsSent
+                check(isUndeleted) { "The profile was deleted since it was saved" }
                 isSent = true
                 pubkyService.publishBitkitProfileCopy(copy, publicKey)
                 profileWrites(publicKey).missingCopy = null
@@ -5432,11 +5442,13 @@ class PubkyRepo @Inject constructor(
         saved: SavedProfile,
         signIn: PubkySignIn? = null,
         deletionAtStart: Long = NO_DELETION_SENT,
+        mayBeDeleted: Boolean = false,
     ): Boolean = synchronized(profileStateLock) {
         if (signIn != null && !(isCurrent(signIn) && isUndeletedSince(signIn, deletionAtStart))) {
             return@synchronized false
         }
-        ownProfileRevision.value = saved.revision
+        // Without it the next edit loads what is there first.
+        ownProfileRevision.value = saved.revision.takeUnless { mayBeDeleted }
         saved.tagsUnread?.let { unread ->
             // A completed copy write has the installed tags. A read alone must respect any newer load.
             val currentRead = saved.tagsReadEpoch == null || tagsReadEpoch.get() == saved.tagsReadEpoch

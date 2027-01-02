@@ -3028,8 +3028,10 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile created while a deletion sends its request leaves the record`() = test {
-        listOf(false, true).forEachCase({ "deletion ends first: $it" }) { endsFirst ->
+    fun `a profile created while a deletion sends its request leaves the record and no copy`() = test {
+        // A copy with tags is written before the sign-in begins, and one without them after it.
+        val cases = listOf(false to emptyList<String>(), true to emptyList(), true to listOf("new"))
+        cases.forEachCase({ "deletion ends first: ${it.first}, tags: ${it.second}" }) { (endsFirst, tags) ->
             resetForCase()
             clearInvocations(paykitWalletService)
             authenticateForTesting(publicKey = VALID_SELF_KEY)
@@ -3044,6 +3046,7 @@ class PubkyRepoTest : BaseUnitTest() {
             val answered = CompletableDeferred<Unit>()
             whenever { pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }.doSuspendableAnswer {
                 requested.complete(Unit)
+                doReturn(null).whenever(pubkyService).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
                 answered.await()
                 throw TestAppError("lost reply")
             }
@@ -3053,12 +3056,20 @@ class PubkyRepoTest : BaseUnitTest() {
                 if (withdrawn.complete(Unit)) {
                     // The created profile is out but its sign-in hasn't begun, so the deletion still goes on.
                     requested.await()
+                    if (tags.isNotEmpty()) {
+                        answered.complete(Unit)
+                        deletion.join()
+                    }
                 } else if (endsFirst && requested.isCompleted && answered.complete(Unit)) {
                     deletion.join()
                 }
             }
 
-            assertTrue(sut.createIdentity("Again", "", emptyList(), emptyList(), null).isSuccess)
+            val created = sut.createIdentity("Again", "", emptyList(), tags, null)
+
+            // Tags that weren't saved are told.
+            assertEquals(tags.isEmpty(), created.isSuccess)
+            assertNull(sut.profileEditBase().revision)
 
             assertTrue(requested.isCompleted)
             assertEquals(endsFirst, deletion.isCompleted)
@@ -3066,6 +3077,10 @@ class PubkyRepoTest : BaseUnitTest() {
             assertTrue(deletion.await().isFailure)
             assertEquals(VALID_SELF_KEY, deletedProfile.value)
             verify(paykitWalletService, never()).resumePublicEndpoints()
+            advanceUntilIdle()
+            assertNull(sut.profileEditBase().revision)
+            assertFalse("new" in sut.profile.value?.tags.orEmpty())
+            verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
         }
     }
 
