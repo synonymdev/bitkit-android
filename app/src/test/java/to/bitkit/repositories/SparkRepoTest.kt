@@ -7339,6 +7339,69 @@ class SparkRepoTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `an invoice the watch paid since the send began is paid, also when the balance lacks it by then`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        val paid = sentPayment(fees = 0).withHash("two").copy(id = "watch")
+
+        val sent = sut.payInvoice(
+            "two",
+            600uL,
+            onBeforeSend = {
+                // After this phone's first look at the list.
+                whenever { sparkService.listPayments() }.thenReturn(listOf(paid))
+                whenever(sparkService.getInfo()).thenReturn(info(400uL))
+                true
+            },
+        )
+
+        assertEquals("two", sent.getOrThrow())
+        assertFalse("two" in store.data.first().sparkUncertainSends)
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a spark send that hangs as its wallet is wiped holds up none of the next wallet's`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        val calls = ArrayDeque(List(2) { CompletableDeferred<Payment>() })
+        val (wiped, next) = calls.toList()
+        doSuspendableAnswer {
+            val hash = sentHash(it.getArgument(0))
+            if (hash == "one") calls.removeFirst().await() else sentPayment(fees = 0).withHash(hash)
+        }.whenever(sparkService).send(any(), anyOrNull())
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        val first = async { sut.payInvoice("one", 100uL) }
+        runCurrent()
+
+        connectionRecovery.withIdentityChange {
+            sut.wipe(0).getOrThrow()
+            store.reset()
+        }
+        val second = async { sut.payInvoice("two", 100uL) }
+        runCurrent()
+        assertTrue(second.isCompleted)
+        assertEquals("two", second.await().getOrThrow())
+
+        // The next wallet pays the same invoice, and goes on with it once the wiped one's send was refused for good.
+        val same = async { sut.payInvoice("one", 100uL) }
+        runCurrent()
+        val kept = store.data.first()
+        assertTrue("one" in kept.sparkUncertainSends)
+        wiped.completeExceptionally(SdkException.InvalidInput("Invoice has expired"))
+        runCurrent()
+        assertTrue(first.isCompleted)
+        assertEquals(kept, store.data.first())
+        assertTrue(sut.isSendInFlight("one"))
+
+        next.complete(sentPayment(fees = 0).withHash("one"))
+        assertEquals("one", same.await().getOrThrow())
+    }
+
     /** Spark prepares each invoice with itself as its payment hash. */
     private suspend fun stubSendsByHash() {
         whenever(sparkService.isConnected).thenReturn(true)
