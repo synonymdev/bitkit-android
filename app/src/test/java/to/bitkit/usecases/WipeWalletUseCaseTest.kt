@@ -535,6 +535,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(watchLinkRepo).forget()
         inOrder.verify(paykitWalletService).shutdown()
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
+        inOrder.verify(pubkySwapsRouteRepo).awaitStoppedWork()
         inOrder.verify(paykitRequestCheck).resetForWipe()
         inOrder.verify(paymentRequestPresenter).resetForWipe()
         inOrder.verify(paykitLegacyImport).resetForWipe()

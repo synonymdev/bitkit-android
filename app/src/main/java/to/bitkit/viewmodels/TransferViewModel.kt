@@ -180,8 +180,9 @@ class TransferViewModel @Inject constructor(
         confirmedSparkFeeSats: ULong? = _sparkWithdrawFeeSats.value,
     ) {
         _isSparkWithdrawFailed.update { false }
-        // A withdrawal still going out is kept, so a transfer confirmed again joins it rather than sending it twice.
-        if (sparkWithdrawJob?.isActive != true) sparkWithdrawJob = null
+        // A withdrawal still going out is kept, so a transfer confirmed again joins it rather than sending it twice. A
+        // wipe keeps this view model, and a wiped wallet's withdrawal moves nothing of this one.
+        if (sparkWithdrawJob?.isActive != true || !isConfirmedWallet()) sparkWithdrawJob = null
         closeJob = null
         _savingsSelection.update { SavingsSelection() }
         channelsToClose = channels
@@ -220,6 +221,11 @@ class TransferViewModel @Inject constructor(
         if (sparkRepo.state.value.spendingSats == 0uL) return
         val address = sparkWithdrawAddress()
         val confirmedFeeSats = confirmedSparkFeeSats
+        // A wallet wipe keeps this view model, and the next wallet's money must not go to the wiped one's address.
+        if (!isSameWallet()) {
+            Logger.warn("Skipped Spark withdrawal of a wiped wallet", context = TAG)
+            return
+        }
         if (address == null || confirmedFeeSats == null) {
             Logger.warn("Skipped Spark withdrawal without an address or a priced fee", context = TAG)
             _isSparkWithdrawFailed.update { true }
@@ -231,11 +237,6 @@ class TransferViewModel @Inject constructor(
             _isSparkWithdrawFailed.update { true }
             return
         }
-        // A wallet wipe keeps this view model, and the next wallet's money must not go to the wiped one's address.
-        if (!isSameWallet()) {
-            Logger.warn("Skipped Spark withdrawal of a wiped wallet", context = TAG)
-            return
-        }
         var isMoving = false
         val result = try {
             sparkRepo.withdrawAll(address, confirmedFeeSats) {
@@ -245,6 +246,8 @@ class TransferViewModel @Inject constructor(
         } finally {
             if (isMoving) walletRepo.endSparkMove()
         }
+        // How it ended says nothing of the next wallet's transfer.
+        if (!isSameWallet()) return
         result
             .onSuccess {
                 sparkAddress = null

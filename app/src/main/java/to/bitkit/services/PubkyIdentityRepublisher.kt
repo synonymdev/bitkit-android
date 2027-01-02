@@ -49,7 +49,7 @@ internal class PubkyIdentityRepublisher(
 
     suspend fun republishIfNeeded(publicKey: String, now: Long = nowMillis()) {
         currentCoroutineContext().ensureActive()
-        val identity = PubkyPublicKeyFormat.normalized(publicKey) ?: return
+        val identity = PubkyPublicKeyFormat.normalizedStored(publicKey) ?: return
         val publication = scope.launch { publishOnce(identity, now) }
         withTimeoutOrNull(WAIT_TIMEOUT) {
             publication.join()

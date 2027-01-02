@@ -53,6 +53,7 @@ import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
@@ -337,6 +338,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -444,7 +446,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
     private var readClock: () -> Instant = Clock.System::now
     private val paymentNews = MutableStateFlow(PaykitPaymentNews())
+    private val dismissedRequests = MutableStateFlow<List<String>>(emptyList())
     private val paykitRequests = mock<PaykitWalletRequests> {
+        on { dismissed } doReturn dismissedRequests
         on { isUsdtEnabled } doReturn { false }
         on { receivedLists } doReturn MutableStateFlow(emptyMap())
         on { isContact(any()) } doReturn false
@@ -909,7 +913,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 when {
                     !check(LightningRail.Ldk) -> Result.failure(PaymentAbortedBeforeSend())
                     !check(LightningRail.Ldk) -> Result.failure(ServiceError.PaymentStoppedAtSubmission())
-                    else -> lightningRepo.payInvoice(it.getArgument(0), it.getArgument<ULong?>(1))
+                    else -> lightningRepo.payInvoice(it.getArgument(0), it.getArgument<ULong?>(1), null) { true }
                 }
             }
         whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.doSuspendableAnswer {
@@ -3578,6 +3582,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(testPublicKey, sut.sendUiState.value.addressInput)
         assertFalse(sut.sendUiState.value.isAddressInputValid)
         verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `manual address input does not join a shortened pubky and a word`() = test {
+        enablePaykitUi()
+        advanceUntilIdle()
+        val shortened = testPublicKey.take(52)
+
+        for (start in listOf(shortened, shortened.removePrefix("pubky"))) {
+            sut.setSendEvent(SendEvent.AddressChange("$start today"))
+            advanceUntilIdle()
+            assertEquals("$start today", sut.sendUiState.value.addressInput)
+            assertFalse(sut.sendUiState.value.isAddressInputValid)
+
+            // The field passes on what it shows, so the space has to survive each edit.
+            sut.setSendEvent(SendEvent.AddressChange("$start "))
+            for (character in "today") {
+                sut.setSendEvent(SendEvent.AddressChange(sut.sendUiState.value.addressInput + character))
+            }
+            advanceUntilIdle()
+            assertFalse(sut.sendUiState.value.isAddressInputValid)
+        }
+
+        sut.setSendEvent(SendEvent.AddressChange(" $testPublicKey\n"))
+        advanceUntilIdle()
+        assertEquals(testPublicKey, sut.sendUiState.value.addressInput)
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
     }
 
     @Test
@@ -12205,6 +12236,98 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo).payInvoice(bolt11 = bolt11, sats = 2_000u)
         assertEquals(emptyList(), effects)
         verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a payment whose wallet is wiped while its tags are saved is not paid by the next wallet`() = test {
+        val saved = CompletableDeferred<Unit>()
+        whenever {
+            preActivityMetadataRepo.savePreActivityMetadata(
+                any(), any(), anyOrNull(), any(), any(), any(), anyOrNull(), any(), anyOrNull(), any(),
+            )
+        }.doSuspendableAnswer {
+            saved.await()
+            Result.success(Unit)
+        }
+
+        confirmAndWipe(persistentListOf("rent")) { saved.complete(Unit) }
+
+        assertNoLightningSubmission()
+    }
+
+    @Test
+    fun `a payment whose wallet is wiped while its comment is saved is not paid by the next wallet`() = test {
+        val saved = CompletableDeferred<Unit>()
+        stubLnurlPayment("lnbcrt1wipedcomment", description = null, payResult = Result.success("paid"))
+        whenever { activityRepo.savePendingLightningMessage(any(), any()) }.doSuspendableAnswer {
+            saved.await()
+            Result.success(Unit)
+        }
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        runCurrent()
+        verify(activityRepo).savePendingLightningMessage(any(), any())
+
+        walletGeneration++
+        saved.complete(Unit)
+        advanceUntilIdle()
+
+        assertNoLightningSubmission()
+    }
+
+    @Test
+    fun `a payment whose wallet is wiped while it gets ready is refused at its submission`() = test {
+        val noted = CompletableDeferred<Unit>()
+        whenever { quickPayRepo.noteSend(any()) }.doSuspendableAnswer { noted.await() }
+
+        confirmAndWipe(persistentListOf()) { noted.complete(Unit) }
+
+        verify(lightningRepo)
+            .payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any())
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a wallet wiped once its payment was let through still stops it at its submission`() = test {
+        val checks = mutableListOf<Boolean>()
+        whenever {
+            lightningRepo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer {
+            val check = it.getArgument<suspend (LightningRail) -> Boolean>(5)
+            checks += check(LightningRail.Ldk)
+            walletGeneration++
+            checks += check(LightningRail.Ldk)
+            Result.failure(ServiceError.PaymentStoppedAtSubmission())
+        }
+
+        confirmAndWipe(persistentListOf()) {}
+
+        assertEquals(listOf(true, false), checks)
+    }
+
+    /** Confirms a payment tagged with [tags], and wipes its wallet before [resume] ends what it waits for. */
+    private fun TestScope.confirmAndWipe(tags: ImmutableList<String>, resume: () -> Unit) {
+        val bolt11 = "lnbcrt1wipedmeanwhile"
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, 0u),
+                amount = 2_000u,
+                selectedTags = tags,
+            )
+        )
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        runCurrent()
+
+        walletGeneration++
+        resume()
+        advanceUntilIdle()
+    }
+
+    private suspend fun assertNoLightningSubmission() {
+        verify(lightningRepo, never())
+            .payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any())
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
     }
 
     @Test
@@ -21125,6 +21248,77 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request dismissed while the wallet is asked doesn't open, and another one does`() = test {
+        val dismissed = incomingRequest()
+        val other = incomingRequest(id = 2)
+        stubDestinations { refuse("waiting_for_list") }
+        sut.setIsAuthenticated(true)
+        val sheets = mutableListOf<Sheet>()
+        backgroundScope.launch { sut.currentSheet.collect { sheet -> sheet?.let(sheets::add) } }
+        suspend fun openWhileDismissing(request: PaykitIncomingRequest) {
+            val restoreRead = CompletableDeferred<Boolean>()
+            whenever { backupRepo.hasPendingWalletRestore() }.doSuspendableAnswer { restoreRead.await() }
+            sut.openPaymentRequest(request, persistentListOf(), known = null, opensByItself = true)
+            runCurrent()
+            dismissedRequests.update { it + dismissed.key }
+            restoreRead.complete(false)
+            runCurrent()
+        }
+
+        openWhileDismissing(dismissed)
+        assertEquals(emptyList(), sheets)
+
+        openWhileDismissing(other)
+        assertEquals(other, assertIs<Sheet.Send>(sut.currentSheet.value).request)
+        sut.hideSheet()
+    }
+
+    @Test
+    fun `a period dismissed before doesn't open by itself, and a request Paykit opened again does`() = test {
+        val period = firstPeriod()
+        val request = incomingRequest(id = 2)
+        val ways = listOf(lightningDestination("lnbcrt1dismissedbefore"))
+        stubLightningScan(bolt11 = "lnbcrt1dismissedbefore", amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        sut.setIsAuthenticated(true)
+        dismissedRequests.value = listOf(period.key, request.key)
+
+        sut.openPaymentRequest(period, persistentListOf(), ways, opensByItself = true)
+        advanceUntilIdle()
+        assertNull(sut.currentSheet.value)
+
+        sut.openPaymentRequest(request, persistentListOf(), ways, opensByItself = true)
+        advanceUntilIdle()
+        assertEquals(request, assertIs<Sheet.Send>(sut.currentSheet.value).request)
+        sut.hideSheet()
+    }
+
+    @Test
+    fun `a period dismissed before opens when the user taps it, and again on a retry`() = test {
+        val period = firstPeriod()
+        val bolt11 = "lnbcrt1tappedperiod"
+        whenever { paykitRequests.periodDestinations(any()) }.thenReturn(listOf(lightningDestination(bolt11)))
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        sut.setIsAuthenticated(true)
+        dismissedRequests.value = listOf(period.key)
+
+        sut.openPaymentRequest(period)
+        advanceUntilIdle()
+        val tapped = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertEquals(period, tapped.request)
+
+        sut.retryContactPayment()
+        advanceUntilIdle()
+        val retried = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertEquals(period, retried.request)
+        assertNotSame(tapped, retried)
+        sut.hideSheet()
+    }
+
+    @Test
     fun `a request the user opened opens also while a deletion is open`() = test {
         val request = incomingRequest()
         stubDestinations { refuse("waiting_for_list") }
@@ -22160,6 +22354,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
 
         assertLinkOwnsSend()
+    }
+
+    @Test
+    fun `a hardware payment that goes out after a link opened leaves the link's balances free to pick`() = test {
+        val link = stubOnchainAmountScan(amountSats = 10_000u)
+        val record = CompletableDeferred<Unit>()
+        openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
+        whenever { hwRetainedSendRepo.record(HARDWARE_WALLET_ID) }.doSuspendableAnswer {
+            record.await()
+            Result.success(null)
+        }
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        whenever { payReviewedRequest() }
+            .thenReturn(PaykitPayment(failed, paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN)))
+        val paid = async { sut.payRequestWithHardware(signed) }
+        advanceUntilIdle()
+        verifyBlocking(paykitRequests, never()) { payReviewedRequest() }
+        sut.onScanResult(link)
+        advanceUntilIdle()
+        assertLinkOwnsSend()
+
+        record.complete(Unit)
+        assertEquals(HwRequestPayment.Changed, paid.await())
+        advanceUntilIdle()
+        assertLinkOwnsSend()
+        assertNull(sut.sendUiState.value.hardwareWalletId)
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(HARDWARE_WALLET_ID)))
+        advanceUntilIdle()
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
     }
 
     @Test
@@ -23435,7 +23660,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             read.complete(Unit)
             advanceUntilIdle()
 
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview), awaitItem())
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview, waiting.session), awaitItem())
         }
         val switched = sut.sendUiState.value
         assertTrue(switched.paykitUsesUsdt)
@@ -23650,7 +23875,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
             advanceUntilIdle()
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm), awaitItem())
+            val session = sut.sendUiState.value.session
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session), awaitItem())
         }
         assertFeeShown(sats = 600L, rates = currentFeeRates)
     }
@@ -23698,6 +23924,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val next = sut.sendUiState.value
         assertEquals(SendMethod.LIGHTNING, next.payMethod)
         assertTrue(sut.onSendSwipeRelease(next))
+    }
+
+    @Test
+    fun `a balance picked behind a slow event switches no usdt payment that goes out meanwhile`() = test {
+        val answer = CompletableDeferred<PaykitPayment>()
+        val composed = holdSendEvents()
+        val loaded = stubSlowFeeRates()
+        openUsdtReview()
+        whenever { payReviewedRequest() }.doSuspendableAnswer { answer.await() }
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        val review = async { runCatching { sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u)) } }
+        advanceUntilIdle()
+        verifyBlocking(paykitRequests) { payReviewedRequest() }
+
+        sut.sendEffect.test {
+            composed.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(sut.sendUiState.value.isFundingSourceLoading)
+            loaded.complete(Unit)
+            advanceUntilIdle()
+            expectNoEvents()
+            assertTrue(sut.sendUiState.value.paykitUsesUsdt)
+
+            // Once it is known that nothing was sent, another balance can pay it.
+            val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "no funds"))
+            answer.complete(PaykitPayment(failed, attempt = null))
+            assertIs<PaykitPaymentRefusedError>(review.await().exceptionOrNull())
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+            advanceUntilIdle()
+            val session = sut.sendUiState.value.session
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session), awaitItem())
+        }
     }
 
     @Test
@@ -23920,15 +24178,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertTrue(sut.sendUiState.value.paykitUsesUsdt)
         assertTrue(sut.sendUiState.value.canSwitchConfirmFundingSource)
 
+        val session = sut.sendUiState.value.session
         sut.sendEffect.test {
             sut.setSendEvent(SendEvent.PaymentMethodSwitch)
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm), awaitItem())
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session), awaitItem())
             advanceUntilIdle()
             assertFalse(sut.sendUiState.value.paykitUsesUsdt)
             assertEquals(10_000uL, sut.sendUiState.value.amount)
 
             sut.setSendEvent(SendEvent.PaymentMethodSwitch)
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview), awaitItem())
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview, session), awaitItem())
             advanceUntilIdle()
             assertTrue(sut.sendUiState.value.paykitUsesUsdt)
             cancelAndIgnoreRemainingEvents()

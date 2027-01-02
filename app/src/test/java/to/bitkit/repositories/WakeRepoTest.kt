@@ -731,5 +731,8 @@ class WakeRepoTest : BaseUnitTest() {
     fun `wake identities use the bare keys the gateway expects`() {
         assertEquals(LN_IDENTITY, lightningWakeIdentity(NODE_ID))
         assertEquals(PK_IDENTITY, pubkyWakeIdentity("pubky$PUBKY_KEY"))
+        val bareKey = "pubky" + "b".repeat(46) + "y"
+        assertEquals("pk:$bareKey", pubkyWakeIdentity(bareKey))
+        assertEquals("pk:$bareKey", pubkyWakeIdentity("pubky$bareKey"))
     }
 }

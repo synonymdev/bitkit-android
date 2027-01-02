@@ -272,6 +272,43 @@ class TransferViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a transfer confirmed after a wipe withdraws for itself, however the wiped wallet's ends`() = test {
+        for (ended in listOf(Result.success(Unit), Result.failure(AppError(PAY_ERROR)))) {
+            var isWiped = false
+            doReturn({ !isWiped }, { true }).whenever(lightningRepo).walletCheck()
+            clearInvocations(sparkRepo)
+            val withdrawals = List(2) { CompletableDeferred<Result<Unit>>() }
+            val calls = ArrayDeque(withdrawals)
+            doSuspendableAnswer { calls.removeFirst().await() }.whenever(sparkRepo).withdrawAll(any(), any(), any())
+            sparkState.value = SparkState(balanceSats = SPARK_SATS)
+            sut = createSut()
+            sut.loadSparkWithdrawFee(SPARK_SATS)
+            advanceUntilIdle()
+            sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
+            val left = launch { sut.closeSelectedChannels() }
+            runCurrent()
+            left.cancel()
+
+            isWiped = true
+            sut.beginSavingsTransfer()
+            sut.loadSparkWithdrawFee(SPARK_SATS)
+            advanceUntilIdle()
+            sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
+            val next = launch { sut.closeSelectedChannels() }
+            runCurrent()
+            verify(sparkRepo, times(2)).withdrawAll(any(), any(), any())
+            withdrawals.first().complete(ended)
+            runCurrent()
+
+            assertFalse(next.isCompleted, "Ended: $ended")
+            assertFalse(sut.isSparkWithdrawFailed.value, "Ended: $ended")
+            withdrawals.last().complete(Result.failure(AppError(PAY_ERROR)))
+            next.join()
+            assertTrue(sut.isSparkWithdrawFailed.value, "Ended: $ended")
+        }
+    }
+
+    @Test
     fun `the balance forgets spark's part as a withdrawal is sent and once it ended, however it ended`() = test {
         var result = Result.success(Unit)
         whenever { sparkRepo.withdrawAll(any(), any(), any()) }.doSuspendableAnswer {

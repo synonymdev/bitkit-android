@@ -283,6 +283,10 @@ class BackupRepo @Inject constructor(
     @Volatile
     private var markedPaykitStoreChange = 0L
 
+    /** The contacts' photos were looked for since the app started, so a restart of the observers doesn't repeat it. */
+    @Volatile
+    private var hasCheckedContactPhotos = false
+
     private val _isRestoring = MutableStateFlow(false)
     val isRestoring: StateFlow<Boolean> = _isRestoring.asStateFlow()
 
@@ -361,6 +365,7 @@ class BackupRepo @Inject constructor(
         _isWiping.update { isWiping }
         if (isWiping) {
             hasBackedUpSparkConnection = false
+            hasCheckedContactPhotos = false
             cancelMerge()
         }
     }
@@ -505,7 +510,10 @@ class BackupRepo @Inject constructor(
             }.onSuccess {
                 currentCoroutineContext().ensureActive()
                 if (!_isWiping.value && startupImport.get() === session) {
-                    owner.scope.launch { mergeStoredCopiesWithRetry(owner.generation, session) }
+                    owner.scope.launch {
+                        mergeStoredCopiesWithRetry(owner.generation, session)
+                        checkContactPhotos(owner.generation)
+                    }
                 } else {
                     endStartupImport(session)
                 }
@@ -1455,7 +1463,21 @@ class BackupRepo @Inject constructor(
         val sending = sendUnderWay()
         stored.read<PaykitWalletBackup>(PAYKIT_WALLET)
             ?.let { theirs -> localForMerge { paykitBackedUpRecords.add(theirs) } }
+        if (paykitLegacyBackupStore.load() == null) return captureMergedPaykitLegacyBackup(dataBytes)
         paykitLegacyBackupStore.exclusively { mergeStoredPaykitRecords(dataBytes, sending) }
+    }
+
+    // The first start after an update merges before any upload took the v0.1 fields, so they are taken from this copy.
+    private suspend fun captureMergedPaykitLegacyBackup(dataBytes: ByteArray) {
+        // A later capture reads the whole copy again, so one that can't be decoded only leaves the fields out for now.
+        val stored = runCatching { json.decodeFromString<WalletBackupV1>(dataBytes.decodeToString()) }.getOrElse {
+            // Without the error, which would quote the copy.
+            Logger.warn("Failed to read the Paykit v0.1 fields of the stored wallet", context = TAG)
+            return
+        }
+        // A wipe or restore that began during the merge keeps the old wallet's fields out of the keychain.
+        if (shouldSkipBackup()) return
+        capturePaykitLegacyBackup(stored)
     }
 
     // Another device may still run Paykit v0.1 and go on adding to its records. They join the copy this device keeps,
@@ -1791,6 +1813,38 @@ class BackupRepo @Inject constructor(
         }
     }
 
+    /**
+     * Looks for the contacts' photos in the backup once per app start, if this phone has one that is in use, and
+     * uploads those missing there. An older Bitkit on the other phone may have deleted one after this phone found it,
+     * and nothing else starts a backup for that. Tries again until it succeeds or the observers stop. A slow server can
+     * take minutes, so only each upload holds the other backups up.
+     */
+    private suspend fun checkContactPhotos(owner: BackupOwner) {
+        var retryDelay = STARTUP_MERGE_RETRY_DELAY
+        while (!hasCheckedContactPhotos) {
+            runSuspendCatching {
+                if (!canCheckContactPhotos(owner)) return@runSuspendCatching
+                for (reference in contactPhotos.missingInBackup()) {
+                    walletBackupMutex.withLock {
+                        // A restore, wipe or other wallet can have come since the last one.
+                        if (!canCheckContactPhotos(owner)) return@runSuspendCatching
+                        contactPhotos.upload(reference)
+                    }
+                }
+                if (canCheckContactPhotos(owner)) hasCheckedContactPhotos = true
+            }.onFailure {
+                Logger.warn("Failed to look for the contacts' photos in the backup", it, context = TAG)
+            }
+            if (hasCheckedContactPhotos) return
+            delay(retryDelay)
+            retryDelay = minOf(retryDelay * 2, CONTACT_PHOTOS_MAX_RETRY_DELAY)
+        }
+    }
+
+    private suspend fun canCheckContactPhotos(owner: BackupOwner): Boolean =
+        !shouldSkipBackup(BackupCategory.METADATA) && !hasPendingWalletRestore() &&
+            synchronized(lifecycleLock) { !resetting && ownsState(owner) }
+
     private fun endStartupImport(session: Any?) {
         if (session != null && startupImport.compareAndSet(session, null)) reservationImports.update { it - session }
     }
@@ -1921,7 +1975,7 @@ class BackupRepo @Inject constructor(
         // Another device's removal of a Jade must hold here too, and survive this device's next upload.
         hwWalletStore.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds.orEmpty())
         pubkyRepo.mergeStoredContacts(payload).getOrThrow()
-        contactPhotos.checkAgain(dataBytes)
+        contactPhotos.checkAgain()
         val cache = payload.cache
         activityRepo.keepHardwareContacts(cache.hwActivityContacts, cache.detachedActivityContacts).getOrThrow()
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
@@ -2103,9 +2157,11 @@ class BackupRepo @Inject constructor(
     }
 
     private suspend fun keepRecoveredUsdtPayments(payments: List<JsonObject>, stored: WalletBackupV1?) {
-        if (payments.isEmpty()) return
-        // The first upload takes the v0.1 fields only while none are kept, so they are taken along here.
+        if (payments.isEmpty() && stored == null) return
+        // The first upload takes the v0.1 fields only while none are kept, so they are taken along here. The wallet
+        // backup can hold payments no recovery record has.
         if (paykitLegacyBackupStore.load() == null) capturePaykitLegacyBackup(stored)
+        if (payments.isEmpty()) return
         paykitLegacyBackupStore.exclusively {
             val kept = checkNotNull(paykitLegacyBackupStore.load())
             paykitLegacyBackupStore.save(kept.withUsdtPayments(payments))
@@ -2146,10 +2202,10 @@ class BackupRepo @Inject constructor(
     private fun legacyPaykitFile(name: String): String? =
         context.dataStoreFile(name).takeIf { it.exists() }?.readText()
 
-    // A record this build can't read must not hold up every wallet backup.
+    // A record this build can't read must not hold up every wallet backup. Without the message, which can quote it.
     private fun <T> readLegacyRecord(stored: String?, convert: (JsonObject) -> T): T? = stored?.let {
         runCatching { convert(json.parseToJsonElement(it).jsonObject) }
-            .onFailure { e -> Logger.warn("Failed to read Paykit v0.1 records", e, context = TAG) }
+            .onFailure { e -> Logger.warn("Failed to read v0.1 records: '${e::class.simpleName}'", context = TAG) }
             .getOrNull()
     }
 
@@ -2494,7 +2550,7 @@ class BackupRepo @Inject constructor(
                 Logger.warn("Failed to restore pubky session backup state", it, context = TAG)
             }
             .isSuccess
-        runSuspendCatching { contactPhotos.checkAgain(dataBytes) }
+        runSuspendCatching { contactPhotos.checkAgain() }
             .onFailure { Logger.warn("Failed to have the stored contact photos checked", it, context = TAG) }
         val editsRestored = pubkyRepo.restoreContactEdits(parsed)
             .onFailure {
@@ -2800,6 +2856,9 @@ class BackupRepo @Inject constructor(
 
         /** The first wait before a failed startup merge is retried; each later wait doubles it. */
         private val STARTUP_MERGE_RETRY_DELAY = 10.seconds
+
+        /** The longest wait before a failed look for the contacts' photos is retried. */
+        private val CONTACT_PHOTOS_MAX_RETRY_DELAY = 5.minutes
 
         /**
          * How long one import of another device's reservations can hold a new receive address, so an offline VSS
