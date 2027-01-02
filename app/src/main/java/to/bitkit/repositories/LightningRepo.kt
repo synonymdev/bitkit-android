@@ -2977,7 +2977,9 @@ class LightningRepo @Inject constructor(
             val cacheBefore = cacheStore.data.first()
             // One can have ended uncertain since the checks.
             if (key in cacheBefore.ldkUncertainSends) {
-                return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key))
+                return@executeWhenNodeRunning Result.failure(
+                    PaymentPendingException(paymentHash ?: key, isUnsent = true),
+                )
             }
             val recordedAt = ldkSendRecords.incrementAndGet()
             val recordedAtBefore = ldkSendRecordedAt.put(key, recordedAt)

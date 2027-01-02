@@ -5278,6 +5278,27 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a hold another phone's backup brings right before a send is queued stops that send as unsent`() = test {
+        val kept = InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true))
+        startWithKeptSends(CacheStore(kept))
+        val merged = AppCacheData(
+            ldkSendHashesSeeded = true,
+            ldkSendHashes = listOf("h"),
+            ldkUncertainSends = setOf("h"),
+        )
+        var sends = 0
+        stubNodeSend { "h".also { sends++ } }
+
+        val result = sut.payInvoice("h") {
+            kept.updateData { merged }
+            true
+        }
+
+        assertTrue(assertIs<PaymentPendingException>(result.exceptionOrNull()).isUnsent)
+        assertEquals(0, sends)
+    }
+
+    @Test
     fun `a failure told while the end of its send is saved is told once that is done`() = test {
         val isSaved = CompletableDeferred<Unit>()
         var isSent = false
