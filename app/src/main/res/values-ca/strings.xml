@@ -1068,6 +1068,8 @@
     <string name="subscriptions__allowance_error_unavailable">Aquesta assignació no està disponible ara mateix.</string>
     <string name="subscriptions__allowance_executed_description">El pagament automàtic ha enviat {amount} a {name}</string>
     <string name="subscriptions__allowance_executed_title">Pagament executat</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Una sol·licitud de pagament espera fons.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Saldo insuficient</string>
     <string name="subscriptions__allowance_limit_description">Una sol·licitud de {amount} de {name} supera la teva assignació. Revisa-la per pagar-la.</string>
     <string name="subscriptions__allowance_limit_title">Límit assolit</string>
     <string name="subscriptions__allowance_monthly_allowance">Assignació mensual</string>
@@ -1162,8 +1164,8 @@
     <string name="subscriptions__proposal_queued_headline">Proposta\n&lt;accent&gt;a la cua&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Proposta a la cua</string>
     <string name="subscriptions__proposal_queued_title">A la cua</string>
-    <string name="subscriptions__proposal_sent_description">Has enviat una proposta de subscripció a</string>
     <string name="subscriptions__proposal_sending_headline">Enviant\n&lt;accent&gt;la proposta&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Has enviat una proposta de subscripció a</string>
     <string name="subscriptions__proposal_sent_headline">Proposta\n&lt;accent&gt;enviada&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Proposta enviada</string>
     <string name="subscriptions__proposals">Propostes</string>

@@ -1073,6 +1073,8 @@
     <string name="subscriptions__allowance_error_unavailable">Esta mesada não está disponível no momento.</string>
     <string name="subscriptions__allowance_executed_description">O pagamento automático enviou {amount} para {name}</string>
     <string name="subscriptions__allowance_executed_title">Pagamento Executado</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Uma solicitação de pagamento está aguardando fundos.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Saldo insuficiente</string>
     <string name="subscriptions__allowance_limit_description">Uma solicitação de {amount} de {name} está acima da sua mesada. Revise-a para pagar.</string>
     <string name="subscriptions__allowance_limit_title">Limite Atingido</string>
     <string name="subscriptions__allowance_monthly_allowance">Mesada mensal</string>
@@ -1167,8 +1169,8 @@
     <string name="subscriptions__proposal_queued_headline">Proposta\n&lt;accent&gt;na Fila&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Proposta na fila</string>
     <string name="subscriptions__proposal_queued_title">Na Fila</string>
-    <string name="subscriptions__proposal_sent_description">Você enviou uma proposta de assinatura para</string>
     <string name="subscriptions__proposal_sending_headline">Enviando\n&lt;accent&gt;proposta&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Você enviou uma proposta de assinatura para</string>
     <string name="subscriptions__proposal_sent_headline">Proposta\n&lt;accent&gt;Enviada&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Proposta enviada</string>
     <string name="subscriptions__proposals">Propostas</string>

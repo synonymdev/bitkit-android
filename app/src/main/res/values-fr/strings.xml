@@ -1072,6 +1072,8 @@
     <string name="subscriptions__allowance_error_unavailable">Cette allocation n\'est pas disponible pour le moment.</string>
     <string name="subscriptions__allowance_executed_description">Paiement automatique de {amount} envoyé à {name}</string>
     <string name="subscriptions__allowance_executed_title">Paiement effectué</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Une demande de paiement attend des fonds.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Solde insuffisant</string>
     <string name="subscriptions__allowance_limit_description">Une demande de {amount} de {name} dépasse votre allocation. Vérifiez-la pour la payer.</string>
     <string name="subscriptions__allowance_limit_title">Limite atteinte</string>
     <string name="subscriptions__allowance_monthly_allowance">Allocation mensuelle</string>
@@ -1166,8 +1168,8 @@
     <string name="subscriptions__proposal_queued_headline">Proposition\n&lt;accent&gt;en attente&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Proposition en attente</string>
     <string name="subscriptions__proposal_queued_title">En attente</string>
-    <string name="subscriptions__proposal_sent_description">Vous avez envoyé une proposition d\'abonnement à</string>
     <string name="subscriptions__proposal_sending_headline">Envoi de\n&lt;accent&gt;la proposition&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Vous avez envoyé une proposition d\'abonnement à</string>
     <string name="subscriptions__proposal_sent_headline">Proposition\n&lt;accent&gt;envoyée&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Proposition envoyée</string>
     <string name="subscriptions__proposals">Propositions</string>

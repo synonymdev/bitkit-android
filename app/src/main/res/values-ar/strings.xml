@@ -1057,6 +1057,8 @@
     <string name="subscriptions__allowance_error_unavailable">هذه الميزانية غير متاحة حاليًا.</string>
     <string name="subscriptions__allowance_executed_description">أرسل الدفع التلقائي {amount} إلى {name}</string>
     <string name="subscriptions__allowance_executed_title">تم تنفيذ الدفعة</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">طلب دفع في انتظار توفر الأموال.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">الرصيد غير كافٍ</string>
     <string name="subscriptions__allowance_limit_description">طلب بقيمة {amount} من {name} يتجاوز ميزانيتك. راجعه للدفع.</string>
     <string name="subscriptions__allowance_limit_title">تم بلوغ الحد</string>
     <string name="subscriptions__allowance_monthly_allowance">الميزانية الشهرية</string>
@@ -1151,8 +1153,8 @@
     <string name="subscriptions__proposal_queued_headline">عرض\n&lt;accent&gt;في الانتظار&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">العرض في قائمة الانتظار</string>
     <string name="subscriptions__proposal_queued_title">في الانتظار</string>
-    <string name="subscriptions__proposal_sent_description">لقد أرسلت عرض اشتراك إلى</string>
     <string name="subscriptions__proposal_sending_headline">جارٍ إرسال\n&lt;accent&gt;العرض&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">لقد أرسلت عرض اشتراك إلى</string>
     <string name="subscriptions__proposal_sent_headline">تم إرسال\n&lt;accent&gt;العرض&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">تم إرسال العرض</string>
     <string name="subscriptions__proposals">العروض</string>

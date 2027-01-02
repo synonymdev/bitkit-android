@@ -741,6 +741,19 @@ class ActivityService(
         updateActivity(activityId = id, activity = activity)
     }
 
+    /**
+     * Marks the stored Lightning send [id] failed while it is still pending, read, checked and written in one
+     * core-queue operation, so a change saved meanwhile isn't overwritten. Returns its status after it, null for none.
+     */
+    suspend fun failPendingLightningSend(id: String): PaymentState? = ServiceQueue.CORE.background {
+        val send = (getActivityById(walletId = defaultWalletId, activityId = id) as? Activity.Lightning)?.v1
+            ?.takeIf { it.txType == PaymentType.SENT } ?: return@background null
+        if (send.status != PaymentState.PENDING) return@background send.status
+        invalidatePaykitContactBackfill()
+        updateActivity(activityId = id, activity = Activity.Lightning(send.copy(status = PaymentState.FAILED)))
+        PaymentState.FAILED
+    }
+
     suspend fun backfillPaykitContacts(): Boolean = ServiceQueue.CORE.background {
         val resolver = privatePaykitContactResolver.get()
         val contacts = resolver.receivedPaymentContacts()

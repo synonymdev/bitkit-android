@@ -307,7 +307,6 @@ class MainActivity : FragmentActivity() {
                 if (canShowWallet && transactionSheetDetails != NewTransactionSheetDetails.EMPTY) {
                     NewTransactionSheet(
                         appViewModel = appViewModel,
-                        activityListViewModel = activityListViewModel,
                         bottomSheetOverlayState = bottomSheetOverlayState,
                         hideBalance = paymentUnit == null,
                     )

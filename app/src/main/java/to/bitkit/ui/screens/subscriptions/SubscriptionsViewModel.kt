@@ -39,6 +39,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.isListIncomplete
+import to.bitkit.services.paykit.logListRead
 import to.bitkit.services.paykit.readingForList
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.services.paykit.withoutPaidWith
@@ -159,7 +160,9 @@ class SubscriptionsViewModel @Inject constructor(
             // The wallet opens after the node, and has its list once it read its feed; the next change notification
             // loads it. Until then what it gave last stays, unless none opens any more, as after a sign-out.
             val isExpected = it !is PaykitWalletClosedError || requests.isWalletExpected()
-            if (it !is PaykitWalletClosedError) Logger.warn("Failed to load subscriptions", it, context = TAG)
+            if (it !is PaykitWalletClosedError) {
+                it.logListRead(TAG) { Logger.warn("Failed to load subscriptions", it, context = TAG) }
+            }
             if (!isCurrent()) return@onFailure
             if (!isExpected) return@onFailure clear(hasLoaded = true)
             // A failed read says nothing of what there is, unless none works later either.

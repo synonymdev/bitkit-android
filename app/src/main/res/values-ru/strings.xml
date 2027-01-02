@@ -1085,6 +1085,8 @@
     <string name="subscriptions__allowance_error_unavailable">Этот бюджет сейчас недоступен.</string>
     <string name="subscriptions__allowance_executed_description">Автоплатёж отправил {amount} получателю {name}</string>
     <string name="subscriptions__allowance_executed_title">Платёж Выполнен</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Запрос на оплату ожидает поступления средств.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Недостаточно средств</string>
     <string name="subscriptions__allowance_limit_description">Запрос на {amount} от {name} превышает ваш бюджет. Проверьте его, чтобы оплатить.</string>
     <string name="subscriptions__allowance_limit_title">Лимит Достигнут</string>
     <string name="subscriptions__allowance_monthly_allowance">Ежемесячный бюджет</string>
@@ -1179,8 +1181,8 @@
     <string name="subscriptions__proposal_queued_headline">Предложение\n&lt;accent&gt;в Очереди&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Предложение в очереди</string>
     <string name="subscriptions__proposal_queued_title">В очереди</string>
-    <string name="subscriptions__proposal_sent_description">Вы отправили предложение подписки контакту:</string>
     <string name="subscriptions__proposal_sending_headline">Отправка\n&lt;accent&gt;предложения&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Вы отправили предложение подписки контакту:</string>
     <string name="subscriptions__proposal_sent_headline">Предложение\n&lt;accent&gt;Отправлено&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Предложение отправлено</string>
     <string name="subscriptions__proposals">Предложения</string>

@@ -1073,6 +1073,8 @@
     <string name="subscriptions__allowance_error_unavailable">Ten budżet jest teraz niedostępny.</string>
     <string name="subscriptions__allowance_executed_description">Automatyczna płatność wysłała {amount} do {name}</string>
     <string name="subscriptions__allowance_executed_title">Płatność wykonana</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Żądanie płatności czeka na środki.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Niewystarczające saldo</string>
     <string name="subscriptions__allowance_limit_description">Żądanie {amount} od {name} przekracza Twój budżet. Sprawdź je, aby zapłacić.</string>
     <string name="subscriptions__allowance_limit_title">Osiągnięto limit</string>
     <string name="subscriptions__allowance_monthly_allowance">Budżet miesięczny</string>
@@ -1167,8 +1169,8 @@
     <string name="subscriptions__proposal_queued_headline">Propozycja\n&lt;accent&gt;w kolejce&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Propozycja w kolejce</string>
     <string name="subscriptions__proposal_queued_title">W kolejce</string>
-    <string name="subscriptions__proposal_sent_description">Wysłano propozycję subskrypcji do</string>
     <string name="subscriptions__proposal_sending_headline">Wysyłanie\n&lt;accent&gt;propozycji&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Wysłano propozycję subskrypcji do</string>
     <string name="subscriptions__proposal_sent_headline">Propozycja\n&lt;accent&gt;wysłana&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Propozycja wysłana</string>
     <string name="subscriptions__proposals">Propozycje</string>

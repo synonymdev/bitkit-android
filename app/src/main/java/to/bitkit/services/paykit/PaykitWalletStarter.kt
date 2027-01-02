@@ -81,7 +81,7 @@ class PaykitWalletStarter @Inject constructor(
 
     private val scope = appScope(ioDispatcher, TAG)
     private val foregrounds = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    private val isOnScreen = MutableStateFlow(false)
+    private val screen = MutableStateFlow(Screen())
     private val started = AtomicBoolean()
     private val launched = AtomicBoolean()
     private var startBeforeSignIn: Job? = null
@@ -93,14 +93,14 @@ class PaykitWalletStarter @Inject constructor(
      * Ring that were left open go on.
      */
     fun onForeground() {
-        isOnScreen.update { true }
+        screen.update { it.copy(isShown = true) }
         foregrounds.tryEmit(Unit)
         scope.launch { appsRepo.get().resumeIfDue() }
         scope.launch { ringSignInRepo.get().onForeground() }
     }
 
     /** No screen of the app is left. */
-    fun onBackground() = isOnScreen.update { false }
+    fun onBackground() = screen.update { Screen(isShown = false, timesLeft = it.timesLeft + 1) }
 
     internal fun start(scope: CoroutineScope) {
         if (!started.compareAndSet(false, true)) return
@@ -147,6 +147,9 @@ class PaykitWalletStarter @Inject constructor(
             ?.onFailure { Logger.warn("Failed to back up the Paykit store before it closed", it, context = TAG) }
     }
 
+    // Not on screen is also how every launch begins, so leaving is counted apart from that.
+    private data class Screen(val isShown: Boolean = false, val timesLeft: Int = 0)
+
     private suspend fun followUse() {
         // The wallet uses the identity's session, so it opens once the session is active and the wallet is in use, in
         // either order: an offline cold start, or an identity created or restored while the app is open. Each new
@@ -161,13 +164,18 @@ class PaykitWalletStarter @Inject constructor(
         val isNodeRunning = lightning.lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged()
         val isInUse = combine(
             isNodeRunning,
-            isOnScreen,
+            screen,
             lightning.isRecoveryMode,
             wipeCoordinator.get().state,
             settingsStore.get().isPaykitSwitchOn,
-        ) { isRunning, isShown, isRecovery, wipe, isSwitchOn ->
-            isSwitchOn && !wipe.isGateUp && (isRunning || isShown && !isRecovery)
-        }.onEach { paykitWalletService.isInUse = it }
+        ) { isRunning, app, isRecovery, wipe, isSwitchOn ->
+            val isUsed = isSwitchOn && !wipe.isGateUp && (isRunning || app.isShown && !isRecovery)
+            isUsed to app.timesLeft
+        }.onEach { (isUsed, timesLeft) ->
+            // In this order: who waits for the use must not see the app left before it sees what that did to it.
+            paykitWalletService.isInUse = isUsed
+            paykitWalletService.timesAppWasLeft = timesLeft
+        }.map { it.first }
         combine(isInUse, pubkyRepo.get().signIn, pubkyRepo.get().awaitsSession) { isUsed, signIn, isAwaited ->
             WalletUse(isUsed, signIn.takeIf { isUsed }, isAwaited = isUsed && signIn == null && isAwaited)
         }
@@ -229,7 +237,7 @@ class PaykitWalletStarter @Inject constructor(
     ) {
         var pause = FIRST_RETRY_PAUSE
         while (true) {
-            val wake = if (paykitWalletService.mayOpenLater.value && isOnScreen.value) {
+            val wake = if (paykitWalletService.mayOpenLater.value && screen.value.isShown) {
                 withTimeoutOrNull(maxOf(pause, paykitWalletService.askedToWait)) { wakes.receive() }
             } else {
                 wakes.receive()
@@ -243,13 +251,13 @@ class PaykitWalletStarter @Inject constructor(
             // The app may have been left during the pause.
             val isNeeded = paykitWalletService.nativeWallet == null ||
                 !use.isAwaited && paykitWalletService.awaitsSessionCheck
-            if (isNeeded && (isTriggered || isOnScreen.value)) open(paykitWalletService, use)
+            if (isNeeded && (isTriggered || screen.value.isShown)) open(paykitWalletService, use)
         }
     }
 
     // Only the app's launch by the user may restore the signer.
     private suspend fun open(paykitWalletService: PaykitWalletService, use: WalletUse) {
-        if (isOnScreen.value && launched.compareAndSet(false, true)) paykitWalletService.allowSignerRestore()
+        if (screen.value.isShown && launched.compareAndSet(false, true)) paykitWalletService.allowSignerRestore()
         if (use.isAwaited) {
             // The sign-in that ends this wait goes on with the wallet, so it must not cancel the start.
             startBeforeSignIn = paykitWalletService.launchStart()

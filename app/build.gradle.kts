@@ -401,7 +401,10 @@ androidComponents {
             (if (isDebug) jadeEmulatorEnv else provider { "false" }).booleanField(),
         )
         buildConfigFields.put("JADE_EMULATOR_URL", jadeEmulatorUrlEnv.stringField())
-        buildConfigFields.put("PAYKIT_TEST_PUSH_ENABLED", paykitTestPushEnv.booleanField())
+        buildConfigFields.put(
+            "PAYKIT_TEST_PUSH_ENABLED",
+            (if (isDebug) paykitTestPushEnv else provider { "false" }).booleanField(),
+        )
         buildConfigFields.put("FEATURE_PAYKIT_UI_DISABLED", paykitUiDisabledEnv.booleanField())
         buildConfigFields.put("LOCALES", provider { bcp47Locales.joinToString(",") }.stringField())
 

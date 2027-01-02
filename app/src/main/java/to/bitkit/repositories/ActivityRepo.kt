@@ -7,6 +7,7 @@ import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.ClosedChannelDetails
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.SortDirection
@@ -1026,6 +1027,15 @@ class ActivityRepo @Inject constructor(
             }.onFailure {
                 Logger.error("upsertActivity error", it, context = TAG)
             }
+        }
+    }
+
+    /** Marks the stored Lightning send [id] failed while it is still pending; its status after it, null without one. */
+    suspend fun failPendingLightningSend(id: String): Result<PaymentState?> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            coreService.activity.failPendingLightningSend(id).also { notifyActivitiesChanged() }
+        }.onFailure {
+            Logger.error("failPendingLightningSend error for ID: $id", it, context = TAG)
         }
     }
 

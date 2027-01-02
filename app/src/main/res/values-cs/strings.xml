@@ -1072,6 +1072,8 @@
     <string name="subscriptions__allowance_error_unavailable">Tento rozpočet teď není k dispozici.</string>
     <string name="subscriptions__allowance_executed_description">Automatická platba odeslala {amount} uživateli {name}</string>
     <string name="subscriptions__allowance_executed_title">Platba provedena</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Žádost o platbu čeká na prostředky.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Nedostatečný zůstatek</string>
     <string name="subscriptions__allowance_limit_description">Žádost o {amount} od {name} překračuje váš rozpočet. Zkontrolujte ji a zaplaťte.</string>
     <string name="subscriptions__allowance_limit_title">Limit dosažen</string>
     <string name="subscriptions__allowance_monthly_allowance">Měsíční rozpočet</string>
@@ -1166,8 +1168,8 @@
     <string name="subscriptions__proposal_queued_headline">Návrh\n&lt;accent&gt;ve frontě&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Návrh ve frontě</string>
     <string name="subscriptions__proposal_queued_title">Ve frontě</string>
-    <string name="subscriptions__proposal_sent_description">Odeslali jste návrh předplatného příjemci</string>
     <string name="subscriptions__proposal_sending_headline">Odesílání\n&lt;accent&gt;návrhu&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Odeslali jste návrh předplatného příjemci</string>
     <string name="subscriptions__proposal_sent_headline">Návrh\n&lt;accent&gt;odeslán&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Návrh odeslán</string>
     <string name="subscriptions__proposals">Návrhy</string>

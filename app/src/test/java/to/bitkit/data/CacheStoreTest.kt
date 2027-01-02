@@ -19,6 +19,9 @@ import to.bitkit.di.json
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
+import to.bitkit.models.QuickPayLedger
+import to.bitkit.models.QuickPayLedgerRecord
+import to.bitkit.models.QuickPayRecordPhase
 import to.bitkit.models.contactRowIds
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
@@ -484,6 +487,33 @@ class CacheStoreTest : BaseUnitTest() {
         )
 
         assertEquals(listOf("pending"), sut.data.first().ldkSendHashes)
+    }
+
+    @Test
+    fun `a paid send of an expired invoice is kept for as long as QuickPay has it open`() = test {
+        val record = QuickPayLedgerRecord(
+            id = "record",
+            amountCents = 100,
+            dayKey = "2027-01-15",
+            invoicePaymentHash = "OPEN",
+            phase = QuickPayRecordPhase.SUBMITTED,
+        )
+        val ledger = QuickPayLedger(version = 1, dayKey = "2027-01-15", spentCents = 100, records = listOf(record))
+        val store = expiringStore(AppCacheData(quickPayLedger = ledger))
+        val paid = setOf("open", "settled")
+        paid.forEach {
+            store.addLdkSendHash(it, expiresAt = NOW)
+            store.addSparkSendHash(it, expiresAt = NOW)
+        }
+
+        for (kept in listOf(listOf("open"), emptyList())) {
+            store.trimLdkSendHashes(paid = paid, failed = emptySet(), listed = paid, live = emptySet())
+            store.trimSparkSendHashes(paid = paid, failed = emptySet(), listed = paid, live = emptySet())
+
+            assertEquals(kept, store.data.first().ldkSendHashes)
+            assertEquals(kept, store.data.first().sparkSendHashes)
+            store.update { it.copy(quickPayLedger = ledger.copy(records = emptyList())) }
+        }
     }
 
     @Test

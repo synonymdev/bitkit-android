@@ -275,6 +275,7 @@ class PaykitWalletRequestsTest {
     )
 
     private fun createSut(
+        orderPayments: PaykitOrderPayments = this.orderPayments,
         canPayWithoutRequest: Boolean = false,
         savedContacts: List<String> = emptyList(),
         listSenders: Set<String> = emptySet(),
@@ -5008,14 +5009,19 @@ class PaykitWalletRequestsTest {
     fun `the lists reload after each read until they are complete, also after one without events`() = runTest {
         val changes = changesSeen()
         whenever(wallet.requests()).thenReturn(requestList(complete = false))
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(complete = false))
         for (count in 1..2) {
+            assertFailsWith<PaykitRequestsError.RecordsNotListed> { sut.recurringForLists() }
+            assertFailsWith<PaykitRequestsError.RecordsNotListed> { sut.incomingRequests() }
             sut.receivedSoFar()
             sut.showRead(wallet, hasEvents = false)
             assertEquals(count, changes.size)
         }
 
-        whenever(wallet.requests()).thenReturn(requestList())
-        sut.receivedRequests()
+        doReturn(requestList(request(1, OneTimeRequestStatus.OPEN))).whenever(wallet).requests()
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
+        assertTrue(sut.recurringForLists().requests.isEmpty())
+        assertEquals(1, sut.incomingRequests().size)
         sut.showRead(wallet, hasEvents = false)
         assertEquals(2, changes.size)
 
@@ -6113,6 +6119,63 @@ class PaykitWalletRequestsTest {
         sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
 
         assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
+    }
+
+    @Test
+    fun `a received payment that can't be saved is saved by the next check`() = runTest {
+        val order = PaykitSentRequest("id", PAYER, 1_000uL, "", 0L, invoice = "lnbcrt1invoice")
+        orders.save(listOf(order))
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        whenever(rails.paymentHash("lnbcrt1invoice")).thenReturn("0909")
+        whenever(rails.receivedLightning("0909", 1_000_000uL)).thenReturn(5L)
+        sut = createSut(orderPayments = PaykitOrderPayments(rails = { rails }, paymentsVersion = { 1L }))
+        // A directory in the temporary file's place fails the write of the orders.
+        val blocked = File(folder.root, "sent.json.tmp").apply { mkdirs() }
+
+        assertTrue(runSuspendCatching { sut.followOrders(wallet) }.isFailure)
+        blocked.delete()
+        sut.followOrders(wallet)
+
+        assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
+        assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, orders.load().single().paidWith)
+    }
+
+    @Test
+    fun `a payment that couldn't be saved is looked up until it is, also after a look that found none`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1_000uL, "", 0L, invoice = "lnbcrt1invoice")))
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        whenever(rails.paymentHash("lnbcrt1invoice")).thenReturn("0909")
+        whenever(rails.receivedLightning("0909", 1_000_000uL)).thenReturn(5L, null, 5L)
+        sut = createSut(orderPayments = PaykitOrderPayments(rails = { rails }, paymentsVersion = { 1L }))
+        val blocked = File(folder.root, "sent.json.tmp").apply { mkdirs() }
+
+        assertTrue(runSuspendCatching { sut.followOrders(wallet) }.isFailure)
+        blocked.delete()
+        sut.followOrders(wallet)
+        assertNull(orders.load().single().paidWith)
+        sut.followOrders(wallet)
+
+        assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, orders.load().single().paidWith)
+    }
+
+    @Test
+    fun `a payment found late replaces none that was recorded while it was looked for`() = runTest {
+        val order = PaykitSentRequest("id", PAYER, 1uL, "", 0L, invoice = "lnbc")
+        orders.save(listOf(order))
+        val paid = order.copy(
+            status = PaykitSentRequest.Status.PAID,
+            paidWith = PaykitMethodAttempt.Rail.ONCHAIN,
+            paidAtMs = 10L,
+        )
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        whenever(orderPayments.find(any())).thenAnswer {
+            orders.save(listOf(paid))
+            mapOf(order.id to PaykitOrderPayment(PaykitMethodAttempt.Rail.LIGHTNING, 7L))
+        }
+
+        sut.followOrders(wallet)
+
+        assertEquals(paid, orders.load().single())
     }
 
     @Test

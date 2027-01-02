@@ -85,6 +85,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
@@ -442,6 +443,8 @@ class AppViewModel @Inject constructor(
     private var begunSendSheet: Sheet? = null
 
     private val scanMutex = Mutex()
+    private val _contactScan = MutableStateFlow<ContactScan?>(null)
+    internal val contactScan = _contactScan.asStateFlow()
 
     @Volatile
     private var scheduledScan: ScheduledScan? = null
@@ -715,6 +718,7 @@ class AppViewModel @Inject constructor(
 
     fun setSendEvent(event: SendEvent) {
         if (isSendFrozen() && event.changesReviewedSend()) return
+        if (event is SendEvent.AddressContinue && event.isRecipientRead && recipientReadBlocked()) return
         when (event) {
             SendEvent.AmountContinue -> {
                 if (amountContinuePending) return
@@ -790,6 +794,13 @@ class AppViewModel @Inject constructor(
 
     val pubkyPublicKey = pubkyRepo.publicKey
     private var sheetTransitionJob: Job? = null
+
+    // A sheet can update its contents in place. Only a new presentation supersedes a contact scan.
+    @Volatile
+    private var sheetVisit = 0L
+
+    @Volatile
+    private var receiptVisit = 0L
 
     // Set from the UI: a drawer or overlay sheet covers the screen.
     @Volatile
@@ -1004,11 +1015,10 @@ class AppViewModel @Inject constructor(
 
     fun setIsAuthenticated(value: Boolean) {
         if (value && wipeState.value.isGateUp) return
+        // Counted first, so whoever the lock resumes sees it.
+        if (!value) lockGeneration++
         _isAuthenticated.value = value
-        if (!value) {
-            lockGeneration++
-            return
-        }
+        if (!value) return
 
         markDeferredScanUnlocked()
 
@@ -1201,7 +1211,12 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             isAuthenticated.collect { authenticated ->
                 // A contact's payment still opening must not open, or say why it can't, behind the lock.
-                if (authenticated) timedSheetManager.reevaluate() else cancelContactPaymentOpening()
+                if (authenticated) {
+                    timedSheetManager.reevaluate()
+                } else {
+                    _contactScan.value?.cancel()
+                    cancelContactPaymentOpening()
+                }
             }
         }
         observePaymentRequests()
@@ -1336,7 +1351,10 @@ class AppViewModel @Inject constructor(
             merge(
                 lightningRepo.nodeEvents.filterIsInstance<Event.SyncCompleted>(),
                 lightningRepo.isSparkReady.filter { it },
-            ).conflate().collect { endFailedPendingSends() }
+            ).conflate().collect {
+                quickPayRepo.reconcileAgainstLdk()
+                endFailedPendingSends()
+            }
         }
     }
 
@@ -1485,9 +1503,14 @@ class AppViewModel @Inject constructor(
     fun onSheetVisible(sheet: Sheet?) {
         // Marked only once its sheet is visible, opened by itself or from the list, so it never opens by itself again.
         // The subscription's own review covers its first payment until that has its review.
-        val request = (sheet as? Sheet.Send)?.takeUnless { it.isFirstPayment && it.isPreparing }?.request
-        if (request != null && sheet === currentSheet.value && _isAuthenticated.value) {
-            viewModelScope.launch(bgDispatcher) { paymentRequestPresenter.markShown(request) }
+        val send = (sheet as? Sheet.Send)?.takeUnless { it.isFirstPayment && it.isPreparing }
+        if (send?.request != null && send === currentSheet.value && _isAuthenticated.value) {
+            val request = send.request
+            val session = paykitNotifications.generation
+            viewModelScope.launch(bgDispatcher) {
+                paymentRequestPresenter.markShown(request)
+                if (!send.isPreparing) paykitNotifications.dismissShownRequest(request, session)
+            }
         }
         if (sheet is Sheet.Subscription && sheet === currentSheet.value && _isAuthenticated.value) {
             val route = sheet.route as? SubscriptionRoute.Review ?: return
@@ -1929,7 +1952,7 @@ class AppViewModel @Inject constructor(
         if (paymentHash != null) {
             refreshPaymentActivity(paymentHash)
             // It can be an earlier attempt's, so Send itself tells the end of one it waited for then or made since.
-            if (isAwaited) return
+            if (isAwaited || outcome.isHeld) return
             val isUnconfirmed = outcome.isOfEarlierPayment || lightningRepo.canStillPay(paymentHash, isOfSpark)
             // Asked again and last, as QuickPay can send the retry while the activity is refreshed.
             if (lightningRepo.isOfEarlierAttempt(event, isOfSpark)) return
@@ -1943,7 +1966,9 @@ class AppViewModel @Inject constructor(
             if (isPending) return failPending(paymentHash, event.reason)
             // Before Send's error, as the failure can be an earlier payment's of the invoice that QuickPay still pays.
             // It has no request before QuickPay reserved the invoice, or that of a screen that another one replaced.
-            if (outcome.sessionNotified || isQuickPayShown(outcome.requestId)) return
+            // What QuickPay told before its event is no reason to leave out the failure of a payment that Send made.
+            val isToldByQuickPay = outcome.sessionNotified && (outcome.wasQuickPay || attempt == null)
+            if (isToldByQuickPay || isQuickPayShown(outcome.requestId)) return
             if (isQuickPayHandling(paymentHash)) return
             if (closeActiveSendForFailedPayment(paymentHash, event.reason)) return
             // Paykit's answer tells the ones it made, but for an Allowance's one, which is left to its request. Send
@@ -2931,9 +2956,13 @@ class AppViewModel @Inject constructor(
         suppressQuickPay: Boolean = false,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
         receiptAdmission: Deferred<Boolean>? = null,
+        receiptAtStart: Long? = receiptVisit.takeUnless { isReceiptVisible },
+        linkSignIn: PubkySignIn? = null,
+        timesAppWasLeft: Int = pubkyRepo.timesAppWasLeft,
     ): Job? {
         if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return null
         if (isUsdtPaymentInput(data.trim()) && hasActiveUsdtSend()) return null
+        val contactSource = ContactScanSource(sheetVisit, currentSheet.value, receiptAtStart)
         val admission = receiptAdmission ?: viewModelScope.async(start = CoroutineStart.LAZY) {
             isWalletReadyForSend(walletGeneration)
         }
@@ -2946,6 +2975,9 @@ class AppViewModel @Inject constructor(
             suppressQuickPay = suppressQuickPay,
             walletGeneration = walletGeneration,
             admission = admission,
+            receiptAtStart = receiptAtStart,
+            linkSignIn = linkSignIn,
+            timesAppWasLeft = timesAppWasLeft,
         )
         if (receiptAdmission == null) {
             admission.invokeOnCompletion {
@@ -2971,6 +3003,7 @@ class AppViewModel @Inject constructor(
         val scanId = scanLogId(data)
         val isSameActiveScan = walletGeneration == scheduled?.walletGeneration &&
             normalized == scheduled?.normalizedInput &&
+            !(deferrable.opensContact() && scheduled.noLongerOpensContact(receiptAtStart, linkSignIn)) &&
             scheduled.job.isActive
         if (isSameActiveScan) {
             Logger.info("Skipping duplicate scan from '${source.label}': '$scanId'", context = TAG)
@@ -2993,25 +3026,23 @@ class AppViewModel @Inject constructor(
         val previousJob = scheduled?.job
         val lockAtStart = lockGeneration
         val nextJob = viewModelScope.launch(isRunningScan.asContextElement(true), start = CoroutineStart.LAZY) {
-            if (!admission.await() || !canPrepareSend(walletGeneration)) return@launch
+            if (!admission.await() || !canReadScan(deferrable)) return@launch
             scanMutex.withLock {
                 try {
-                    if (!canPrepareSend(walletGeneration)) return@withLock
+                    if (!canReadScan(deferrable)) return@withLock
                     var awaitedContacts: AwaitedContacts? = null
-                    if (!awaitPubkyDeeplinkInitialization(deferrable) { awaitedContacts = it }) return@withLock
-                    if (!canPrepareSend(walletGeneration)) return@withLock
-                    if (deferLockedScan(deferrable)) return@withLock
+                    val job = coroutineContext.job
+                    val onSignIn: (PubkySignIn?) -> Unit = { adopted ->
+                        scheduledScan?.takeIf { it.job == job }?.linkSignIn = adopted
+                    }
+                    if (!awaitPubkyDeeplinkInitialization(deferrable, onSignIn) { awaitedContacts = it }) {
+                        return@withLock
+                    }
+                    if (!canReadScan(deferrable)) return@withLock
+                    if (deferLockedScan(deferrable, awaitedContacts?.signIn)) return@withLock
                     if (startDelay > Duration.ZERO) delay(startDelay)
                     scanLockGeneration = lockAtStart
-                    handleScan(
-                        data,
-                        routePubkyKeys,
-                        allowPubkyAuth,
-                        suppressQuickPay,
-                        walletGeneration,
-                        // A contact link's contacts were loaded by the wait above; the scan routes on them as is.
-                        awaitedContacts = awaitedContacts,
-                    )
+                    handleScan(deferrable, contactSource, awaitedContacts)
                 } finally {
                     scanLockGeneration = null
                     hidePubkyAuthWaitToast()
@@ -3023,6 +3054,8 @@ class AppViewModel @Inject constructor(
             normalizedInput = normalized,
             mustComplete = preserveUntilComplete,
             walletGeneration = walletGeneration,
+            receiptAtStart = receiptAtStart,
+            linkSignIn = linkSignIn,
         )
 
         scheduledScan = nextScheduledScan
@@ -3045,10 +3078,26 @@ class AppViewModel @Inject constructor(
         return nextJob
     }
 
+    /**
+     * Whether a contact of this scan no longer opens, so the same one read again is a new scan: a receipt came after
+     * it, the sign-in its link was for has ended, or the link is read again under one this scan doesn't have.
+     */
+    private fun ScheduledScan.noLongerOpensContact(receiptNow: Long?, signInNow: PubkySignIn?) =
+        receiptAtStart != receiptNow || linkSignIn?.let { pubkyRepo.isCurrent(it) } == false ||
+            signInNow != null && signInNow != linkSignIn
+
+    private fun DeferredScan.opensContact(): Boolean {
+        if (!routePubkyKeys) return false
+        val uri = data.toUri()
+        val key = if (PubkyContactLink.matches(uri)) PubkyContactLink.publicKey(uri) else data.removeLightningSchemes()
+        return key?.let { PubkyPublicKeyFormat.normalized(it) } != null
+    }
+
     private fun hasActiveUsdtSend(): Boolean = usdtRepo.isSendPresented
 
     private suspend fun awaitPubkyDeeplinkInitialization(
         scan: DeferredScan,
+        onSignIn: (PubkySignIn?) -> Unit = {},
         onContactsLoaded: (AwaitedContacts) -> Unit = {},
     ): Boolean {
         if (scan.source != ScanSource.DEEPLINK) return true
@@ -3062,17 +3111,26 @@ class AppViewModel @Inject constructor(
             return true
         }
 
+        // Preserve an existing session across the queue. A cold link can still take the restored identity.
+        var waitedSignIn = if (isContactLink) pubkyRepo.currentSignIn() else null
+        if (scan.linkSignIn != null && scan.linkSignIn != waitedSignIn) return false
+        onSignIn(waitedSignIn)
+        val lockBeforeWait = lockGeneration
+        fun deferContactLink(lockedSince: Long? = null) =
+            isContactLink && deferLockedScan(scan, waitedSignIn, lockedSince)
+
         if (!PubkyAuthRequest.isSignupUrl(data) || PubkyAuthRequest.isGrantSignupUrl(data)) {
             if (!isContactLink && !showPubkyAuthWaitToastIfRestoring(scan.walletGeneration)) return false
             val timeout = if (isContactLink) PubkyService.AUTHORIZATION_TIMEOUT else PUBKY_AUTH_DEEPLINK_TIMEOUT
             // Locked before the wait starts: it waits for the unlock instead, so nothing waits behind the lock.
-            if (isContactLink && deferLockedScan(scan)) return false
-            var waitedSignIn: PubkySignIn? = null
+            if (deferContactLink()) return false
             val isInitializationReady = withTimeoutOrNull(timeout) {
                 pubkyRepo.awaitInitialization()
                 if (!isContactLink) awaitPubkyAuthIdentity()
-                waitedSignIn = pubkyRepo.currentSignIn()
-                awaitContactDataForDeeplink(isContactLink, PubkyContactLink.publicKey(uri))
+                waitedSignIn = waitedSignIn ?: pubkyRepo.currentSignIn()
+                onSignIn(waitedSignIn)
+                val key = PubkyContactLink.publicKey(uri)
+                awaitContactDataForDeeplink(isContactLink, key, waitsForUseSince = scan.timesAppWasLeft)
             } ?: false
             // The user signed out or switched identity meanwhile, even once the wait ended: the link was for the
             // identity that left.
@@ -3081,9 +3139,9 @@ class AppViewModel @Inject constructor(
                 return false
             }
             if (isContactLink && isInitializationReady) onContactsLoaded(AwaitedContacts(waitedSignIn))
-            // Locked meanwhile: no toast over the lock screen; the scan is deferred here, so it waits for the unlock
-            // and tries again.
-            if (!isInitializationReady && isContactLink && deferLockedScan(scan)) return false
+            // Locked meanwhile, even if unlocked again by now: no toast; the scan is deferred here, so it tries again
+            // once unlocked.
+            if (!isInitializationReady && deferContactLink(lockedSince = lockBeforeWait)) return false
             if (!isInitializationReady) {
                 Logger.warn("Failed to initialize Pubky deeplink", context = TAG)
                 if (!isContactLink) {
@@ -3091,24 +3149,30 @@ class AppViewModel @Inject constructor(
                     showPubkyIdentityUnavailableToast(scan.walletGeneration)
                     return false
                 }
-                // A wallet changed meanwhile gets no toast of this link.
-                actIfCurrent(scan.walletGeneration) {
-                    ToastEventBus.send(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.other__scan_err_decoding),
-                        description = context.getString(R.string.other__scan__error__generic),
-                    )
-                }
+                showContactLinkError(scan.walletGeneration, waitedSignIn)
                 return false
             }
         }
         // Locked during the wait: the link waits for the unlock instead of a toast over the lock screen.
-        if (isContactLink && deferLockedScan(scan)) return false
+        if (deferContactLink()) return false
         if (!isPaykitUiEnabledFromSettings() || !walletRepo.walletExists()) return false
         // As for a scan: the own key opens the profile, a known contact its detail and a new key the add.
         val key = PubkyContactLink.publicKey(uri)?.takeIf { isContactLink }
             ?: return canPrepareSend(scan.walletGeneration)
         return pubkyKeyRoute(key, scan.walletGeneration) != PubkyKeyRoute.Dropped
+    }
+
+    private suspend fun showContactLinkError(walletGeneration: Long?, signIn: PubkySignIn?) {
+        actIfCurrent(walletGeneration) {
+            // A sign-in restored during the wait is no other one.
+            if (!_isAuthenticated.value || hasDeferredScan()) return@actIfCurrent
+            if (signIn != null && !pubkyRepo.isCurrent(signIn)) return@actIfCurrent
+            ToastEventBus.send(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.other__scan_err_decoding),
+                description = context.getString(R.string.other__scan__error__generic),
+            )
+        }
     }
 
     /** Where a scanned or linked pubky [key] opens; dropped once the wallet changed from [walletGeneration]. */
@@ -3126,7 +3190,7 @@ class AppViewModel @Inject constructor(
             isPaykitEnabled = isPaykitEnabled ?: arePaykitPaymentsOn(),
         )
         // After the last wait, so a wallet changed meanwhile gets nothing of this key.
-        if (!canPrepareSend(walletGeneration)) return PubkyKeyRoute.Dropped
+        if (!isWalletReadyForSend(walletGeneration)) return PubkyKeyRoute.Dropped
         return route?.let { PubkyKeyRoute.Open(it) } ?: PubkyKeyRoute.None
     }
 
@@ -3142,7 +3206,11 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun awaitContactDataForDeeplink(isContactLink: Boolean, key: String?): Boolean {
+    private suspend fun awaitContactDataForDeeplink(
+        isContactLink: Boolean,
+        key: String?,
+        waitsForUseSince: Int? = null,
+    ): Boolean {
         if (!isContactLink || pubkyRepo.publicKey.value == null || !arePaykitPaymentsOn()) return true
         // The user's own key opens the profile, which needs no contacts: a closed or offline wallet never stops it.
         if (PubkyPublicKeyFormat.matches(key?.let(PubkyPublicKeyFormat::canonicalized), pubkyRepo.publicKey.value)) {
@@ -3151,10 +3219,26 @@ class AppViewModel @Inject constructor(
         // The contacts Bitkit keeps itself need no wallet.
         if (pubkyRepo.keepsRingContacts()) return pubkyRepo.refreshContacts()
         // On a cold start the link arrives before the wallet opens after the node; the link's timeout bounds this.
-        if (!pubkyRepo.awaitContactsAvailable()) return false
+        if (!awaitContactsAvailable(waitsForUseSince)) return false
         // Ring contacts kept for the identity move onto the open wallet first, so a saved one opens as a contact.
         pubkyRepo.awaitContactsRead()
         return pubkyRepo.refreshContacts()
+    }
+
+    // Only a link waits until the wallet may be open. It gives up in recovery, behind the wipe gate, or once the app
+    // locks, as the link then waits for the unlock.
+    private suspend fun awaitContactsAvailable(waitsForUseSince: Int?): Boolean {
+        if (waitsForUseSince == null) return pubkyRepo.awaitContactsAvailable()
+        return merge(
+            flow { emit(pubkyRepo.awaitContactsAvailable(waitsForUseSince)) },
+            combine(
+                lightningRepo.isRecoveryMode,
+                wipeCoordinator.state,
+                _isAuthenticated,
+            ) { isRecovery, wipe, isUnlocked -> isRecovery || wipe.isGateUp || !isUnlocked }
+                .filter { it }
+                .map { false },
+        ).first()
     }
 
     private suspend fun isPaykitUiEnabledFromSettings() =
@@ -5173,12 +5257,16 @@ class AppViewModel @Inject constructor(
         toastManager.dismiss(waitToast)
     }
 
-    private fun deferLockedScan(scan: DeferredScan): Boolean {
-        if (_isAuthenticated.value) return false
+    private fun deferLockedScan(
+        scan: DeferredScan,
+        restoredSignIn: PubkySignIn?,
+        lockedSince: Long? = null,
+    ): Boolean {
+        if (_isAuthenticated.value && (lockedSince == null || lockedSince == lockGeneration)) return false
 
         synchronized(deferredScanLock) {
             if (deferredScan == null || (scan.isPubkyAuth && deferredScan?.isPubkyAuth == false)) {
-                enqueueDeferredScan(scan)
+                enqueueDeferredScan(scan.copy(linkSignIn = restoredSignIn ?: scan.linkSignIn))
             } else {
                 Logger.info(
                     "Skipping '${scan.source.label}' scan because another deferred scan is queued: " +
@@ -5251,7 +5339,16 @@ class AppViewModel @Inject constructor(
     private fun DeferredScan.mergeDuplicate(scan: DeferredScan, scanId: String): DeferredScan {
         val suppressQuickPay = scan.suppressQuickPay || this.suppressQuickPay
         Logger.info("Skipping duplicate queued scan from '${scan.source.label}': '$scanId'", context = TAG)
-        return copy(suppressQuickPay = suppressQuickPay)
+        if (!opensContact() || !scan.opensContact()) return copy(suppressQuickPay = suppressQuickPay)
+        // The newer one decides when the contact may open: a link only under its sign-in, a scan under any.
+        return copy(
+            source = scan.source,
+            suppressQuickPay = suppressQuickPay,
+            receiptAtStart = scan.receiptAtStart,
+            linkSignIn = scan.linkSignIn,
+            // The higher count is the newer tap's, also where an older scan that had to wait is queued again.
+            timesAppWasLeft = maxOf(timesAppWasLeft, scan.timesAppWasLeft),
+        )
     }
 
     private fun hasDeferredScan() = synchronized(deferredScanLock) {
@@ -5293,12 +5390,17 @@ class AppViewModel @Inject constructor(
             suppressQuickPay = pending.suppressQuickPay,
             walletGeneration = pending.walletGeneration,
             receiptAdmission = pending.admission,
+            receiptAtStart = pending.receiptAtStart,
+            linkSignIn = pending.linkSignIn,
+            timesAppWasLeft = pending.timesAppWasLeft,
         )
     }
 
+    private fun recipientReadBlocked() = hasLeftSendRecipient || _contactScan.value != null
+
     private fun onAddressContinue(event: SendEvent.AddressContinue) {
         val (data, suppressQuickPay, isNearbyRead) = event
-        if (event.isRecipientRead && hasLeftSendRecipient) {
+        if (event.isRecipientRead && recipientReadBlocked()) {
             Logger.info("Ignoring read from the recipient screen the user left", context = TAG)
             return
         }
@@ -6126,6 +6228,7 @@ class AppViewModel @Inject constructor(
         suppressQuickPay: Boolean = false,
         fromSendScanner: Boolean = false,
     ) {
+        if (fromSendScanner && (currentSheet.value !is Sheet.Send || _contactScan.value != null)) return
         val job = launchScan(
             source = ScanSource.SCAN_RESULT,
             data = data,
@@ -6138,27 +6241,42 @@ class AppViewModel @Inject constructor(
         if (fromSendScanner) job?.let { sendVisitScanJob = it }
     }
 
-    private suspend fun handleScan(
-        result: String,
-        routePubkyKeys: Boolean,
-        allowPubkyAuth: Boolean,
-        suppressQuickPay: Boolean,
-        walletGeneration: Long?,
-        awaitedContacts: AwaitedContacts? = null,
-    ) = withContext(bgDispatcher) {
-        if (!canPrepareSend(walletGeneration)) {
-            return@withContext
-        }
-        if (rejectPubkyAuthScan(result, allowPubkyAuth)) return@withContext
+    private suspend fun canReadScan(scan: DeferredScan): Boolean {
+        val generation = sendStateGeneration
+        if (!isWalletReadyForSend(scan.walletGeneration)) return false
+        if (generation == sendStateGeneration) return true
+        // Initializing or dismissing Send can overlap this read. Contact navigation belongs to the sheet visit,
+        // while a payment still needs the same Send state.
+        if (!scan.routePubkyKeys) return false
+        val contact = PubkyPublicKeyFormat.normalized(scan.data.removeLightningSchemes()) != null ||
+            PubkyContactLink.publicKey(scan.data.toUri()) != null
+        return contact && isPaykitUiEnabledFromSettings() && arePaykitPaymentsOn()
+    }
 
-        val input = normalizedScanInput(result, routePubkyKeys) ?: return@withContext
+    private suspend fun handleScan(
+        request: DeferredScan,
+        contactSource: ContactScanSource,
+        awaitedContacts: AwaitedContacts?,
+    ) = withContext(bgDispatcher) {
+        if (!canReadScan(request)) return@withContext
+        if (rejectPubkyAuthScan(request.data, request.allowPubkyAuth)) return@withContext
+
+        val walletGeneration = request.walletGeneration
+        val input = normalizedScanInput(request.data, request.routePubkyKeys) ?: return@withContext
 
         if (isUsdtPaymentInput(input.trim())) {
             handleUsdtPaymentInput(input.trim(), walletGeneration)
             return@withContext
         }
 
-        // always reset state on new scan
+        // A contact scan delayed by admission or the scanner transition must not reset a newer Send.
+        val isContact = request.routePubkyKeys && PubkyPublicKeyFormat.normalized(input) != null
+        if (isContact && isPaykitUiEnabledFromSettings()) {
+            val handled = handleContactScan(input, walletGeneration, awaitedContacts, contactSource)
+            // Only contact navigation can survive an unlock, never the payment decoder fallback.
+            if (handled || scanCrossedLock()) return@withContext
+        }
+
         if (!resetSendState(walletGeneration = walletGeneration)) return@withContext
 
         val fromMainScanner = isMainScanner
@@ -6189,59 +6307,6 @@ class AppViewModel @Inject constructor(
             return@withContext
         }
 
-        if (routePubkyKeys && isPaykitUiEnabledFromSettings()) {
-            // The own key and a Ring identity read right only once the identity is restored.
-            // A hardware wallet pays on-chain only, so it refuses a contact as any other target it can't pay.
-            if (activeHardwareWalletId != null && PubkyPublicKeyFormat.normalized(input) != null) {
-                return@withContext rejectHardwarePaymentTarget()
-            }
-            if (PubkyPublicKeyFormat.canonicalized(input) != null) {
-                var signIn = awaitedContacts?.signIn
-                // As for a contact link, under one timeout: a saved contact opens its page, not Add, once the
-                // wallet's contacts load; a stalled restore ends in the decoding error instead of holding the scan.
-                val isContactDataReady = awaitedContacts != null ||
-                    withTimeoutOrNull(PubkyService.AUTHORIZATION_TIMEOUT) {
-                        pubkyRepo.awaitInitialization()
-                        signIn = pubkyRepo.currentSignIn()
-                        awaitContactDataForDeeplink(isContactLink = true, key = input)
-                    } ?: false
-                // The user signed out or switched identity meanwhile, since a link's wait too: the scan was for the
-                // identity that left.
-                val hasSignInChanged = if (awaitedContacts != null) {
-                    pubkyRepo.currentSignIn() != awaitedContacts.signIn
-                } else {
-                    signIn?.let { pubkyRepo.isCurrent(it) } == false
-                }
-                if (hasSignInChanged) {
-                    Logger.info("Dropped a scanned pubky key after the Pubky sign-in ended", context = TAG)
-                    return@withContext
-                }
-                if (!canPrepareSend(walletGeneration)) return@withContext
-                // Without the wallet's contacts a saved contact would open Add, so the scan fails as a link does.
-                if (!isContactDataReady) {
-                    Logger.warn("Failed to load contacts for a scanned pubky key", context = TAG)
-                    actIfCurrent(walletGeneration) {
-                        hideSheet()
-                        toast(
-                            type = Toast.ToastType.ERROR,
-                            title = context.getString(R.string.other__scan_err_decoding),
-                            description = context.getString(R.string.other__scan__error__generic),
-                        )
-                    }
-                    return@withContext
-                }
-            }
-            when (val route = pubkyKeyRoute(input, walletGeneration)) {
-                PubkyKeyRoute.Dropped -> return@withContext
-                PubkyKeyRoute.None -> Unit
-                is PubkyKeyRoute.Open -> {
-                    hideSheet()
-                    mainScreenEffect(MainScreenEffect.Navigate(route.route)) { canPrepareSend(walletGeneration) }
-                    return@withContext
-                }
-            }
-        }
-
         // Decoding would contact an LNURL service that a hardware wallet cannot pay.
         if (activeHardwareWalletId != null && isAddresslessWithoutInvoice(input)) {
             rejectHardwarePaymentTarget()
@@ -6263,8 +6328,123 @@ class AppViewModel @Inject constructor(
         if (!canPrepareSend(walletGeneration)) {
             return@withContext
         }
-        handleDecodedScan(scan, input, fromMainScanner, suppressQuickPay, walletGeneration)
+        handleDecodedScan(scan, input, fromMainScanner, request.suppressQuickPay, walletGeneration)
     }
+
+    private suspend fun handleContactScan(
+        input: String,
+        walletGeneration: Long?,
+        awaitedContacts: AwaitedContacts?,
+        source: ContactScanSource,
+    ): Boolean = coroutineScope {
+        var signIn = if (awaitedContacts != null) awaitedContacts.signIn else pubkyRepo.currentSignIn()
+        val paymentsOn = arePaykitPaymentsOn()
+        val admitted = withContext(Dispatchers.Main.immediate) {
+            if (awaitedContacts != null && source.visit == sheetVisit) sheetTransitionJob?.join()
+            if (!canPresentContactScan(source, walletGeneration, isAwaitedLink = awaitedContacts != null)) {
+                return@withContext false
+            }
+            val current = pubkyRepo.currentSignIn()
+            if ((awaitedContacts != null || signIn != null) && current != signIn) return@withContext false
+            signIn = current
+            if (awaitedContacts == null && source.sheet != null && currentSheet.value == null) return@withContext false
+            if ((source.sheet as? Sheet.Send)?.hardwareWalletId != null || activeHardwareWalletId != null) {
+                rejectHardwarePaymentTarget()
+                return@withContext false
+            }
+            // End the scanner visit so camera and NFC cannot keep reading behind the dialog or after Back.
+            if (paymentsOn && currentSheet.value is Sheet.Send && awaitedContacts == null) hideSheet()
+            true
+        }
+        if (!admitted) return@coroutineScope true
+        if (!paymentsOn) return@coroutineScope false
+        if (awaitedContacts != null) {
+            return@coroutineScope openScannedContact(input, walletGeneration, source, signIn, isAwaitedLink = true)
+        }
+        val lookup = async(start = CoroutineStart.UNDISPATCHED) {
+            openScannedContact(input, walletGeneration, source, signIn, isAwaitedLink = false)
+        }
+        try {
+            if (!lookup.isCompleted) {
+                // Publish on Main with the receipt so a late dialog cannot cover it.
+                withContext(Dispatchers.Main.immediate) {
+                    if (!isContactScanCurrent(source, isAwaitedLink = false)) {
+                        lookup.cancel()
+                    } else if (!lookup.isCompleted) {
+                        _contactScan.value = ContactScan(lookup)
+                    }
+                }
+            }
+            lookup.join()
+            lookup.isCancelled || lookup.await()
+        } finally {
+            _contactScan.update { null }
+        }
+    }
+
+    private suspend fun openScannedContact(
+        input: String,
+        walletGeneration: Long?,
+        source: ContactScanSource,
+        initialSignIn: PubkySignIn?,
+        isAwaitedLink: Boolean,
+    ): Boolean {
+        var signIn = initialSignIn
+        val ready = isAwaitedLink || withTimeoutOrNull(PubkyService.AUTHORIZATION_TIMEOUT) {
+            pubkyRepo.awaitInitialization()
+            val restored = pubkyRepo.currentSignIn()
+            if (signIn != null && signIn != restored) return@withTimeoutOrNull false
+            signIn = restored
+            awaitContactDataForDeeplink(isContactLink = true, key = input)
+        } ?: false
+        if (!isWalletReadyForSend(walletGeneration) || !isContactScanCurrent(source, isAwaitedLink) ||
+            pubkyRepo.currentSignIn() != signIn
+        ) {
+            return true
+        }
+        val route = if (ready) pubkyKeyRoute(input, walletGeneration) else null
+        return withContext(Dispatchers.Main.immediate) {
+            if (!canPresentContactScan(source, walletGeneration, isAwaitedLink) ||
+                pubkyRepo.currentSignIn() != signIn
+            ) {
+                return@withContext true
+            }
+            when (route) {
+                PubkyKeyRoute.Dropped -> Unit
+                PubkyKeyRoute.None -> return@withContext false
+                is PubkyKeyRoute.Open -> {
+                    hideSheet()
+                    _mainScreenEffect.emit(MainScreenEffect.Navigate(route.route))
+                }
+                null -> {
+                    Logger.warn("Failed to load contacts for a scanned pubky key", context = TAG)
+                    hideSheet()
+                    toast(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.other__scan_err_decoding),
+                        description = context.getString(R.string.other__scan__error__generic),
+                    )
+                }
+            }
+            true
+        }
+    }
+
+    private val isReceiptVisible get() = transactionSheet.value != NewTransactionSheetDetails.EMPTY
+
+    private fun isContactScanCurrent(source: ContactScanSource, isAwaitedLink: Boolean): Boolean {
+        if (source.visit != sheetVisit) return false
+        // Unlock can finish before contact loading. Keep that link unless a newer input is waiting.
+        if (isAwaitedLink) return _isAuthenticated.value && (!scanCrossedLock() || !hasDeferredScan())
+        return !scanCrossedLock() && source.receiptVisit == receiptVisit && !isReceiptVisible
+    }
+
+    private suspend fun canPresentContactScan(
+        source: ContactScanSource,
+        walletGeneration: Long?,
+        isAwaitedLink: Boolean,
+    ) = isWalletReadyForSend(walletGeneration) && isContactScanCurrent(source, isAwaitedLink) &&
+        sheetTransitionJob?.isActive != true
 
     private fun normalizedScanInput(result: String, routePubkyKeys: Boolean): String? {
         return if (routePubkyKeys && PubkyContactLink.matches(result.toUri())) {
@@ -8019,12 +8199,14 @@ class AppViewModel @Inject constructor(
             failedByEvent.remove(paymentHash, false)
             // A repeat sends nothing, so it shows what the earlier payment sent, also when its amount was typed.
             val sentSats = if (wasPaidBefore) earlierLightningSend(actualPaymentHash)?.value else null
+            // Only Spark may know the earlier payment yet. An invoice with an amount is always paid at its own.
+            val toldSats = paymentAmount?.let { lightningRepo.toldSparkSats(actualPaymentHash) }
             onSendSuccess(
                 NewTransactionSheetDetails(
                     type = NewTransactionSheetType.LIGHTNING,
                     direction = NewTransactionSheetDirection.SENT,
                     paymentHashOrTxId = actualPaymentHash,
-                    sats = (sentSats ?: displayAmountSats).toLong(),
+                    sats = (sentSats ?: toldSats ?: displayAmountSats).toLong(),
                 ),
                 allowDuplicateHash = mayBeUntold,
                 isReplaced = isSendReplaced(session),
@@ -9223,9 +9405,13 @@ class AppViewModel @Inject constructor(
     private fun isLightningReceiptSlotFree(): Boolean =
         transactionSheetsEnabled.value && transactionSheet.value == NewTransactionSheetDetails.EMPTY
 
+    // On Main, as for scan admission and presentation. Closing the receipt must not revive an older scan.
     private fun updateTransactionSheet(details: NewTransactionSheetDetails) {
         timedSheetManager.cancelPendingCheck()
+        val presenting = details != NewTransactionSheetDetails.EMPTY
+        if (presenting) receiptVisit++
         _transactionSheet.update { details }
+        if (presenting) _contactScan.getAndUpdate { null }?.cancel()
     }
 
     fun hideNewTransactionSheet() {
@@ -9335,11 +9521,17 @@ class AppViewModel @Inject constructor(
         }
     }
 
+    private fun beginSheetVisit() {
+        sheetVisit++
+        _contactScan.value?.cancel()
+    }
+
     fun showSheet(sheetType: Sheet, canPresent: suspend () -> Boolean = { true }) {
         val previousJob = sheetTransitionJob
         transitionSheet = sheetType
         val nextJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             if (!canPresent()) return@launch
+            beginSheetVisit()
             timedSheetManager.cancelPendingCheck()
             val replacedReceive = receiveSheetContext?.takeIf { _currentSheet.value === it.sheet }
             receiveSheetContext = null
@@ -9959,6 +10151,7 @@ class AppViewModel @Inject constructor(
         val currentSheet = _currentSheet.value
         if (currentSheet is Sheet.Hardware) {
             if (currentSheet.route is HardwareRoute.PairCode && currentSheet.route.requestId != requestId) {
+                beginSheetVisit()
                 _currentSheet.update { Sheet.Hardware(route = HardwareRoute.PairCode(requestId)) }
             }
             return
@@ -9994,8 +10187,9 @@ class AppViewModel @Inject constructor(
         uri: Uri,
         value: String = uri.toString(),
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
+        isContactLink: Boolean = PubkyContactLink.matches(uri),
+        linkSignIn: PubkySignIn? = if (isContactLink) pubkyRepo.currentSignIn() else null,
     ) = viewModelScope.launch {
-        val isContactLink = PubkyContactLink.matches(uri)
         if (SamRockSetupRequest.isProtocolUrl(value)) {
             if (!walletRepo.walletExists()) return@launch
 
@@ -10049,6 +10243,7 @@ class AppViewModel @Inject constructor(
             data = value,
             startDelay = SCREEN_TRANSITION_DELAY,
             routePubkyKeys = isContactLink,
+            linkSignIn = linkSignIn,
         )
     }
 
@@ -10206,6 +10401,7 @@ class AppViewModel @Inject constructor(
 
     private fun tryShowTimedSheet(type: TimedSheetType): Boolean {
         if (!canShowTimedSheet()) return false
+        beginSheetVisit()
         _currentSheet.update { Sheet.TimedSheet(type) }
         if (type == TimedSheetType.USDT) isUsdtIntroPresented = true
         return true
@@ -10460,12 +10656,20 @@ private enum class ScanSource(val label: String) {
     DEEPLINK("deeplink"),
 }
 
+internal class ContactScan(private val lookup: Job) {
+    fun cancel() = lookup.cancel()
+}
+
 private data class ScheduledScan(
     val job: Job,
     val normalizedInput: String,
     val mustComplete: Boolean,
     val walletGeneration: Long?,
+    val receiptAtStart: Long?,
+    var linkSignIn: PubkySignIn?,
 )
+
+private class ContactScanSource(val visit: Long, val sheet: Sheet?, val receiptVisit: Long?)
 
 /** The sign-in a contact link's wait loaded the contacts under; the link routes only while it lasts. */
 private class AwaitedContacts(val signIn: PubkySignIn?)
@@ -10479,6 +10683,10 @@ private data class DeferredScan(
     val suppressQuickPay: Boolean,
     val walletGeneration: Long?,
     val admission: Deferred<Boolean>,
+    val receiptAtStart: Long?,
+    val linkSignIn: PubkySignIn?,
+    /** [PubkyRepo.timesAppWasLeft] as the scan came in: a contact link stops waiting once the app is left later. */
+    val timesAppWasLeft: Int,
 ) {
     val isPubkyAuth: Boolean get() = allowPubkyAuth && PubkyAuthRequest.isProtocolUrl(data)
 }

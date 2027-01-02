@@ -15,6 +15,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
@@ -29,6 +30,7 @@ class PubkyAuthApprovalRetryTest : BaseUnitTest() {
     private val pubkyRepo: PubkyRepo = mock {
         on { profile } doReturn MutableStateFlow<PubkyProfile?>(null)
         on { publicKey } doReturn MutableStateFlow<String?>(null)
+        on { cachedProfile } doReturn MutableStateFlow<PubkyCachedProfile?>(null)
         on { displayName } doReturn MutableStateFlow<String?>(null)
         on { displayImageUri } doReturn MutableStateFlow<String?>(null)
     }

@@ -123,6 +123,7 @@ class PaykitStoreBackups internal constructor(
     val changes: StateFlow<Long> = _changes.asStateFlow()
 
     private val isPayScreenOpen = MutableStateFlow(false)
+    internal val hasPayScreen: Boolean get() = isPayScreenOpen.value
 
     private val readLock = Any()
 

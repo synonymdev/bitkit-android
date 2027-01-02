@@ -6,6 +6,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.UsdtTransfer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.ext.contactForUsdtTransfer
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.ActivityRepo
@@ -78,6 +80,13 @@ class ContactActivityViewModel @Inject constructor(
                 }
         }
     }
+
+    internal fun usdtActivities(
+        transfers: List<UsdtTransfer>,
+        contactsByTransfer: Map<String, String>,
+    ): ImmutableList<UsdtTransfer> = transfers.filter {
+        PubkyPublicKeyFormat.matches(contactsByTransfer.contactForUsdtTransfer(it.id), publicKey)
+    }.toImmutableList()
 
     private fun loadContact() {
         viewModelScope.launch {

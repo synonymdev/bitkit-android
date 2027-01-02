@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.safe
 import to.bitkit.utils.Logger
+import java.util.concurrent.ConcurrentHashMap
 
 /** The bitcoin payment of a sent request: where it arrived, and when all of its amount had. */
 data class PaykitOrderPayment(val rail: PaykitMethodAttempt.Rail, val paidAtMs: Long)
@@ -16,7 +17,10 @@ data class PaykitPaymentSearch(val payments: Map<String, PaykitOrderPayment>, va
  */
 class PaykitOrderPayments(
     private val rails: () -> PaykitPaymentRails,
-    /** Changes with every payment the wallet takes in, so that nothing is searched for twice in between. */
+    /**
+     * Changes with every payment the wallet takes in. In between nothing is searched for twice, but for the requests
+     * of [keepLooking].
+     */
     private val paymentsVersion: () -> Long,
 ) {
     companion object {
@@ -28,6 +32,8 @@ class PaykitOrderPayments(
     @Volatile
     private var searched: Pair<Long, Set<PaykitSentRequest>>? = null
 
+    private val lookedUpAlways: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** The payments of [orders] that weren't known yet, by order id. */
     suspend fun find(orders: List<PaykitSentRequest>): Map<String, PaykitOrderPayment> = search(orders).payments
 
@@ -35,7 +41,8 @@ class PaykitOrderPayments(
     suspend fun search(orders: List<PaykitSentRequest>): PaykitPaymentSearch {
         val version = paymentsVersion()
         val known = searched?.takeIf { it.first == version }?.second.orEmpty()
-        val results = orders.filter { it.paidWith == null && !it.isPaidInUsdt && it !in known }
+        val results = orders
+            .filter { it.paidWith == null && !it.isPaidInUsdt && (it !in known || it.id in lookedUpAlways) }
             .map { it.id to runSuspendCatching { payment(it) } }
         val errors = results.mapNotNull { (_, result) -> result.exceptionOrNull() }
         if (errors.isEmpty()) {
@@ -47,6 +54,14 @@ class PaykitOrderPayments(
             payments = results.mapNotNull { (id, result) -> result.getOrNull()?.let { id to it } }.toMap(),
             searched = results.filter { (_, result) -> result.isSuccess }.mapTo(mutableSetOf()) { (id, _) -> id },
         )
+    }
+
+    /**
+     * Has every later search look up the orders with these [ids] until they say they were paid, as for a payment that
+     * was found and may not get saved: a look that finds none doesn't end that.
+     */
+    fun keepLooking(ids: Set<String>) {
+        lookedUpAlways += ids
     }
 
     private suspend fun payment(order: PaykitSentRequest): PaykitOrderPayment? {

@@ -40,6 +40,7 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.models.Endpoint
 import to.bitkit.models.MethodId
 import to.bitkit.models.PubkyAuthClaim
@@ -89,11 +90,13 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val profileFlow = MutableStateFlow<PubkyProfile?>(null)
     private val publicKeyFlow = MutableStateFlow<String?>(null)
+    private val cachedProfileFlow = MutableStateFlow<PubkyCachedProfile?>(null)
     private val displayNameFlow = MutableStateFlow<String?>(null)
     private val displayImageUriFlow = MutableStateFlow<String?>(null)
     private val pubkyRepo: PubkyRepo = mock {
         on { profile } doReturn profileFlow
         on { publicKey } doReturn publicKeyFlow
+        on { cachedProfile } doReturn cachedProfileFlow
         on { displayName } doReturn displayNameFlow
         on { displayImageUri } doReturn displayImageUriFlow
     }
@@ -292,6 +295,192 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         verifyBlocking(pubkyRepo) { approveAuth(authUrl, capabilities, clientId) }
         verifyBlocking(connectShop, never()) { invoke(any(), any(), any()) }
     }
+
+    @Test
+    fun `open approval card clears stale cached and live profiles on deletion without changing authorization`() = test {
+        val signer = "pubky$SELLER"
+        val authUrl = "pubkyauth://signin?caps=/pub/example/:rw"
+        val capabilities = "/pub/example/:rw"
+        publicKeyFlow.value = signer
+        cachedProfileFlow.value = PubkyCachedProfile(signer, "Old Name", "pubky://old-avatar")
+        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(Result.success(authRequest(authUrl, capabilities)))
+        whenever { pubkyRepo.approveAuth(authUrl, capabilities, clientId) }.thenReturn(Result.success(Unit))
+        val sut = createSut()
+
+        sut.load(authUrl)
+        advanceUntilIdle()
+        assertEquals("Old Name", sut.uiState.value.profile?.name)
+        assertEquals("pubky://old-avatar", sut.uiState.value.profile?.imageUrl)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+
+        // Confirmed deletion clears cached profile metadata while the card stays open.
+        cachedProfileFlow.value = null
+        runCurrent()
+
+        val afterCachedDelete = sut.uiState.value.profile
+        assertEquals(signer, afterCachedDelete?.publicKey)
+        assertEquals(PubkyProfile.forDisplay(signer, null, null).name, afterCachedDelete?.name)
+        assertEquals(null, afterCachedDelete?.imageUrl)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertEquals(clientId, sut.uiState.value.clientId)
+
+        // Live profile arrives, then confirmed deletion clears the live profile too.
+        profileFlow.value = PubkyProfile.forDisplay(SELLER, "Live Alice", "pubky://live-alice")
+        runCurrent()
+        assertEquals(signer, sut.uiState.value.profile?.publicKey)
+        assertEquals("Live Alice", sut.uiState.value.profile?.name)
+        assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+        profileFlow.value = null
+        cachedProfileFlow.value = null
+        runCurrent()
+        assertEquals(signer, sut.uiState.value.profile?.publicKey)
+        assertEquals(PubkyProfile.forDisplay(signer, null, null).name, sut.uiState.value.profile?.name)
+        assertEquals(null, sut.uiState.value.profile?.imageUrl)
+
+        // Authorization still completes normally for the same request.
+        sut.confirmAuthorize(authUrl)
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        verifyBlocking(pubkyRepo) { approveAuth(authUrl, capabilities, clientId) }
+    }
+
+    @Test
+    fun `open approval card preserves transient cache and blocks cross-owner leaks across sign-out and switches`() =
+        test {
+            val signer = "pubky$SELLER"
+            val other = "pubky5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+            val authUrl = "pubkyauth://signin?caps=/pub/example/:rw"
+            val capabilities = "/pub/example/:rw"
+            publicKeyFlow.value = signer
+            cachedProfileFlow.value = PubkyCachedProfile(signer, "Cached Alice", "pubky://cached-alice")
+            whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(Result.success(authRequest(authUrl, capabilities)))
+            val sut = createSut()
+
+            sut.load(authUrl)
+            advanceUntilIdle()
+            assertEquals("Cached Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://cached-alice", sut.uiState.value.profile?.imageUrl)
+
+            // Transient failure leaves cachedProfile intact while live profile remains null.
+            profileFlow.value = null
+            cachedProfileFlow.value = PubkyCachedProfile(signer, "Cached Alice", "pubky://cached-alice")
+            runCurrent()
+            assertEquals("Cached Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://cached-alice", sut.uiState.value.profile?.imageUrl)
+
+            // Matching owner's live profile updates the open card.
+            profileFlow.value = PubkyProfile.forDisplay(signer, "Live Alice", "pubky://live-alice")
+            runCurrent()
+            assertEquals("Live Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+            // Sign-out -> other owner signs in -> other owner's session ends or signs out never leaks or wipes A.
+            publicKeyFlow.value = null
+            profileFlow.value = null
+            cachedProfileFlow.value = null
+            runCurrent()
+            assertEquals("Live Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+            publicKeyFlow.value = other
+            profileFlow.value = PubkyProfile.forDisplay(other, "Other Bob", "pubky://other-bob")
+            cachedProfileFlow.value = PubkyCachedProfile(other, "Other Bob", "pubky://other-bob")
+            runCurrent()
+            assertEquals(signer, sut.uiState.value.profile?.publicKey)
+            assertEquals("Live Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+            // Other owner's session ends with B's cache still present, then clears: A stays untouched.
+            publicKeyFlow.value = null
+            profileFlow.value = null
+            runCurrent()
+            assertEquals("Live Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+            cachedProfileFlow.value = null
+            runCurrent()
+            assertEquals("Live Alice", sut.uiState.value.profile?.name)
+            assertEquals("pubky://live-alice", sut.uiState.value.profile?.imageUrl)
+
+            // Torn switch back to A before B's cache clears must never show B's details on A's card.
+            cachedProfileFlow.value = PubkyCachedProfile(other, "Other Bob", "pubky://other-bob")
+            publicKeyFlow.value = signer
+            runCurrent()
+            assertEquals(signer, sut.uiState.value.profile?.publicKey)
+            assertEquals(PubkyProfile.forDisplay(signer, null, null).name, sut.uiState.value.profile?.name)
+            assertEquals(null, sut.uiState.value.profile?.imageUrl)
+        }
+
+    @Test
+    fun `initial load with null publicKey ignores another owner's cache and refreshes in-flight and pending sheets`() =
+        test {
+            val signer = "pubky$SELLER"
+            val other = "pubky5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+            val authUrl = "pubkyauth://signin?caps=/pub/example/:rw"
+            val capabilities = "/pub/example/:rw"
+            publicKeyFlow.value = null
+            cachedProfileFlow.value = PubkyCachedProfile(other, "Other Bob", "pubky://other-bob")
+            whenever(pubkyRepo.storedIdentityPublicKey()).thenReturn(signer)
+            whenever(pubkyRepo.parseAuthUrl(SHOP_LINK)).thenReturn(Result.success(shopRequest(claim = null)))
+            val sut = createSut()
+
+            // Initial pre-restore shop load with B's stale cache falls back to A's key without leaking B.
+            sut.load(SHOP_LINK)
+            advanceUntilIdle()
+            assertEquals(signer, sut.uiState.value.profile?.publicKey)
+            assertEquals(PubkyProfile.forDisplay(signer, null, null).name, sut.uiState.value.profile?.name)
+            assertEquals(null, sut.uiState.value.profile?.imageUrl)
+
+            // In-flight authorization and pendingSheet both reflect confirmed deletion when reopened.
+            publicKeyFlow.value = signer
+            cachedProfileFlow.value = PubkyCachedProfile(signer, "Stale Alice", "pubky://stale-alice")
+            runCurrent()
+            assertEquals("Stale Alice", sut.uiState.value.profile?.name)
+
+            val approveEntered = CompletableDeferred<Unit>()
+            val releaseApprove = CompletableDeferred<Unit>()
+            whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(Result.success(authRequest(authUrl, capabilities)))
+            whenever { pubkyRepo.approveAuth(authUrl, capabilities, clientId) }.doSuspendableAnswer {
+                approveEntered.complete(Unit)
+                releaseApprove.await()
+                Result.success(Unit)
+            }
+            sut.load(authUrl)
+            advanceUntilIdle()
+            assertEquals("Stale Alice", sut.uiState.value.profile?.name)
+
+            sut.confirmAuthorize(authUrl)
+            approveEntered.await()
+            // Switch to another sheet so reopening authUrl restores from inFlightAuthorization.uiState.
+            stubOtherLink()
+            sut.load("pubkyauth://other")
+            advanceUntilIdle()
+
+            // Delete profile while authUrl is in-flight; reopening authUrl shows the refreshed fallback.
+            cachedProfileFlow.value = null
+            runCurrent()
+            sut.load(authUrl)
+            assertEquals(PubkyProfile.forDisplay(signer, null, null).name, sut.uiState.value.profile?.name)
+            assertEquals(null, sut.uiState.value.profile?.imageUrl)
+
+            releaseApprove.complete(Unit)
+            advanceUntilIdle()
+
+            // Also verify pendingSheet refresh on a backgrounded shop approval.
+            cachedProfileFlow.value = PubkyCachedProfile(signer, "Pending Alice", "pubky://pending-alice")
+            leavePending(sut)
+            assertEquals("Pending Alice", sut.uiState.value.profile?.name)
+            stubOtherLink()
+            sut.load("pubkyauth://other")
+            advanceUntilIdle()
+
+            cachedProfileFlow.value = null
+            runCurrent()
+            sut.load(SHOP_LINK)
+            assertEquals(PubkyProfile.forDisplay(signer, null, null).name, sut.uiState.value.profile?.name)
+            assertEquals(null, sut.uiState.value.profile?.imageUrl)
+        }
 
     @Test
     fun `request naming another pubky is refused before consent and never signed`() = test {

@@ -1405,6 +1405,8 @@
     <string name="subscriptions__allowance_error_unavailable">This allowance is not available right now.</string>
     <string name="subscriptions__allowance_executed_description">Auto-pay sent {amount} to {name}</string>
     <string name="subscriptions__allowance_executed_title">Payment Executed</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">A payment request is waiting for funds.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Insufficient balance</string>
     <string name="subscriptions__allowance_limit_description">A {amount} request from {name} is above your allowance. Review it to pay.</string>
     <string name="subscriptions__allowance_limit_title">Limit Reached</string>
     <string name="subscriptions__allowance_monthly_allowance">Monthly allowance</string>
@@ -1505,8 +1507,8 @@
     <string name="subscriptions__proposal_queued_headline"><![CDATA[Queued\n<accent>Proposal</accent>]]></string>
     <string name="subscriptions__proposal_queued_status">Proposal queued</string>
     <string name="subscriptions__proposal_queued_title">Queued</string>
-    <string name="subscriptions__proposal_sent_description">You have sent a subscription proposal to</string>
     <string name="subscriptions__proposal_sending_headline"><![CDATA[Sending\n<accent>Proposal</accent>]]></string>
+    <string name="subscriptions__proposal_sent_description">You have sent a subscription proposal to</string>
     <string name="subscriptions__proposal_sent_headline"><![CDATA[Sent\n<accent>Proposal</accent>]]></string>
     <string name="subscriptions__proposal_sent_status">Proposal sent</string>
     <string name="subscriptions__proposals">Proposals</string>
@@ -1829,8 +1831,8 @@
     <string name="wallet__payment_request_expiry_week">1 week</string>
     <string name="wallet__payment_request_failed">Your payment didn\'t go through. Nothing was sent.</string>
     <string name="wallet__payment_request_for">For</string>
-    <string name="wallet__payment_request_mismatch">The payment details did not match the request. Payment cancelled.</string>
     <string name="wallet__payment_request_held_after_restore">This may have been canceled since your backup.</string>
+    <string name="wallet__payment_request_mismatch">The payment details did not match the request. Payment cancelled.</string>
     <string name="wallet__payment_request_needs_check">This payment may already have been paid.</string>
     <string name="wallet__payment_request_not_specified">Not specified</string>
     <string name="wallet__payment_request_paid">Your payment went through.</string>
