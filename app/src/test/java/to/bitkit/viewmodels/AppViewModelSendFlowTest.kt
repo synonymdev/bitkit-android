@@ -15619,7 +15619,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val collected = launch { sut.sendEffect.collect { effects += it } }
         whenever(context.getString(R.string.wallet__payment_retries_exhausted)).thenReturn("No route worked")
         whenever(context.getString(R.string.wallet__payment_recipient_rejected)).thenReturn("Rejected")
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(MutableSharedFlow())
         val earlier = Event.PaymentFailed("01", "01", PaymentFailureReason.RETRIES_EXHAUSTED)
         val isEarlier = CompletableDeferred<Boolean>()
         whenever { lightningRepo.isOfEarlierAttempt(earlier, isOfSpark = false) }
