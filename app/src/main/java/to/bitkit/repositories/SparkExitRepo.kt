@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.lightningdevkit.ldknode.PaymentKind
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
@@ -101,6 +102,10 @@ class SparkExitRepo @Inject constructor(
     @Volatile
     private var walletIndex = 0
 
+    /** The height of the first sync of savings that ended without listing a payment of the exit, by txid. */
+    @Volatile
+    private var unlistedSince: Map<String, UInt> = emptyMap()
+
     /** The last read of a funding address and what it held, so an ask a held payment hid can show again. */
     @Volatile
     private var lastFundingRead: Pair<String, List<EsploraUtxo>>? = null
@@ -134,6 +139,7 @@ class SparkExitRepo @Inject constructor(
                     work.cancelAll()
                     _state.update { SparkExitState() }
                     lastFundingRead = null
+                    unlistedSince = emptyMap()
                     isLoaded = false
                     // A later exit, of a new or restored wallet, writes again.
                     isWriteClosed = false
@@ -412,13 +418,62 @@ class SparkExitRepo @Inject constructor(
         val isCooperativePending = record.recovery?.transactions.orEmpty().any {
             it.kind == RecoveryTxKind.COOPERATIVE && it.status !is ExitTransactionStatus.Confirmed
         }
-        if (!record.isActive || (sweepActivity != null && !record.hasLeavesOutstanding && !isCooperativePending)) {
-            transferRepo.markSettled(transferId)
+        val isFinished = !record.isActive ||
+            (sweepActivity != null && !record.hasLeavesOutstanding && !isCooperativePending)
+        // What savings doesn't hold yet would otherwise be in neither balance.
+        if (isFinished && !isArriving(record)) transferRepo.markSettled(transferId)
+    }
+
+    private fun isArriving(record: SparkExitRecord) = _state.value.copy(record = record).arrivingSats > 0uL
+
+    /**
+     * Takes the exit's payments among [walletTxids], the transactions the savings wallet lists, out of its transfer,
+     * and settles that once the exit ended and savings holds them all. For balances read along with that list.
+     */
+    suspend fun noteSavings(walletTxids: Set<String>) = withContext(bgDispatcher) {
+        val record = _state.value.record ?: return@withContext
+        endArrival(record, SparkExitMath.paidToSavings(record).keys.filter { it.lowercase() in walletTxids })
+    }
+
+    /**
+     * After a sync of savings that ended at [height]: a payment savings doesn't list after two of them, the second at
+     * a later block, never comes, as its address is no longer the wallet's or the payment was replaced. It then no
+     * longer counts as on its way.
+     */
+    suspend fun noteSavingsSync(height: UInt) = withContext(bgDispatcher) {
+        val state = _state.value
+        val record = state.record?.takeIf { state.arrivingSats > 0uL } ?: return@withContext
+        val transferId = record.transferId ?: return@withContext
+        if (height < (state.tipHeight ?: 0u) || transferRepo.isSettled(transferId).getOrDefault(true)) {
+            return@withContext
+        }
+        val listed = runSuspendCatching { lightningRepo.listPaymentsOrNull() }
+            .onFailure { Logger.warn("Failed to list the savings payments for the Spark exit", it, context = TAG) }
+            .getOrNull()
+            ?.mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid?.lowercase() }
+            ?.toSet()
+            ?: return@withContext
+        // One that is listed leaves the transfer with the next read of the balances.
+        val unlisted = (SparkExitMath.paidToSavings(record).keys - state.savingsTxids)
+            .filterNot { it.lowercase() in listed }
+        val since = unlistedSince
+        val neverComing = unlisted.filter { txid -> since[txid]?.let { height > it } == true }
+        unlistedSince = unlisted.associateWith { since[it] ?: height }
+        if (neverComing.isNotEmpty()) {
+            Logger.warn("Savings doesn't list the Spark exit's payments '$neverComing'", context = TAG)
+            endArrival(record, neverComing)
         }
     }
 
+    private suspend fun endArrival(record: SparkExitRecord, txids: Collection<String>) {
+        if (txids.isNotEmpty()) _state.update { it.copy(savingsTxids = it.savingsTxids + txids) }
+        val transferId = record.transferId ?: return
+        if (!record.isActive && !isArriving(record)) transferRepo.markSettled(transferId)
+    }
+
+    /** Settles the exit transfers that belong to no exit that runs or paid savings. */
     private suspend fun settleOrphanedTransfers(record: SparkExitRecord?) {
-        val owned = record?.takeIf { it.isActive }?.transferId
+        val owned = record?.takeIf { it.isActive || SparkExitMath.paidToSavings(it).isNotEmpty() }?.transferId
         transferRepo.activeTransfers.first()
             .filter { it.type == TransferType.SPARK_EXIT && it.id != owned }
             .forEach {
@@ -883,6 +938,9 @@ class SparkExitRepo @Inject constructor(
             // A cancelled exit's address this exit funds again is this exit's now, not an earlier exit's.
             runCatching { earlierAddressStore.remove(key.address) }
                 .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
+            // An earlier exit's transfer can still wait for savings, but nothing ends it once its record is replaced.
+            runSuspendCatching { settleOrphanedTransfers(record) }
+                .onFailure { Logger.warn("Failed to settle an earlier Spark exit's transfer", it, context = TAG) }
             val createdAt = record.createdAt
             // Published for the screens and a cancel, but driven only once the start settled the leaves it exits.
             startingCreatedAt = createdAt
@@ -1618,6 +1676,8 @@ data class SparkExitState(
     val networkFees: SparkExitNetworkFees? = null,
     /** Funding addresses of earlier exits that hold, or may still receive, coins. */
     val earlierAddresses: List<SparkExitEarlierAddress> = emptyList(),
+    /** The exit's confirmed payments to savings that savings holds, or that it will never list. */
+    val savingsTxids: Set<String> = emptySet(),
 ) {
     val isExiting: Boolean get() = record?.isActive == true
 
@@ -1638,17 +1698,24 @@ data class SparkExitState(
             return maxOf(live, floor).takeIf { it > 0uL }
         }
 
+    /** What confirmed on its way to savings while savings doesn't hold it yet. */
+    val arrivingSats: ULong
+        get() = record?.let { SparkExitMath.paidToSavings(it) }.orEmpty()
+            .filterKeys { it !in savingsTxids }.values
+            .fold(0uL) { sum, sats -> sum.safe() + sats.safe() }
+
     /**
-     * What the exit still brings to savings: what it expects less what reached savings already, and less the first
-     * fee funding nobody paid yet, which the expected amount counts as returned. Null without an exit.
+     * What the exit still brings to savings: what it expects less what savings holds already, and less the first
+     * fee funding nobody paid yet, which the expected amount counts as returned. Once the exit ended, only what
+     * savings doesn't hold yet. Null without an exit.
      */
     val inTransferSats: ULong?
         get() {
             val exit = record ?: return null
-            // Reached only once its sweep or cooperative step confirmed: the plan lists the sweep from the first build.
+            if (!exit.isActive) return arrivingSats
+            // Only confirmed steps count as reached: the plan lists the sweep from the first build.
             // A leaf an older state claimed never reaches savings, so it leaves the transfer too.
-            val confirmed = exit.recovery?.let { SparkExitMath.confirmedReceived(it, exit.destination) }.orEmpty()
-            val received = (exit.earlierReceivedSats + confirmed).values
+            val received = SparkExitMath.paidToSavings(exit).filterKeys { it in savingsTxids }.values
                 .fold(0uL) { sum, sats -> sum.safe() + sats.safe() }
             val unpaid = (exit.phase as? SparkExitRecord.Phase.AwaitingFunding)
                 ?.takeIf { exit.fundingPaymentTxid == null }

@@ -150,20 +150,32 @@ class DeriveBalanceStateUseCase @Inject constructor(
     /**
      * Listing payments waits for a running wallet sync while balances are read at once, so the balances are read
      * between two listings and kept only when both listings match: a sweep the wallet holds is then in both or neither.
+     * So is a Spark exit's payment, which stays in transfer while the wallet's payments can't be listed.
      */
     private suspend fun getBalancesWithWalletTxids(): Pair<BalanceDetails, Set<String>> {
         val balances = lightningRepo.getBalancesAsync().getOrThrow()
-        if (balances.pendingBalancesFromChannelClosures.all { it.latestSpendingTxid() == null }) {
+        val hasSweep = balances.pendingBalancesFromChannelClosures.any { it.latestSpendingTxid() != null }
+        if (!hasSweep && !isSparkExitArriving()) return balances to emptySet()
+        var txids = runSuspendCatching { getWalletTxids() }.getOrElse {
+            if (hasSweep) throw it
+            Logger.warn("Kept the Spark exit's money in transfer", it, context = TAG)
             return balances to emptySet()
         }
-        var txids = getWalletTxids()
         repeat(SNAPSHOT_TRIES) {
             val balancesBetween = lightningRepo.getBalancesAsync().getOrThrow()
             val txidsAfter = getWalletTxids()
-            if (txidsAfter == txids) return balancesBetween to txids
+            if (txidsAfter == txids) {
+                sparkExitRepo.noteSavings(txids)
+                return balancesBetween to txids
+            }
             txids = txidsAfter
         }
         error("The wallet's payments changed on every read of the balances")
+    }
+
+    private suspend fun isSparkExitArriving(): Boolean {
+        val exit = sparkExitRepo.state.value
+        return exit.arrivingSats > 0uL && transferRepo.activeTransfers.first().any { it.id == exit.record?.transferId }
     }
 
     private suspend fun getWalletTxids(): Set<String> {
@@ -194,7 +206,7 @@ class DeriveBalanceStateUseCase @Inject constructor(
 
     /**
      * A Spark emergency exit has no channel: what it still brings to savings is in transfer until the exit settles
-     * it. The running exit's own transfer counts only that, not funding nobody paid or value savings already has.
+     * it. The exit's own transfer counts only that, not funding nobody paid or value savings already has.
      */
     private fun getSparkExitSats(transfers: List<TransferEntity>, exit: SparkExitState): ULong {
         return transfers

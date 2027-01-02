@@ -37,6 +37,7 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkExitFixtures
+import to.bitkit.repositories.SparkExitRecord
 import to.bitkit.repositories.SparkExitRepo
 import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkRepo
@@ -584,6 +585,39 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `should keep a spark exit's payment in transfer until the update that shows it in savings`() = test {
+        givenArrivingExit()
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(newOnchainPayment("other")))
+        val unsynced = sut().getOrThrow()
+        assertEquals(90_000uL, unsynced.balanceInTransferToSavings)
+
+        // The sync ends while the payments are listed, as listing waits for it.
+        val beforeSync = lightningRepo.getBalancesAsync().getOrThrow()
+        val afterSync = beforeSync.copy(totalOnchainBalanceSats = beforeSync.totalOnchainBalanceSats + 90_000uL)
+        var isSynced = false
+        whenever(lightningRepo.getBalancesAsync()).thenAnswer {
+            Result.success(if (isSynced) afterSync else beforeSync)
+        }
+        whenever(lightningRepo.listPaymentsOrNull()).thenAnswer {
+            isSynced = true
+            listOf(newOnchainPayment("SWEEP"))
+        }
+        val synced = sut().getOrThrow()
+
+        assertEquals(0uL, synced.balanceInTransferToSavings)
+        assertEquals(unsynced.totalOnchainSats + 90_000uL, synced.totalOnchainSats)
+    }
+
+    @Test
+    fun `should keep a spark exit's payment in transfer while the wallet's payments can't be read`() = test {
+        givenArrivingExit()
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(null)
+
+        assertEquals(90_000uL, sut().getOrThrow().balanceInTransferToSavings)
+        verify(sparkExitRepo, never()).noteSavings(any())
+    }
+
+    @Test
     fun `should count a dust sweep while a new address type is staged`() = test {
         val sweep = PendingSweepBalance.PendingBroadcast(channelId = "force-closed", amountSatoshis = 300u)
         givenSweeps(listOf(sweep), walletTxids = emptyList())
@@ -900,18 +934,33 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
         val transfer = newTransferEntity(TransferType.FORCE_CLOSE, amountSats = 19_056L, channelId = "force-closed")
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(if (isTracked) listOf(transfer) else emptyList()))
-        val payments = walletTxids?.map { txid ->
-            PaymentDetails(
-                id = txid,
-                kind = PaymentKind.Onchain(txid = txid, status = ConfirmationStatus.Unconfirmed),
-                amountMsat = 18_945_000uL,
-                feePaidMsat = null,
-                direction = PaymentDirection.INBOUND,
-                status = PaymentStatus.PENDING,
-                latestUpdateTimestamp = 0uL,
-            )
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(walletTxids?.map(::newOnchainPayment))
+    }
+
+    private fun newOnchainPayment(txid: String) = PaymentDetails(
+        id = txid,
+        kind = PaymentKind.Onchain(txid = txid, status = ConfirmationStatus.Unconfirmed),
+        amountMsat = 18_945_000uL,
+        feePaidMsat = null,
+        direction = PaymentDirection.INBOUND,
+        status = PaymentStatus.PENDING,
+        latestUpdateTimestamp = 0uL,
+    )
+
+    /** An ended exit whose confirmed sweep of 90,000 sats the wallet may not hold yet. */
+    private suspend fun givenArrivingExit() {
+        newBalanceDetails()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        val transfer = newTransferEntity(type = TransferType.SPARK_EXIT, amountSats = 120_000L).copy(id = "exit-1")
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer)))
+        sparkExitState.value = SparkExitState(
+            record = SparkExitFixtures.record(SparkExitRecord.Phase.Done)
+                .copy(transferId = "exit-1", earlierReceivedSats = mapOf("sweep" to 90_000uL)),
+        )
+        whenever(sparkExitRepo.noteSavings(any())).thenAnswer {
+            val held = it.getArgument<Set<String>>(0)
+            sparkExitState.value = sparkExitState.value.copy(savingsTxids = held)
         }
-        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(payments)
     }
 
     private fun newSweep() = PendingSweepBalance.BroadcastAwaitingConfirmation(

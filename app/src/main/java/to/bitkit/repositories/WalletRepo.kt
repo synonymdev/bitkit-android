@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
@@ -37,6 +38,7 @@ import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.WordCount
 import to.bitkit.async.appScope
 import to.bitkit.data.AppCacheData
@@ -191,6 +193,14 @@ class WalletRepo @Inject constructor(
                 .collect { coroutineScope { launch { syncBalances(isAfterPayment = true) } } }
         }
         repoScope.launch {
+            lightningRepo.nodeEventUpdates.map { it.event }.filterIsInstance<Event.SyncCompleted>()
+                .filter { it.syncType == SyncType.ONCHAIN_WALLET }
+                .collect { event ->
+                    runSuspendCatching { sparkExitRepo.noteSavingsSync(event.syncedBlockHeight) }
+                        .onFailure { Logger.warn("Failed to note the savings sync for the exit", it, context = TAG) }
+                }
+        }
+        repoScope.launch {
             // Moves that end during one pass share the next one.
             syncsBeforeSparkMoveEnd.filter { it != NO_SPARK_MOVE }.collect { syncs ->
                 // One in progress isn't made longer, as a payment can wait for it.
@@ -229,9 +239,10 @@ class WalletRepo @Inject constructor(
                         listOf(it.balanceSats, it.shownBalanceSats, it.pendingDepositSats)
                 }
                 .distinctUntilChanged()
-            // Funding reaching the exit changes what it brings to savings with no Spark balance change.
+            // Funding reaching the exit changes what it brings to savings with no Spark balance change. A payment of it
+            // that confirms can be in savings already.
             val exit = sparkExitRepo.state
-                .map { Triple(it.inTransferSats, it.outsideExitSats, it.record?.transferId) }
+                .map { listOf(it.inTransferSats, it.arrivingSats, it.outsideExitSats, it.record?.transferId) }
                 .distinctUntilChanged()
             // Retry refreshes walletState after a keychain failure. Observe it so recovery also
             // refreshes Spending when the Spark and exit balances have not changed again.

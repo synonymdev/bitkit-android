@@ -164,6 +164,59 @@ class SparkExitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an ended exit's transfer settles once savings lists its payments, also after a restart`() = test {
+        givenEndedExit()
+        val beforeRestart = createSut()
+        beforeRestart.load(0).getOrThrow()
+        beforeRestart.noteSavings(setOf("coop", "other"))
+        assertEquals(90_000uL, beforeRestart.state.value.inTransferSats)
+
+        val sut = createSut()
+        sut.load(0).getOrThrow()
+        sut.noteSavings(emptySet())
+        assertEquals(120_000uL, sut.state.value.inTransferSats)
+        verify(transferRepo, never()).markSettled("transfer-1")
+
+        sut.noteSavings(setOf("coop", "sweep"))
+
+        assertEquals(0uL, sut.state.value.inTransferSats)
+        verify(transferRepo).markSettled("transfer-1")
+        verify(transferRepo, atLeastOnce()).markSettled("orphan")
+    }
+
+    @Test
+    fun `a payment savings never lists stops counting after two syncs, the second at a later block`() = test {
+        givenEndedExit()
+        val lightningRepo = mock<LightningRepo>()
+        val sut = createSut(lightningRepo = lightningRepo)
+        sut.load(0).getOrThrow()
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList())
+        sut.noteSavingsSync(100u)
+        sut.noteSavingsSync(100u)
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(null)
+        sut.noteSavingsSync(101u)
+        assertEquals(120_000uL, sut.state.value.inTransferSats)
+        verify(transferRepo, never()).markSettled("transfer-1")
+
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList())
+        sut.noteSavingsSync(101u)
+
+        assertEquals(0uL, sut.state.value.inTransferSats)
+        verify(transferRepo).markSettled("transfer-1")
+    }
+
+    /** An exit that ended with two confirmed payments, next to a transfer no exit owns. */
+    private suspend fun givenEndedExit() {
+        SparkExitStore(File(Env.sparkExitRecordPath(0))).save(
+            SparkExitFixtures.record(Phase.Done)
+                .copy(earlierReceivedSats = mapOf("coop" to 30_000uL, "sweep" to 90_000uL)),
+        )
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer("transfer-1"), transfer("orphan"))))
+        whenever(transferRepo.isSettled(any())).thenReturn(Result.success(false))
+        whenever(transferRepo.markSettled(any())).thenReturn(Result.success(Unit))
+    }
+
+    @Test
     fun `load settles the transfer of an unreadable record it sets aside`() = test {
         val file = File(Env.sparkExitRecordPath(0)).apply {
             parentFile?.mkdirs()

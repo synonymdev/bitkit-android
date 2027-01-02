@@ -257,6 +257,10 @@ object SparkExitMath {
         return paidTo(recovery.transactions.filter { it.status is ExitTransactionStatus.Confirmed }, script)
     }
 
+    /** What confirmed steps of the exit paid to its savings address, by txid, also those of replaced generations. */
+    fun paidToSavings(record: SparkExitRecord): Map<String, ULong> = record.earlierReceivedSats +
+        record.recovery?.let { confirmedReceived(it, record.destination) }.orEmpty()
+
     private fun paidTo(transactions: List<RecoveryTransaction>, script: ByteArray): Map<String, ULong> = transactions
         .filter { it.kind == RecoveryTxKind.SWEEP || it.kind == RecoveryTxKind.COOPERATIVE }
         .associate { tx ->

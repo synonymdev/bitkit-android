@@ -28,7 +28,8 @@ The quote prices every leaf of the balance at the fastest fee rate, to a fresh S
 their fees through CPFP children funded from a dedicated address on its own key (BIP84 account 7797, one address per
 exit). The user pays that address from Savings, which needs `Env.sparkSharesNodeChain`, or from any other wallet; the
 funding screen polls every 15 s. Starting an exit creates a `SPARK_EXIT` transfer record, which `SparkExitRepo` settles
-when the exit ends.
+when the exit ends and the Savings wallet lists every transaction the exit paid it with (`noteSavings`). One it still
+doesn't list after two syncs, the second at a later block, no longer counts (`noteSavingsSync`).
 
 An exit can be cancelled only while it waits for funding and nothing was paid or seen at the funding address. If
 coins reached the address by the time of the cancel, they are swept back to Savings. Otherwise the record is deleted

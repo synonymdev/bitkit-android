@@ -280,7 +280,7 @@ class SparkExitFundingTest {
     }
 
     @Test
-    fun `an exit's value is in transfer until its sweep confirms, from the first build on`() {
+    fun `an exit's value is in transfer until savings holds its sweep, from the first build on`() {
         val address = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
         val script = AddressScript.of(address)
         // One output of 90,000 to the destination.
@@ -299,7 +299,13 @@ class SparkExitFundingTest {
                 transactions = listOf(sweep.copy(status = ExitTransactionStatus.Confirmed(900u))),
             ),
         )
-        assertEquals(5_000uL, SparkExitState(record = landed).inTransferSats)
+        assertEquals(95_000uL, SparkExitState(record = landed).inTransferSats)
+        assertEquals(5_000uL, SparkExitState(record = landed, savingsTxids = setOf("s")).inTransferSats)
+
+        // What the exit didn't bring is no longer on its way once it ended.
+        val ended = landed.copy(phase = SparkExitRecord.Phase.Done)
+        assertEquals(90_000uL, SparkExitState(record = ended).inTransferSats)
+        assertEquals(0uL, SparkExitState(record = ended, savingsTxids = setOf("s")).inTransferSats)
     }
 
     @Test
