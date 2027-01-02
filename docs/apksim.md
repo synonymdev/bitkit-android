@@ -85,9 +85,12 @@ for _ in $(seq 60); do
   [ "$(adb get-state 2>/dev/null)" = device ] && break
   sleep 1
 done
-adb get-state    # must print "device"; if not, apksim did not start
-android layout --pretty
-adb shell am start -a android.intent.action.VIEW -d "bitcoin:<address>?amount=0.0001" to.bitkit.dev
+if [ "$(adb get-state 2>/dev/null)" = device ]; then
+  android layout --pretty
+  adb shell am start -a android.intent.action.VIEW -d "bitcoin:<address>?amount=0.0001" to.bitkit.dev
+else
+  echo "apksim did not come online on port 5601" >&2
+fi
 ```
 
 Any local process can use that `adb` port to read the screen and drive the wallet. Stop the instance with
