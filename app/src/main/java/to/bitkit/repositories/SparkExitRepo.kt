@@ -1052,7 +1052,7 @@ class SparkExitRepo @Inject constructor(
     /** [next] with what the ended exit it replaces paid that savings doesn't hold yet, whose transfer ends with it. */
     private suspend fun withEndedExitSats(next: SparkExitRecord): SparkExitRecord {
         val ended = _state.value.record ?: return next
-        val isSettled = ended.transferId?.let { transferRepo.isSettled(it).getOrDefault(true) } ?: true
+        val isSettled = ended.transferId?.let { transferRepo.isSettled(it).getOrDefault(false) } ?: true
         if (isSettled) return next
         val arriving = SparkExitMath.paidToSavings(ended) - _state.value.savingsTxids
         return next.copy(

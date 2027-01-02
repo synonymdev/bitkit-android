@@ -1812,7 +1812,10 @@ class SparkExitRepoTest : BaseUnitTest() {
     }
 
     /** An ended exit that paid savings in two payments, replaced by a new one once savings held the first. */
-    private suspend fun secondExit(isFirstSettled: Boolean = false): SparkExitRepo {
+    private suspend fun secondExit(
+        isFirstSettled: Boolean = false,
+        settledRead: Result<Boolean> = Result.success(isFirstSettled),
+    ): SparkExitRepo {
         SparkExitStore(File(Env.sparkExitRecordPath(0))).save(
             SparkExitFixtures.record(Phase.Done).copy(
                 transferId = "ended",
@@ -1820,7 +1823,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             ),
         )
         val sut = quotedSut(FakeSparkExitRecovering())
-        whenever(transferRepo.isSettled("ended")).thenReturn(Result.success(isFirstSettled))
+        whenever(transferRepo.isSettled("ended")).thenReturn(settledRead)
         sut.load().getOrThrow()
         if (!isFirstSettled) sut.noteSavings(setOf("coop"))
         sut.loadQuote().getOrThrow()
@@ -1846,6 +1849,13 @@ class SparkExitRepoTest : BaseUnitTest() {
     fun `a second exit counts nothing of a first one whose transfer ended`() = test {
         // After a restart nothing tells yet that savings holds its payments but the settled transfer.
         assertEquals(0uL, secondExit(isFirstSettled = true).state.value.arrivingSats)
+    }
+
+    @Test
+    fun `a second exit keeps what the first has on its way while its transfer can't be read`() = test {
+        val sut = secondExit(settledRead = Result.failure(IllegalStateException("database locked")))
+
+        assertEquals(90_000uL, sut.state.value.arrivingSats, "the first exit's money shows nowhere")
     }
 
     @Test
