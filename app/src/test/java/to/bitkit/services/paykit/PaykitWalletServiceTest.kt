@@ -10278,7 +10278,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val wallet = mock<NativeWallet>().also { it.stubFromLists() }
         val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
         val service = createSut(dispatcher, requests = requests)
-        stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.OPEN))
+        // Paykit doesn't mark what a restore holds as blocked, so only the block list hides it.
+        stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.HELD))
         val answer = CompletableDeferred<Unit>()
         var blocked = emptyList<ByteArray>()
         whenever(wallet.blockedCounterparties()).doSuspendableAnswer {
@@ -10299,14 +10300,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.contacts()
         assertEquals(0, told, "Nobody is blocked")
         blocked = listOf(BOB_BYTES)
-        val marked = requestList(request(BOB_BYTES, OneTimeRequestStatus.BLOCKED))
-        whenever(wallet.requests()).thenReturn(marked)
         whenever(wallet.allowList()).thenReturn(allowList(deny = blocked))
         service.contacts()
         assertEquals(1, told)
 
         answer.complete(Unit)
-        read.await()
+        assertEquals(1, read.await().requests.size)
         assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
         verify(wallet, times(2)).blockedCounterparties()
     }
