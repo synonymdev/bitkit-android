@@ -76,6 +76,24 @@ class StringExtTest : BaseUnitTest() {
     }
 
     @Test
+    fun `takeWhole cuts after a letter that ends in a joiner, and never inside a joined emoji`() {
+        val joiner = "\u200D"
+        val letters = "\u0D05\u0D35\u0D28\u0D4D$joiner"
+        val cases = listOf(
+            "$letters!" to letters,
+            "$letters\uD83D\uDE00" to letters,
+            // Without its joiner the last letter isn't whole.
+            "a$letters!" to "a\u0D05\u0D35",
+            // A family, a heart on fire and a runner with a skin tone, each cut right after a joiner.
+            "ab\uD83D\uDC68$joiner\uD83D\uDC69" to "ab",
+            "ab\u2764\uFE0F$joiner\uD83D\uDD25" to "ab",
+            "\uD83C\uDFC3\uD83C\uDFFD$joiner\u2640" to "",
+        )
+
+        cases.forEach { (text, whole) -> assertEquals(whole, text.takeWhole(5)) }
+    }
+
+    @Test
     fun `sanitizeTag replaces unicode line separators with spaces`() {
         val input = "a\u2028b\u2029c\u0085d\u000Be\u000Cf"
 
