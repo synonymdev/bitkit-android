@@ -22779,6 +22779,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             // Still open, so its payee may name another way to pay it.
             "no_destination" to "PaymentRequestRefusedToast",
             "unsupported_endpoint" to "PaymentRequestRefusedToast",
+            // Its invoice was sent as an ordinary code.
+            "invoice_pending" to "PaymentRequestInvoicePendingToast",
+            "invoice_paid" to "PaymentRequestInvoicePaidToast",
             // Ended.
             "deadline_passed" to "PaymentRequestExpiredToast",
             "cancelled" to "PaymentRequestUnavailableToast",

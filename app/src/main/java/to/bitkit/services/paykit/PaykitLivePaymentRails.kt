@@ -57,6 +57,7 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.safe
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.EarlierSend
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LnurlInvoiceTimeoutError
@@ -69,6 +70,7 @@ import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
+import to.bitkit.repositories.QuickPayRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TrezorRepo
@@ -110,6 +112,7 @@ class PaykitLivePaymentRails @Inject constructor(
     private val cacheStore: CacheStore,
     private val activityRepo: Lazy<ActivityRepo>,
     private val preActivityMetadataRepo: Lazy<PreActivityMetadataRepo>,
+    private val quickPayRepo: Lazy<QuickPayRepo>,
     @BgDispatcher bgDispatcher: CoroutineDispatcher,
 ) : PaykitPaymentRails, PaykitHoldPayer {
     companion object {
@@ -123,6 +126,9 @@ class PaykitLivePaymentRails @Inject constructor(
 
         /** How long the service of an LNURL has to say what it takes, before it is asked for an invoice. */
         private val LNURL_LIMITS_TIMEOUT = 9.seconds
+
+        /** As long as Send waits to hear of an earlier payment of an invoice. */
+        private val EARLIER_SEND_TIMEOUT = 3.seconds
 
         /** Spark has no limit of its own for a quote, which can take it minutes. */
         private val SPENDING_QUOTE_TIMEOUT = 3.minutes
@@ -650,6 +656,31 @@ class PaykitLivePaymentRails @Inject constructor(
             SparkLightningSend.NotFound -> null
             SparkLightningSend.Unavailable -> PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
         }
+
+    override suspend fun earlierSend(bolt11: String, paymentHash: String): PaykitRailPayment.Status? {
+        val lightning = lightningRepo.get()
+        val told = withTimeoutOrNull(EARLIER_SEND_TIMEOUT) {
+            // QuickPay has one open before a rail gets it, and while none can tell how it ended.
+            if (hasOpenQuickPay(paymentHash)) return@withTimeoutOrNull Result.success(EarlierSend.Pending(paymentHash))
+            lightning.earlierSend(bolt11, paymentHash)
+        } ?: Result.failure(AppError("Earlier send of an invoice not found out in time"))
+        when (told.getOrNull()) {
+            is EarlierSend.Paid -> return PaykitRailPayment.Status.SUCCEEDED
+            is EarlierSend.Pending -> return PaykitRailPayment.Status.PENDING
+            null -> Unit
+        }
+        // One kept as given to a rail is open while that can't tell its end, as when it isn't running.
+        val isOpen = told.isFailure && lightning.isKeptSparkSendOpen(paymentHash) ||
+            lightning.isNodeSendOpen(paymentHash)
+        if (isOpen) return PaykitRailPayment.Status.PENDING
+        told.onFailure { throw it }
+        return null
+    }
+
+    private suspend fun hasOpenQuickPay(paymentHash: String): Boolean =
+        runSuspendCatching { quickPayRepo.get().hasOpen(paymentHash) }
+            .onFailure { Logger.warn("Failed to look for an open QuickPay of an invoice", it, context = TAG) }
+            .getOrDefault(false)
 
     override suspend fun listsSparkPayments(sinceMs: Long): Boolean =
         !sparkRepo.get().mayLackPayments(madeAt = sinceMs / MS_PER_SECOND)

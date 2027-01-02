@@ -45,6 +45,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
@@ -201,6 +202,8 @@ class PaykitWalletRequests internal constructor(
         private const val PRIVATE_LIST_KIND = "paykit.private_payment_list"
         private const val IN_PROGRESS = "payment_in_progress"
         private const val NO_ANSWER = "transport_no_answer"
+        private const val INVOICE_PAID = "invoice_paid"
+        private const val INVOICE_PENDING = "invoice_pending"
 
         /** Paykit's code for a call whose wait for the user's own Dispatch the app ended, before anything was made. */
         private const val WAIT_ENDED = "wait_ended"
@@ -1725,12 +1728,18 @@ class PaykitWalletRequests internal constructor(
                 .filter { it.confirmations.all(PaykitDestination::isShownInReview) }
                 .map { PaykitDestination.of(it, isPublic, confirmed) }
 
-        return runSuspendCatching { ways(confirmed) }
-            .getOrElse {
+        val shown = runSuspendCatching {
+            runSuspendCatching { ways(confirmed) }.getOrElse {
                 val doubt = reviewedIn?.let { wallet -> doubtSinceLoss(it, preview.paysFor, wallet) }
                 ways(confirmed + (doubt ?: throw it))
             }
-            // Paykit always shows a way or says why there is none, so each asks for what the user never confirms here.
+        }
+        // Before Paykit's own refusal, which only says that it can't be paid once its one invoice expired.
+        preview.requestInvoices.values.awaitAll().firstNotNullOfOrNull { it }
+            ?.let { throw PaykitRequestsError.InvoiceSent(it) }
+        val invoices = preview.requestInvoices.keys.toList()
+        // Paykit always shows a way or says why there is none, so each asks for what the user never confirms here.
+        return shown.getOrThrow().map { it.copy(requestInvoices = invoices) }
             .ifEmpty { throw PaykitRequestsError.Blocked() }
     }
 
@@ -1758,6 +1767,9 @@ class PaykitWalletRequests internal constructor(
         is PaykitRequestsError.NoDestination -> NO_DESTINATION
         is PaykitRequestsError.Blocked -> BLOCKED
         is PaykitRequestsError.NoAnswer -> NO_ANSWER
+        is PaykitRequestsError.InvoiceSent ->
+            if (error.failure == PaykitPaymentFailure.ALREADY_PAID) INVOICE_PAID else INVOICE_PENDING
+
         else -> null
     }
 
@@ -4777,6 +4789,11 @@ sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : Ap
     class Expired : PaykitRequestsError("The payment request has expired")
     class NoDestination : PaykitRequestsError("No way to pay this request")
     class Blocked : PaykitRequestsError("The payee is blocked")
+
+    /** A payment for no request paid the request's own invoice or still can, as [failure] says. */
+    class InvoiceSent(val failure: PaykitPaymentFailure) :
+        PaykitRequestsError("The request's invoice was sent otherwise: '$failure'")
+
     class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
     class SubscriptionTooLong : PaykitRequestsError("The subscription's name or description is too long")

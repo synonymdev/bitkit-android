@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -88,6 +89,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.EarlierSend
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
@@ -102,6 +104,7 @@ import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
+import to.bitkit.repositories.QuickPayRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkReceivedLightning
 import to.bitkit.repositories.SparkRepo
@@ -240,6 +243,77 @@ class PaykitLivePaymentRailsTest {
         assertFailsWith<DecodingException.RequestFailed> { rails.invoice("offline", 1_000uL) }
 
         assertEquals(PaykitPaymentFailure.ENDPOINT_UNUSABLE, broken.failure)
+    }
+
+    /** One that keeps no send as open. */
+    private suspend fun repoWithoutOpenSends() = mock<LightningRepo>().also {
+        whenever(it.isNodeSendOpen(any())).thenReturn(false)
+        whenever(it.isKeptSparkSendOpen(any())).thenReturn(false)
+    }
+
+    @Test
+    fun `an earlier payment of an invoice is told from what the wallet knows of it`() = runTest {
+        val repo = repoWithoutOpenSends()
+        val rails = rails(repo)
+        val told = mapOf(
+            EarlierSend.Pending(HASH) to PaykitRailPayment.Status.PENDING,
+            EarlierSend.Paid(HASH) to PaykitRailPayment.Status.SUCCEEDED,
+            null to null,
+        )
+        for ((earlier, status) in told) {
+            whenever(repo.earlierSend("invoice", HASH)).thenReturn(Result.success(earlier))
+            assertEquals(status, rails.earlierSend("invoice", HASH))
+        }
+
+        whenever(repo.earlierSend("invoice", HASH)).thenReturn(Result.failure(AppError("offline")))
+        assertFailsWith<AppError> { rails.earlierSend("invoice", HASH) }
+    }
+
+    @Test
+    fun `an invoice whose QuickPay is still open has a pending payment, whatever the rails know`() = runTest {
+        val repo = repoWithoutOpenSends()
+        val quickPay = mock<QuickPayRepo>()
+        val rails = rails(repo, quickPay = quickPay)
+
+        for (told in listOf(Result.success(null), Result.failure(AppError("offline")))) {
+            whenever(repo.earlierSend("invoice", HASH)).thenReturn(told)
+            whenever(quickPay.hasOpen(HASH)).thenReturn(true)
+            assertEquals(PaykitRailPayment.Status.PENDING, rails.earlierSend("invoice", HASH), "$told")
+        }
+
+        // One that can't be looked for leaves it to the rails.
+        whenever(quickPay.hasOpen(HASH)).doSuspendableAnswer { throw AppError("unreadable") }
+        whenever(repo.earlierSend("invoice", HASH)).thenReturn(Result.success(null))
+        assertNull(rails.earlierSend("invoice", HASH))
+    }
+
+    @Test
+    fun `an invoice given to a rail that can't tell its end now has a pending payment`() = runTest {
+        val repo = repoWithoutOpenSends()
+        val rails = rails(repo)
+        whenever(repo.earlierSend("invoice", HASH)).thenReturn(Result.failure(AppError("offline")))
+
+        whenever(repo.isNodeSendOpen(HASH)).thenReturn(true)
+        assertEquals(PaykitRailPayment.Status.PENDING, rails.earlierSend("invoice", HASH))
+
+        whenever(repo.isNodeSendOpen(HASH)).thenReturn(false)
+        whenever(repo.isKeptSparkSendOpen(HASH)).thenReturn(true)
+        assertEquals(PaykitRailPayment.Status.PENDING, rails.earlierSend("invoice", HASH))
+
+        // Spark's own answer says more than what was kept.
+        whenever(repo.earlierSend("invoice", HASH)).thenReturn(Result.success(null))
+        assertNull(rails.earlierSend("invoice", HASH))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an earlier payment of an invoice that isn't told within three seconds is unknown`() = runTest {
+        val repo = repoWithoutOpenSends()
+        whenever(repo.earlierSend("invoice", HASH)).doSuspendableAnswer { awaitCancellation() }
+
+        assertFailsWith<AppError> { rails(repo).earlierSend("invoice", HASH) }
+
+        assertEquals(3.seconds.inWholeMilliseconds, currentTime)
     }
 
     @Test
@@ -2545,6 +2619,7 @@ class PaykitLivePaymentRailsTest {
         events: Flow<Event> = emptyFlow(),
         swaps: PubkySwapsRouteRepo = mock(),
         stage: PaykitPaymentPlanStage = PaykitPaymentPlanStage(),
+        quickPay: QuickPayRepo = mock(),
     ): PaykitLivePaymentRails {
         whenever(repo.nodeEvents).thenReturn(events)
         whenever(core.onchain).thenReturn(onchain)
@@ -2567,6 +2642,7 @@ class PaykitLivePaymentRailsTest {
             },
             activityRepo = { activity },
             preActivityMetadataRepo = { metadata },
+            quickPayRepo = { quickPay },
             bgDispatcher = Dispatchers.Unconfined,
         )
     }

@@ -94,6 +94,18 @@ class PaykitRefusalTest {
     }
 
     @Test
+    fun `a request whose invoice was sent as an ordinary code says what became of that`() {
+        val paid = PaykitRefusal.of("invoice_paid")
+        val pending = PaykitRefusal.of("invoice_pending")
+
+        assertEquals(R.string.wallet__payment_request, paid.title(isRequest = true))
+        assertEquals(R.string.wallet__send_quickpay__already_paid, paid.description(isRequest = true))
+        assertEquals(R.string.hardware__send_payment_pending_title, pending.title(isRequest = true))
+        assertEquals(R.string.hardware__send_payment_pending_text, pending.description(isRequest = true))
+        assertFalse(paid.keepsReview || pending.keepsReview)
+    }
+
+    @Test
     fun `a request paid otherwise than its record says can't be paid right now`() {
         val refusal = PaykitRefusal.of("divergent")
 

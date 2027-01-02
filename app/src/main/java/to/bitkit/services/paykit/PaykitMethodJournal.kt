@@ -293,6 +293,15 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
         }
     }
 
+    /** The attempts that paid the invoice of [paymentHash] or still may. */
+    fun attemptsPaying(paymentHash: String): List<PaykitMethodAttempt> {
+        // One that can't be ended still counts.
+        runCatching { endNeverSent { it.paymentHash.equals(paymentHash, ignoreCase = true) } }
+        return attempts().filter {
+            it.state != PaykitMethodAttempt.State.FAILED && it.paymentHash.equals(paymentHash, ignoreCase = true)
+        }
+    }
+
     /** The attempt [signed] pays for: the one already paid with it, else the first still open. */
     fun attemptSettledBy(signed: PaykitSignedTransaction): PaykitMethodAttempt? {
         val holders = attempts().filter {

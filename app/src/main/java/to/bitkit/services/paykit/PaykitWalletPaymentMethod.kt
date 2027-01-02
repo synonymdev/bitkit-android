@@ -18,6 +18,7 @@ import com.synonym.paykit.UndecidedEndpoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
@@ -123,6 +124,12 @@ interface PaykitPaymentRails {
      * null when none is known.
      */
     suspend fun lightningPayment(paymentHash: String, rail: LightningRail?): PaykitRailPayment?
+
+    /**
+     * Whether a payment of the invoice [bolt11], of any origin, went through or still can, as pending then; null when
+     * there is none or it failed. Throws when that can't be told, also not within a few seconds.
+     */
+    suspend fun earlierSend(bolt11: String, paymentHash: String): PaykitRailPayment.Status?
 
     /** Whether Spark lists every payment made since [sinceMs], so not one from before a restore. */
     suspend fun listsSparkPayments(sinceMs: Long): Boolean
@@ -539,7 +546,8 @@ class PaykitWalletPaymentMethod(
 
     /**
      * An endpoint this payment never goes to is in neither list: Paykit then pays another, or says that the payee
-     * offers none this wallet pays. An undecided one can't be paid now, so Paykit asks the payee for nothing.
+     * offers none this wallet pays. An undecided one can't be paid now, so Paykit asks the payee for nothing. Only a
+     * preview gets every way there is: for the payment Paykit hands over no other than the one the user approved.
      */
     override fun selectEndpoints(candidates: List<EndpointCandidate>, requestedAmount: Amount?): SelectedEndpoints {
         val preview = rails.preview()
@@ -548,6 +556,7 @@ class PaykitWalletPaymentMethod(
         val hasRates = preview?.hasRates ?: (staged?.rail == PaykitMethodAttempt.Rail.USDT)
         val supported = candidates.filter { isPayable(it, requestedAmount, hasRates) }
         if (preview != null) {
+            if (preview.paysFor != null) lookForPayments(candidates, preview)
             val offered = supported.filterNot { isPaidByAnother(it, preview.paysFor) }
             return SelectedEndpoints(previewed(offered, requestedAmount), emptyList())
         }
@@ -576,6 +585,50 @@ class PaykitWalletPaymentMethod(
         val paymentHash = rails.paymentHash(candidate.payload) ?: return false
         // With a journal that can't be read the payment itself says that it is paid.
         return runCatching { journal.hasPaidInvoice(paymentHash, paysFor) }.getOrDefault(false)
+    }
+
+    // Only for invoices made for just this payment. One of a payment list or a public one came with no request, and one
+    // that a subscription gives for all its periods can have paid another.
+    private fun lookForPayments(candidates: List<EndpointCandidate>, preview: PaykitPreview) = candidates
+        .filter { it.identifier == PaykitBitcoin.LIGHTNING_BOLT11 }
+        .filter {
+            val isForPeriod = it.paidFor == PaidFor.BILLING_PERIOD
+            it.source == if (isForPeriod) EndpointSource.PERIOD_DETAILS else EndpointSource.REQUEST
+        }
+        .forEach { invoice ->
+            preview.requestInvoices.getOrPut(invoice.payload) { scope.async { refusalByPaymentOf(invoice.payload) } }
+        }
+
+    /**
+     * Why what [invoice] came with is paid no other way: a payment for no request, as of the invoice's own code, paid
+     * it or still can. One for another request or period is another debt, and one for the same Paykit handles itself.
+     * Null also when that can't be told.
+     */
+    private suspend fun refusalByPaymentOf(invoice: String): PaykitPaymentFailure? {
+        val paymentHash = rails.paymentHash(invoice) ?: return null
+        val sent = runSuspendCatching { rails.earlierSend(invoice, paymentHash) }
+        // After the rails, as an attempt is saved with its invoice before that leaves.
+        val attempts = runCatching { journal.attemptsPaying(paymentHash) }.getOrElse { return null }
+        val status = sent.getOrNull()
+        return when {
+            attempts.any { it.paysFor != null } -> null
+
+            status == PaykitRailPayment.Status.SUCCEEDED ||
+                attempts.any { it.state == PaykitMethodAttempt.State.PAID } -> PaykitPaymentFailure.ALREADY_PAID
+
+            // One made to a contact is still open while no rail can tell.
+            status == PaykitRailPayment.Status.PENDING || sent.isFailure && attempts.isNotEmpty() ->
+                PaykitPaymentFailure.INVOICE_PENDING
+
+            else -> null
+        }
+    }
+
+    // Asked again right before a payment another way leaves, as the review can be open for long.
+    private suspend fun refusalByInvoices(plan: PaykitPaymentPlan?): PaykitPaymentFailure? {
+        val invoices = plan?.destination?.requestInvoices.orEmpty()
+        return coroutineScope { invoices.map { async { refusalByPaymentOf(it) } }.awaitAll() }
+            .firstNotNullOfOrNull { it }
     }
 
     private fun notNow(candidate: EndpointCandidate, reason: String) =
@@ -907,6 +960,7 @@ class PaykitWalletPaymentMethod(
             val isPaid = runSuspendCatching { journal.hasPaidAddress(attempt) || rails.hasPaid(attempt.payload) }
                 .getOrElse { return failUnsent(attempt, "payment history unavailable") }
             if (isPaid) return failUnsent(attempt, "address already paid", PaykitPaymentFailure.ADDRESS_ALREADY_PAID)
+            refusalByInvoices(plan)?.let { return failUnsent(attempt, "invoice paid otherwise", it) }
         }
         val txid = runSuspendCatching {
             if (signed != null) {
@@ -997,6 +1051,7 @@ class PaykitWalletPaymentMethod(
         }
         val matches = quote.units == units && quote.isArbitrum && quote.recipient.lowercase() == address
         if (!matches) return markFailed(attempt, "quote does not match")
+        refusalByInvoices(plan)?.let { return markFailed(attempt, "invoice paid otherwise", it) }
         val saved = saveBeforeSend(attempt.attemptId) { it.copy(usdtTransferId = quote.id) }
         if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, running.events())
         // Core prepares the transfer after the last check here, so it gets the end of the request and the quote too.

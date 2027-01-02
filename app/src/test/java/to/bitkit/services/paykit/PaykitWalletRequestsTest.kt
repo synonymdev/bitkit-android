@@ -8,6 +8,8 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.DeliveryEvent
+import com.synonym.paykit.EndpointCandidate
+import com.synonym.paykit.EndpointSource
 import com.synonym.paykit.EntryReceipt
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
@@ -19,6 +21,7 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestList
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PaidFor
 import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
@@ -3694,6 +3697,77 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitPayment(PaykitPayResult.Outcome(outcome), null), sut.pay(id, plan, ways.last()) { true })
         verify(wallet).payRequest(eq(id), check { assertPays(ways.last(), it) })
         assertEquals(plan.copy(payee = PAYER, destination = ways.last()), staged?.copy(request = null))
+    }
+
+    @Test
+    fun `a request whose invoice was sent otherwise is offered no way, also when Paykit refuses it`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val codes = mapOf(
+            PaykitPaymentFailure.INVOICE_PENDING to "invoice_pending",
+            PaykitPaymentFailure.ALREADY_PAID to "invoice_paid",
+        )
+        for ((sent, code) in codes) {
+            for (refusal in listOf(null, WalletException.NotSent(failure("no_destination")))) {
+                whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
+                    val found = checkNotNull(stage.preview).requestInvoices
+                    found["expired"] = CompletableDeferred(value = null)
+                    found["invoice"] = CompletableDeferred(sent)
+                    refusal?.let { throw it }
+                    listOf(shown(reviewed))
+                }
+
+                val thrown = assertFailsWith<PaykitRequestsError> { sut.destinations(id, held = null) }
+
+                assertEquals(code, sut.refusalCode(thrown), "$refusal")
+            }
+        }
+    }
+
+    @Test
+    fun `a request's invoice sent while its review is open keeps it from being paid another way`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val method = payingMethod(sut, mutableListOf())
+        val address = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+        val onchain = destination(PaykitBitcoin.amount(5uL), PaykitBitcoin.onchainIdentifiers().first())
+            .copy(payload = address)
+        var sent: PaykitRailPayment.Status? = null
+        var failure: PaykitPaymentFailure? = null
+        whenever(rails.spendableSats()).thenReturn(PaykitSpendable(lightning = 0uL, onchain = 10_000uL))
+        whenever(rails.preview()).thenAnswer { stage.preview }
+        whenever(rails.hasPaid(any())).thenReturn(false)
+        whenever(rails.earlierSend(any(), any())).thenAnswer { sent }
+        whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
+            val listed = listOf(PaykitBitcoin.LIGHTNING_BOLT11 to "invoice", onchain.endpoint to address)
+            val candidates = listed.mapIndexed { index, (identifier, payload) ->
+                EndpointCandidate(index.toUInt(), identifier, payload, EndpointSource.REQUEST, PaidFor.REQUEST)
+            }
+            assertTrue(1u in method.selectEndpoints(candidates, onchain.amount).payable)
+            listOf(shown(onchain))
+        }
+        // Paykit can hand over the payment without asking for its endpoint again.
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            val payment = MethodPayment(
+                payer = ByteArray(32),
+                payee = PAYER_BYTES,
+                endpoint = onchain.endpoint,
+                payload = address,
+                amount = onchain.amount,
+                attemptId = "attempt",
+                paymentReference = null,
+                userStarted = true,
+            )
+            assertEquals(MethodOutcome.Failed, method.pay(payment))
+            failure = sut.journal.attempt("attempt")?.failure
+            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Failed("attempt", "message")), emptyList())
+        }
+        val way = sut.destinations(id, held = null).single()
+        assertEquals(listOf("invoice"), way.requestInvoices)
+
+        sent = PaykitRailPayment.Status.PENDING
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 5uL, satsPerVbyte = 7u)
+        sut.pay(id, plan, way) { true }
+
+        assertEquals(PaykitPaymentFailure.INVOICE_PENDING, failure)
     }
 
     @Test

@@ -20,6 +20,7 @@ import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletReceiveReport
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -39,6 +40,7 @@ import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
@@ -594,7 +596,14 @@ data class PaykitPreview(
     val hasRates: Boolean = false,
     /** The key of the request or Billing Period the payment is for, null for a contact paid without one. */
     val paysFor: String? = null,
-)
+) {
+    /**
+     * The invoices of just this request or Billing Period, also those that expired, each with why a payment of it made
+     * otherwise leaves no way to pay; null without one. The payment method fills this as soon as it has them, so it
+     * looks while Paykit still works on its answer.
+     */
+    val requestInvoices = ConcurrentHashMap<String, Deferred<PaykitPaymentFailure?>>()
+}
 
 /** What paying a request came to. */
 sealed interface PaykitPayResult {

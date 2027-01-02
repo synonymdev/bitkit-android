@@ -4514,6 +4514,7 @@ class LightningRepoTest : BaseUnitTest() {
         cacheStore = cacheStore,
         activityRepo = { mock() },
         preActivityMetadataRepo = { preActivityMetadataRepo },
+        quickPayRepo = { mock() },
         bgDispatcher = testDispatcher,
     )
 
