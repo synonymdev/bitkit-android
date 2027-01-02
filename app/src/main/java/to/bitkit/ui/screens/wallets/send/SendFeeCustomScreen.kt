@@ -54,7 +54,11 @@ fun SendFeeCustomScreen(
     Content(
         input = uiState.input,
         isPresetSelected = uiState.isPresetSelected,
-        totalFeeText = uiState.totalFeeText,
+        totalFeeText = if (uiState.isCheckingCustom) {
+            stringResource(R.string.wallet__send_fee_checking)
+        } else {
+            uiState.totalFeeText
+        },
         onKeyPress = viewModel::onKeyPress,
         onBack = onBack,
         onContinue = { viewModel.validateCustomFee() },
