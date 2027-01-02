@@ -153,6 +153,7 @@ class PaykitAutomaticPayments internal constructor(
 ) {
     companion object {
         private const val TAG = "PaykitAutomaticPayments"
+        private const val MSATS_PER_SAT = 1000uL
 
         /** How many events wait to be told, the latest ones. */
         private const val EVENTS_KEPT = 16
@@ -1166,7 +1167,6 @@ class PaykitAutomaticPayments internal constructor(
     private fun canPay(sats: ULong): Boolean = lightning.isReady(sats) && lightning.canSend(sats)
 
     // A required total above the request's amount holds the fees, so canSend's Spark fee isn't kept back once more.
-    // Under 100 sats the fee cap is 0, and it is.
     private fun isCovered(requestSats: ULong, requiredSats: ULong): Boolean =
         canPay(requiredSats) || requiredSats > requestSats && lightning.holdsInSpark(requiredSats)
 
@@ -1669,8 +1669,8 @@ class PaykitAutomaticPayments internal constructor(
         clearStaleInsufficientBalance(wallet, received, paying, confirmedInsufficient, epoch, activeAtStart)
     }
 
-    // The automatic cap is 10 msat per sat. Only whole sats within that cap can justify a low-funds notice.
-    private fun feeCapSatsFor(sats: ULong): ULong = sats / 100uL
+    // Only whole sats within the automatic cap can justify a low-funds notice.
+    private fun feeCapSatsFor(sats: ULong): ULong = PaykitBitcoin.automaticFeeCapMsats(sats) / MSATS_PER_SAT
 
     private fun isEligibleForInsufficientNotice(request: PaykitIncomingRequest): Boolean =
         request.status == PaykitIncomingRequest.Status.PAYABLE &&
