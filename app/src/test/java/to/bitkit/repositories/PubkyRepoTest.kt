@@ -2820,6 +2820,65 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a copy write still running when a profile deletion is sent brings nothing back`() = test {
+        listOf("read", "write").forEachCase({ "copy held at its $it" }) { heldAt ->
+            resetForCase()
+            stubStoredPubky()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("old", "gone"))
+            val steps = mutableListOf<String>()
+            val held = Held()
+            var isHolding = false
+            suspend fun hold(step: String) {
+                if (!isHolding || step != heldAt) return
+                isHolding = false
+                held.started.complete(Unit)
+                held.release.await()
+            }
+            whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }.doSuspendableAnswer {
+                hold("read")
+                copy
+            }
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+                hold("write")
+                steps += "copy"
+                copy = it.getArgument(0)
+            }
+            sut.loadProfile()
+            val opened = sut.profileEditBase()
+            // Another phone took a tag out, which the copy write finds.
+            copy = copy.copy(tags = listOf("old"))
+            steps.clear()
+            stubRename()
+            isHolding = true
+            sut.saveProfile("Again", "", emptyList(), listOf("old", "gone"), null, opened).getOrThrow()
+            held.started.await()
+
+            whenever { pubkyService.deletePubkyProfile(any(), any()) }.doSuspendableAnswer {
+                steps += "delete"
+                doReturn(null).whenever(pubkyService).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+                Unit
+            }
+            whenever { pubkyService.deleteBitkitProfileCopy(any()) }.thenAnswer { throw TestAppError("offline") }
+            val deletion = async { sut.deleteProfile() }
+            advanceUntilIdle()
+            // One that is being written lands first, and one that isn't yet is refused.
+            assertEquals(heldAt == "write", !deletion.isCompleted)
+            if (heldAt == "write") held.release.complete(Unit)
+            assertTrue(deletion.await().isFailure)
+            val left = sut.reloadAfterFailedDeletion(checkNotNull(sut.currentSignIn())).getOrThrow()
+            held.release.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(if (heldAt == "write") listOf("copy", "delete") else listOf("delete"), steps)
+            assertNull(left.revision)
+            assertEquals(listOf("old"), left.profile?.tags)
+            assertEquals(left, sut.profileEditBase())
+            assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        }
+    }
+
+    @Test
     fun `a profile deletion that stops before the request ends only its own record`() = test {
         listOf(null, VALID_SELF_KEY).forEachCase({ "recorded before: ${it != null}" }) { before ->
             resetForCase()
