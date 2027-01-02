@@ -1121,8 +1121,7 @@ class SparkRepo @Inject constructor(
                         // The checks above and both writes suspend, so the caller's authorization, the deadline and
                         // an exit that started meanwhile are checked last, before the send.
                         runSuspendCatching {
-                            // A held or reused attempt can have committed its transfer, which the balance then lacks.
-                            if (!isReusedKey && !wasHeld) ensureBalanceCovers(sendSats, feeSats)
+                            ensureBalanceCovers(sendSats, feeSats, isReusedKey, wasHeld)
                             if (!onBeforeSend()) throw ServiceError.PaymentStoppedAtSubmission()
                             ensurePaymentDeadline(paymentDeadlineAt)
                             ensureNotExiting()
@@ -1760,12 +1759,17 @@ class SparkRepo @Inject constructor(
     }
 
     /** Refuses only a balance known to be short. One that can't be read, or that Spark is swapping, refuses nothing. */
-    private suspend fun ensureBalanceCovers(sendSats: ULong, feeSats: ULong) {
+    private suspend fun ensureBalanceCovers(sendSats: ULong, feeSats: ULong, isReusedKey: Boolean, wasHeld: Boolean) {
+        // A held or reused attempt can have committed its transfer, which the balance then lacks.
+        if (isReusedKey || wasHeld) return
+        // Both before and after the read, as a swap that ends or starts meanwhile can leave the balance short too.
+        if (isOptimizing.value) return
         val balanceSats = runSuspendCatching { sparkService.getInfo().balanceSats }
             .onFailure { Logger.warn("Failed to read the Spark balance before a send", it, context = TAG) }
             .getOrNull() ?: return
         if (isOptimizing.value) return
-        if (sendSats.safe() + feeSats.safe() > balanceSats.safe()) throw SparkError.SendOverBalance()
+        val debitSats = sendSats.safe() + feeSats.safe()
+        if (debitSats > balanceSats) throw SparkError.SendOverBalance()
     }
 
     private fun ensurePaymentDeadline(paymentDeadlineAt: Instant?) {

@@ -6961,6 +6961,35 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a swap that ends while the balance is read refuses no spark send`() = test {
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 2uL)
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 2))
+        whenever(sparkService.getInfo()).thenReturn(info(0uL))
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        runCurrent()
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        runCurrent()
+        var hasEnded = false
+        whenever(sparkService.getInfo()).doSuspendableAnswer {
+            // The last read before the send is the first one after its hold is saved.
+            if (!hasEnded && "hash" in store.data.first().sparkUncertainSends) {
+                hasEnded = true
+                sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Completed))
+                delay(1)
+            }
+            info(0uL)
+        }
+
+        assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+        assertTrue(hasEnded)
+    }
+
+    @Test
     fun `a held send under its key goes to spark again whatever the balance is`() = test {
         val sut = startedForRetry(keyedSendStore())
         whenever(sparkService.getInfo()).thenReturn(info(0uL))
