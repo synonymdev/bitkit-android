@@ -2153,10 +2153,14 @@ class SparkRepo @Inject constructor(
         if (!_state.value.hasSynced || isWithdrawing) return@withContext SparkWithdrawalOutcome.Unknown
         val payments = listPayments()
         val own = paymentId?.let { id -> payments.firstOrNull { it.id == id } }
-        val attempts = if (own != null) listOf(own) else payments.filter { payment ->
-            val withdraw = payment.details as? PaymentDetails.Withdraw ?: return@filter false
-            withdraw.destinationAddress.isSameAddress(address) && payment.amount.toLong().toULong() == amountSats &&
-                withdraw.txId !in earlierTxids
+        val attempts = if (own != null) {
+            listOf(own)
+        } else {
+            payments.filter { payment ->
+                val withdraw = payment.details as? PaymentDetails.Withdraw ?: return@filter false
+                withdraw.destinationAddress.isSameAddress(address) && payment.amount.toLong().toULong() == amountSats &&
+                    withdraw.txId !in earlierTxids
+            }
         }
         // Spark keeps a withdrawal pending until its provider accepts the payout, which can still fail it.
         val txid = attempts.firstOrNull { it.status == PaymentStatus.COMPLETED }
