@@ -34,6 +34,7 @@ import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavOptionsBuilder
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
@@ -115,6 +116,9 @@ import to.bitkit.viewmodels.awaitsSavingsSync
 import kotlin.time.Duration.Companion.seconds
 
 private const val HARDWARE_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
+
+/** The session of the send whose USDT review can still be switched to another asset, null once it was approved. */
+internal const val USDT_SWITCHABLE_SESSION_KEY = "USDT_SWITCHABLE_SESSION_KEY"
 
 /** A peer reconnecting makes a channel usable again without any node event, so the sheet polls. */
 private val CHANNELS_REFRESH_INTERVAL = 1.seconds
@@ -330,14 +334,18 @@ private fun NavController.replaceSendConfirmation(route: SendRoute) {
     navigateTo(route) { replaced?.let { popUpTo(it) { inclusive = true } } }
 }
 
-/** Shows [route] in place of the other asset's confirmation, so Back never returns to its stale terms. */
-internal fun NavController.switchSendConfirmation(route: SendRoute, isUsdtBusy: Boolean = false) {
-    // Back has left the switched payment already. The one under way that is shown again stays as it is.
-    if (isUsdtBusy && currentDestination?.hasRoute<SendRoute.UsdtReview>() == true) return
+/** Shows [route] in place of the other asset's confirmation of [session], so Back never returns to its stale terms. */
+internal fun NavController.switchSendConfirmation(route: SendRoute, session: Long) {
+    // The USDT payment shown stays if it is the one to show, if Back has left the switched payment already, or if that
+    // one was approved meanwhile.
+    val review = currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.UsdtReview>() }
+    val isSwitched = review?.savedStateHandle?.get<Long>(USDT_SWITCHABLE_SESSION_KEY) == session
+    if (review != null && (route == SendRoute.UsdtReview || !isSwitched)) return
     val replaced = if (route == SendRoute.Confirm) SendRoute.UsdtReview else SendRoute.Confirm
-    // The review of a USDT payment under way may be below. It stays, and another one is its own, so not navigateTo.
     val isReplaced = currentDestination?.hasRoute(replaced::class) == true
-    navigate(route) { if (isReplaced) popUpTo(replaced) { inclusive = true } }
+    val options: NavOptionsBuilder.() -> Unit = { if (isReplaced) popUpTo(replaced) { inclusive = true } }
+    // The review of a USDT payment under way may be below. It stays, and another one is its own, so not navigateTo.
+    if (route == SendRoute.UsdtReview) navigate(route, options) else navigateTo(route, options)
 }
 
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute, isUsdtBusy: Boolean = false) {
@@ -524,11 +532,10 @@ fun SendSheet(
     LaunchedEffect(startDestination) {
         // always reset state on new user-initiated send
         if (startDestination == SendRoute.Recipient) {
-            if (!appViewModel.resetSendState(hardwareWalletId = hardwareWalletId)) {
+            if (!appViewModel.beginSend(hardwareWalletId)) {
                 appViewModel.hideSheet()
                 return@LaunchedEffect
             }
-            appViewModel.resetQuickPay()
             routingCacheResetAttempted = false
         }
     }
@@ -649,10 +656,10 @@ fun SendSheet(
                             SendRoute.UsdtReview,
                             isUsdtBusy,
                         )
-                        is SendEffect.ShowPaykitConfirmation -> navController.switchSendConfirmation(
-                            it.route,
-                            isUsdtBusy,
-                        )
+                        is SendEffect.ShowPaykitConfirmation -> {
+                            if (appViewModel.sendUiState.value.session != it.session) return@collect
+                            navController.switchSendConfirmation(it.route, it.session)
+                        }
                         is SendEffect.ReviewAgain -> navController.returnToSendConfirm()
                         is SendEffect.NavigateToHardwareSign -> {
                             // The last step before signing: every warning and PIN check has passed by now.
@@ -756,7 +763,7 @@ fun SendSheet(
                         },
                     )
                 }
-                composableWithDefaultTransitions<SendRoute.UsdtReview> {
+                composableWithDefaultTransitions<SendRoute.UsdtReview> { entry ->
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val initialSubscriptionId = uiState.incomingPaymentRequestId
                         ?.takeIf { uiState.isInitialSubscriptionPayment }
@@ -773,6 +780,7 @@ fun SendSheet(
                             }
                         },
                         onDone = { appViewModel.hideSheet() },
+                        onSwitchable = { session -> entry.savedStateHandle[USDT_SWITCHABLE_SESSION_KEY] = session },
                         autoPayContent = initialSubscription?.let { subscription ->
                             {
                                 SubscriptionFirstPaymentProgress(
@@ -1132,6 +1140,7 @@ fun SendSheet(
                                         amount = amount,
                                         retryRoute = SendRetryRoute.QuickPay,
                                         paymentRequest = paymentRequest,
+                                        quickPayId = request.id,
                                     )
                                 )
                             },
@@ -1148,6 +1157,7 @@ fun SendSheet(
                                     SendRoute.errorFromFailure(
                                         failure = failure,
                                         retryRoute = SendRetryRoute.QuickPay,
+                                        quickPayId = request.id,
                                     )
                                 ) {
                                     popUpTo<SendRoute.QuickPay> { inclusive = true }
@@ -1196,12 +1206,11 @@ fun SendSheet(
                         },
                         onPaymentError = { failure ->
                             navController.navigateTo(
-                                SendRoute.errorFromFailure(
-                                    failure = failure.reason.toSendFailureDetails(
+                                route.errorFromFailure(
+                                    failure.reason.toSendFailureDetails(
                                         context = context,
                                         paymentRequest = route.paymentRequest ?: sendUiState.failurePaymentRequest(),
                                     ),
-                                    retryRoute = route.retryRoute,
                                 )
                             ) {
                                 popUpTo<SendRoute.Pending> { inclusive = true }
@@ -1266,10 +1275,11 @@ fun SendSheet(
                                         if (sendUiState.isPaymentRequest && requestId != null) {
                                             appViewModel.retryIncomingPaymentRequest(requestId)
                                         } else {
-                                            appViewModel.setSendEvent(SendEvent.ClearPayConfirmation)
-                                            if (route.retryRoute == SendRetryRoute.QuickPay) {
-                                                appViewModel.retryQuickPay()
+                                            val isQuickPay = route.retryRoute == SendRetryRoute.QuickPay
+                                            if (isQuickPay && !appViewModel.retryQuickPay(route.quickPayId)) {
+                                                return@onSuccess
                                             }
+                                            appViewModel.setSendEvent(SendEvent.ClearPayConfirmation)
                                             navController.navigateTo(route.retryRoute.sendRoute) {
                                                 popUpTo(navController.graph.id) { inclusive = true }
                                             }
@@ -1405,7 +1415,12 @@ sealed interface SendRoute {
         val refusalReason: String? = null,
         val retryRoute: SendRetryRoute = SendRetryRoute.Confirm,
         val paymentRequest: String? = null,
-    ) : InternalOnly
+        /** The QuickPay request that pays it, which only its own failure tries again. */
+        val quickPayId: String? = null,
+    ) : InternalOnly {
+        fun errorFromFailure(failure: SendFailureDetails): Error =
+            SendRoute.errorFromFailure(failure, retryRoute = retryRoute, quickPayId = quickPayId)
+    }
 
     @Serializable
     data class Error(
@@ -1414,6 +1429,8 @@ sealed interface SendRoute {
         val resetRoutingCachesOnRetry: Boolean = false,
         val failureType: String = "Unknown",
         val paymentRequest: String? = null,
+        /** The QuickPay request that failed, as another can be the current one by now. */
+        val quickPayId: String? = null,
     ) : InternalOnly
 
     companion object {
@@ -1435,6 +1452,7 @@ sealed interface SendRoute {
         fun errorFromFailure(
             failure: SendFailureDetails,
             retryRoute: SendRetryRoute = SendRetryRoute.Confirm,
+            quickPayId: String? = null,
         ): Error {
             return Error(
                 message = failure.message,
@@ -1442,6 +1460,7 @@ sealed interface SendRoute {
                 resetRoutingCachesOnRetry = failure.resetRoutingCachesOnRetry,
                 failureType = failure.failureType,
                 paymentRequest = failure.paymentRequest,
+                quickPayId = quickPayId,
             )
         }
     }
