@@ -53,6 +53,7 @@ import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
@@ -909,7 +910,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 when {
                     !check(LightningRail.Ldk) -> Result.failure(PaymentAbortedBeforeSend())
                     !check(LightningRail.Ldk) -> Result.failure(ServiceError.PaymentStoppedAtSubmission())
-                    else -> lightningRepo.payInvoice(it.getArgument(0), it.getArgument<ULong?>(1))
+                    else -> lightningRepo.payInvoice(it.getArgument(0), it.getArgument<ULong?>(1), null) { true }
                 }
             }
         whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.doSuspendableAnswer {
@@ -12205,6 +12206,98 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo).payInvoice(bolt11 = bolt11, sats = 2_000u)
         assertEquals(emptyList(), effects)
         verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a payment whose wallet is wiped while its tags are saved is not paid by the next wallet`() = test {
+        val saved = CompletableDeferred<Unit>()
+        whenever {
+            preActivityMetadataRepo.savePreActivityMetadata(
+                any(), any(), anyOrNull(), any(), any(), any(), anyOrNull(), any(), anyOrNull(), any(),
+            )
+        }.doSuspendableAnswer {
+            saved.await()
+            Result.success(Unit)
+        }
+
+        confirmAndWipe(persistentListOf("rent")) { saved.complete(Unit) }
+
+        assertNoLightningSubmission()
+    }
+
+    @Test
+    fun `a payment whose wallet is wiped while its comment is saved is not paid by the next wallet`() = test {
+        val saved = CompletableDeferred<Unit>()
+        stubLnurlPayment("lnbcrt1wipedcomment", description = null, payResult = Result.success("paid"))
+        whenever { activityRepo.savePendingLightningMessage(any(), any()) }.doSuspendableAnswer {
+            saved.await()
+            Result.success(Unit)
+        }
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        runCurrent()
+        verify(activityRepo).savePendingLightningMessage(any(), any())
+
+        walletGeneration++
+        saved.complete(Unit)
+        advanceUntilIdle()
+
+        assertNoLightningSubmission()
+    }
+
+    @Test
+    fun `a payment whose wallet is wiped while it gets ready is refused at its submission`() = test {
+        val noted = CompletableDeferred<Unit>()
+        whenever { quickPayRepo.noteSend(any()) }.doSuspendableAnswer { noted.await() }
+
+        confirmAndWipe(persistentListOf()) { noted.complete(Unit) }
+
+        verify(lightningRepo)
+            .payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any())
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a wallet wiped once its payment was let through still stops it at its submission`() = test {
+        val checks = mutableListOf<Boolean>()
+        whenever {
+            lightningRepo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer {
+            val check = it.getArgument<suspend (LightningRail) -> Boolean>(5)
+            checks += check(LightningRail.Ldk)
+            walletGeneration++
+            checks += check(LightningRail.Ldk)
+            Result.failure(ServiceError.PaymentStoppedAtSubmission())
+        }
+
+        confirmAndWipe(persistentListOf()) {}
+
+        assertEquals(listOf(true, false), checks)
+    }
+
+    /** Confirms a payment tagged with [tags], and wipes its wallet before [resume] ends what it waits for. */
+    private fun TestScope.confirmAndWipe(tags: ImmutableList<String>, resume: () -> Unit) {
+        val bolt11 = "lnbcrt1wipedmeanwhile"
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, 0u),
+                amount = 2_000u,
+                selectedTags = tags,
+            )
+        )
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        runCurrent()
+
+        walletGeneration++
+        resume()
+        advanceUntilIdle()
+    }
+
+    private suspend fun assertNoLightningSubmission() {
+        verify(lightningRepo, never())
+            .payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any())
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
     }
 
     @Test

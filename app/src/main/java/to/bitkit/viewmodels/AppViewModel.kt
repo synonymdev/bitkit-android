@@ -7686,6 +7686,8 @@ class AppViewModel @Inject constructor(
         val reviewedOnchainFeeSats = reviewedFee.sats?.toULong() ?: 0uL
         val session = swipedSend?.session ?: sendSession
         val generation = sendStateGeneration
+        // Of the wallet the user pays from, as a wipe can come during any wait from here on.
+        val walletGeneration = connectionRecovery.currentGeneration()
         if (isScreenChangingBeforePayment()) delay(SCREEN_TRANSITION_DELAY)
         if (session != sendSession) return
 
@@ -7743,7 +7745,7 @@ class AppViewModel @Inject constructor(
 
         // Read before the session is checked, as a link opened meanwhile replaces the state.
         val send = _sendUiState.value
-        if (session != sendSession) return
+        if (session != sendSession || !connectionRecovery.isCurrentGeneration(walletGeneration)) return
         if (asksToReviewAgain(send)) return
         when (send.payMethod) {
             SendMethod.ONCHAIN -> proceedWithOnchainPayment(
@@ -7751,12 +7753,14 @@ class AppViewModel @Inject constructor(
                 send.amount,
                 reviewedOnchainFeeSats,
                 session,
+                walletGeneration,
             )
 
             SendMethod.LIGHTNING -> proceedWithLightningPayment(
                 send,
                 send.amount,
                 session,
+                walletGeneration,
             )
         }
     }
@@ -7790,9 +7794,9 @@ class AppViewModel @Inject constructor(
         amount: ULong,
         reviewedFeeSats: ULong,
         session: Long,
+        walletGeneration: Long?,
     ) {
         var sendAttempted = false
-        val walletGeneration = connectionRecovery.currentGeneration()
         val result = sendOnchain(
             send = send,
             amount = amount,
@@ -8163,6 +8167,7 @@ class AppViewModel @Inject constructor(
         send: SendUiState,
         amount: ULong,
         session: Long,
+        walletGeneration: Long?,
     ) {
         val decodedInvoice = requireNotNull(send.decodedInvoice)
         val paymentAmount = if (decodedInvoice.amountSatoshis > 0uL) null else amount
@@ -8185,12 +8190,15 @@ class AppViewModel @Inject constructor(
         }
 
         val lnurlComment = savePendingLnurlComment(send, decodedInvoice, paymentHash)
-        val walletGeneration = connectionRecovery.currentGeneration()
+        // The wallet can be wiped while these are saved, and the next one must not pay its invoice.
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
         failedByEvent[paymentHash] = false
         val attempt = LightningAttempt().also { lightningAttempts[paymentHash] = it }
         val result = try {
             quickPayRepo.noteSend(paymentHash)
-            sendLightning(decodedInvoice.bolt11, attempt, paymentAmount) { true }
+            sendLightning(decodedInvoice.bolt11, attempt, paymentAmount) {
+                connectionRecovery.isCurrentGeneration(walletGeneration)
+            }
         } finally {
             attempt.isAwaited = false
         }
@@ -8620,21 +8628,15 @@ class AppViewModel @Inject constructor(
     private suspend fun sendLightning(
         bolt11: String,
         attempt: LightningAttempt,
-        amount: ULong? = null,
-        paymentDeadlineAt: Instant? = null,
-        rechecksAtSubmission: Boolean = false,
-        onBeforeSend: suspend () -> Boolean,
+        amount: ULong?,
+        isSameWallet: () -> Boolean,
     ): Result<PaymentId> {
-        val sent = if (rechecksAtSubmission) {
-            lightningRepo.payInvoiceRecheckedAtSubmission(
-                bolt11,
-                amount,
-                paymentDeadlineAt,
-                onBeforeSend = { onBeforeSend() },
-            )
-        } else {
-            lightningRepo.payInvoice(bolt11, amount, paymentDeadlineAt, onBeforeSend)
-        }
+        val sent = lightningRepo.payInvoiceRecheckedAtSubmission(
+            bolt11,
+            amount,
+            paymentDeadlineAt = null,
+            onBeforeSend = { isSameWallet() },
+        )
         return sent.onSuccess { hash ->
             fun outcome(event: Event): Result<PaymentId>? = when (event) {
                 is Event.PaymentSuccessful if event.paymentHash == hash -> Result.success(hash)
