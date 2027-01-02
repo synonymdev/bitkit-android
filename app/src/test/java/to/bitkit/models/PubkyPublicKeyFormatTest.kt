@@ -50,14 +50,16 @@ class PubkyPublicKeyFormatTest {
     }
 
     @Test
-    fun `a prefixed key cut to the length of a bare one is not read as another key`() {
-        val cut = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg".dropLast(5)
+    fun `a bare key that starts with the letters of the prefix is read as itself, with and without the prefix`() {
+        val bareKey = "pubky" + "y".repeat(47)
+        val prefixedKey = "pubky$bareKey"
 
-        assertEquals(52, cut.length)
-        assertNull(PubkyPublicKeyFormat.normalized(cut))
-        assertNull(PubkyPublicKeyFormat.canonicalized(cut.uppercase()))
-        assertNull(PubkyPublicKeyFormat.toBytes(cut))
-        assertFalse(PubkyPublicKeyFormat.matches(cut, cut))
+        assertEquals(prefixedKey, PubkyPublicKeyFormat.normalized(bareKey))
+        assertEquals(prefixedKey, PubkyPublicKeyFormat.normalized(prefixedKey))
+        assertTrue(PubkyPublicKeyFormat.matches(bareKey, prefixedKey))
+        for (length in listOf(47, 51, 53, 56)) {
+            assertNull(PubkyPublicKeyFormat.normalized(prefixedKey.take(length)), "$length")
+        }
     }
 
     @Test

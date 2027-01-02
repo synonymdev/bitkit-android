@@ -33,8 +33,8 @@ object PubkyPublicKeyFormat {
         // Longer input is no key, never a key with extra text cut off.
         if (input.trim().length > maximumInputLength) return null
         val trimmed = bounded(input)
-        // At any length, or a prefixed key cut to the length of a bare one reads as another key.
-        val rawKey = trimmed.removePrefix(pubkyPrefix)
+        // The length tells the prefix, as a bare key can start with the same letters.
+        val rawKey = if (trimmed.length == maximumInputLength) trimmed.removePrefix(pubkyPrefix) else trimmed
         if (rawKey.length != rawKeyLength || rawKey.any { it !in zBase32Alphabet }) return null
         return pubkyPrefix + rawKey
     }
