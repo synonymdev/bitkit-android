@@ -464,6 +464,23 @@ class CacheStoreTest : BaseUnitTest() {
         assertEquals(setOf("h"), store.data.first().ldkUncertainSends, "A later invoice's send")
     }
 
+    @Test
+    fun `a node's send made again after the one before was over comes back from the backup`() = test {
+        val longAgo = NOW - UNLISTED_SEND_SETTLE_SECS
+        val store = expiringStore()
+        store.addLdkUncertainSend("h", longAgo, failedBefore = null)
+        store.trimLacking(emptySet(), outlook(SENT_HEIGHT))
+        store.trimLacking(emptySet(), outlook(SENT_HEIGHT + LDK_SEND_SETTLE_BLOCKS + 1))
+        assertEquals(mapOf("h" to longAgo), store.data.first().ldkOverSends)
+
+        store.addLdkUncertainSend("H", longAgo, failedBefore = null)
+        val backedUp = store.data.first().withoutDeviceOnlyFields()
+        store.removeLdkSendHash("h")
+        store.update { it.withUncertainSendsOf(backedUp) }
+
+        assertEquals(setOf("h"), store.data.first().ldkUncertainSends)
+    }
+
     private fun outlook(height: Long) = LdkSendOutlook(height, openHashes = emptySet(), hasUnnamed = false)
 
     /** A listing without the node's send "h", or with only an earlier one's failure where it is [listed]. */

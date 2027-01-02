@@ -412,6 +412,7 @@ class CacheStore internal constructor(
                 ldkUncertainSends = it.ldkUncertainSends + hash,
                 ldkFailedBeforeUncertain = if (failedBefore == null) others else others + (hash to failedBefore),
                 ldkUnlistedSinceHeights = it.ldkUnlistedSinceHeights - hash,
+                ldkOverSends = it.ldkOverSends - hash,
                 ldkFailedSends = it.ldkFailedSends - hash,
             )
         }
@@ -850,8 +851,9 @@ data class AppCacheData(
     val ldkUnlistedSinceHeights: Map<String, Long> = mapOf(),
     /**
      * The invoice expiry in epoch seconds of each of the [ldkUncertainSends] that ended here because nothing can move
-     * it anymore, by hash, so another phone's copy that still holds it doesn't start its wait again. Written only when
-     * there are any, as the backup leaves them out: each phone judges this by its own node.
+     * it anymore, by hash, so another phone's copy that still holds it doesn't start its wait again. One sent again
+     * is no longer over. Written only when there are any, as the backup leaves them out: each phone judges this by its
+     * own node.
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val ldkOverSends: Map<String, Long> = mapOf(),
