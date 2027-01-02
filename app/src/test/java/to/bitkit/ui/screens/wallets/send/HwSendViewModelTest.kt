@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.TrezorException
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Before
 import org.junit.Test
@@ -51,6 +53,7 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.services.ActivityService
 import to.bitkit.services.CoreService
+import to.bitkit.services.HardwarePaymentOwnership
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -77,6 +80,7 @@ class HwSendViewModelTest : BaseUnitTest() {
     private val activityService = mock<ActivityService>()
     private val activityRepo = mock<ActivityRepo>()
     private val keychain = mock<Keychain>()
+    private val hardwarePaymentOwnership = HardwarePaymentOwnership()
     private val retainedEntries = mutableMapOf<String, String>()
 
     private lateinit var hwRetainedSendRepo: HwRetainedSendRepo
@@ -2638,7 +2642,43 @@ class HwSendViewModelTest : BaseUnitTest() {
         coreService = coreService,
         activityRepo = activityRepo,
         hwRetainedSendRepo = hwRetainedSendRepo,
+        hardwarePaymentOwnership = hardwarePaymentOwnership,
     )
+
+    @Test
+    fun `a wallet signs no other payment, also from another screen, until a cancelled one has ended`() = test {
+        whenever(context.getString(any())).thenReturn("message")
+        val fixture = stubSuccessfulPayment()
+        whenever(hwWalletRepo.disconnectStaleSession(any())).thenReturn(Result.success(Unit))
+        whenever(hwWalletRepo.needsPassphrase(OTHER_WALLET_ID)).thenReturn(true)
+        val device = CompletableDeferred<Unit>()
+        whenever(hwWalletRepo.signFunding(WALLET_ID, fixture.funding)).doSuspendableAnswer {
+            withContext(NonCancellable) { device.await() }
+            Result.success(fixture.signedTx)
+        }
+        val other = newViewModel()
+        sut.signAndBroadcast(request())
+        runCurrent()
+        sut.cancel()
+
+        for (viewModel in listOf(sut, other)) {
+            viewModel.signAndBroadcast(request())
+            runCurrent()
+            assertFalse(viewModel.uiState.value.isSigning)
+        }
+        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
+        other.signAndBroadcast(request().copy(walletId = OTHER_WALLET_ID))
+        runCurrent()
+        assertTrue(other.uiState.value.isPassphraseRequired, "Another wallet can pay")
+
+        device.complete(Unit)
+        advanceUntilIdle()
+        verify(hwWalletRepo, never()).broadcastFunding(fixture.signedTx)
+
+        other.signAndBroadcast(request())
+        advanceUntilIdle()
+        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx)
+    }
 
     @Test
     fun `a changed fee rebroadcasts the original bytes`() = test {
