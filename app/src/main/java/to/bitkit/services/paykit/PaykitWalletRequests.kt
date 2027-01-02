@@ -107,7 +107,6 @@ import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -596,7 +595,7 @@ class PaykitWalletRequests internal constructor(
     private val uncredited = ConcurrentHashMap<String, UnconfirmedCredit>()
 
     // Only what was answered since the wallet last reconciled counts.
-    private val reconciliations = AtomicInteger()
+    private val reconciliations = MutableStateFlow(0)
 
     // Conflated: a signal sent while one waits for a collector busy reloading is folded into it, never lost.
     private val _changes = MutableSharedFlow<Unit>(
@@ -3856,11 +3855,17 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Makes the push [call] of [wallet]. Paykit reads the feed by itself in it only as long as it owes a first read, as
-     * after a restore. Without one nothing under an Allowance waits while the relay is asked.
+     * after a restore. Without one nothing under an Allowance waits while the relay is asked, so what can wait for it
+     * comes after [awaitReconciled].
      */
     suspend fun <T> callingPush(wallet: NativeWallet, call: suspend () -> T): T {
         val owesRead = runSuspendCatching { wallet.restoreState().reconciling }.getOrDefault(true)
         return if (owesRead) editingRecord(wallet, call) else call()
+    }
+
+    /** Returns once Paykit owes no first read of [wallet] any more, or can't say so. */
+    suspend fun awaitReconciled(wallet: NativeWallet) {
+        reconciliations.first { runSuspendCatching { !wallet.restoreState().reconciling }.getOrDefault(true) }
     }
 
     private suspend fun <T> reading(
@@ -4223,7 +4228,7 @@ class PaykitWalletRequests internal constructor(
         var isChanged = follow(records, wallet, decided)
         var isStale = false
         // Both from before the asks, as either can change while one is under way.
-        val reconciliation = reconciliations.get()
+        val reconciliation = reconciliations.value
         val isReadWhole = wasLastReadWhole(wallet)
         records.filter { it.status == PayeeStatus.PROOF_RECEIVED && !it.recurring && it.requestHash != null }
             .filterNot { isLeftUnconfirmed(it.record, it.creditState(), wallet) }
@@ -4281,7 +4286,7 @@ class PaykitWalletRequests internal constructor(
 
     private fun isLeftUnconfirmed(record: ByteArray, state: List<Any?>, wallet: NativeWallet): Boolean {
         val left = unconfirmedCredits[record.toHex()] ?: return false
-        return left.wallet.get() === wallet && left.state == state && left.reconciliation == reconciliations.get()
+        return left.wallet.get() === wallet && left.state == state && left.reconciliation == reconciliations.value
     }
 
     // These answers show the payment as received but unconfirmed and ask nothing (host guide, "Crediting a payment
@@ -4301,7 +4306,7 @@ class PaykitWalletRequests internal constructor(
 
     /** Paykit finished reconciling the wallet, which can lift maybe_credited: each credit is asked about once more. */
     fun onReconciled() {
-        reconciliations.incrementAndGet()
+        reconciliations.update { it + 1 }
     }
 
     /**

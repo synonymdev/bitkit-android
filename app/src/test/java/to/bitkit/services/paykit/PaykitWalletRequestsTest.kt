@@ -1415,6 +1415,25 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `what waits for the first read Paykit owes goes on once the wallet reconciled, or when it can't say so`() =
+        runTest {
+            whenever(wallet.restoreState()).thenReturn(WalletRestoreState(true, cursor = null, alarm = null))
+            val waiting = launch { sut.awaitReconciled(wallet) }
+            runCurrent()
+            sut.onReconciled()
+            runCurrent()
+            assertTrue(waiting.isActive)
+
+            whenever(wallet.restoreState()).thenReturn(WalletRestoreState(false, cursor = null, alarm = null))
+            sut.onReconciled()
+            runCurrent()
+            assertTrue(waiting.isCompleted)
+
+            whenever(wallet.restoreState()).thenAnswer { throw WalletException.Closed() }
+            sut.awaitReconciled(wallet)
+        }
+
+    @Test
     fun `no second allowance goes out for one that may be on its way until a read since then is whole`() = runTest {
         val offline = WalletException.RetryLater(failure("transport_no_answer"))
         val unclear = WalletException.OutcomeUnknown(keptFailure())
