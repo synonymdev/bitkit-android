@@ -670,6 +670,7 @@ class QuickPayRepo @Inject constructor(
                 removeOpLocked(current)
                 return@withLock false
             }
+            current.sparkMark = lightningRepo.sparkSendMark()
             current.dispatched = true
             true
         }
@@ -995,7 +996,7 @@ class QuickPayRepo @Inject constructor(
         }
 
         // Another send's payment doesn't count against the limit, while the screen still shows how it ended.
-        val isUncounted = success && op?.refusedAsDuplicate == true
+        val isUncounted = success && op != null && isPaidByEarlierSend(op)
         if (isUncounted) spend.release(record.invoicePaymentHash) else spend.settle(keys, success)
 
         val kind = if (isUncounted) {
@@ -1029,6 +1030,10 @@ class QuickPayRepo @Inject constructor(
             requestId = op?.requestId,
         )
     }
+
+    /** Whether another send paid the invoice of [op]: the node refused it as a repeat, or Spark was never given it. */
+    private fun isPaidByEarlierSend(op: InFlightOp): Boolean = op.refusedAsDuplicate ||
+        op.sparkMark?.let { lightningRepo.isPaidByEarlierSparkSend(op.invoiceHash, it) } == true
 
     /**
      * The payment that settles [record], as paid once Spark told so and else as [rows] have it. Asked after [rows] were
@@ -1303,6 +1308,8 @@ class QuickPayRepo @Inject constructor(
         var paymentId: String?,
         var rejection: QuickPayRejection? = null,
         var refusedAsDuplicate: Boolean = false,
+        /** The [LightningRepo.sparkSendMark] as it was authorized, null for one this launch didn't send. */
+        var sparkMark: Long? = null,
         /** Whether a failure was told while the payment could still go through, with its [failureReason]. */
         var isFailureTold: Boolean = false,
         var failureReason: PaymentFailureReason? = null,

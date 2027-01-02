@@ -4321,6 +4321,7 @@ class LightningRepoTest : BaseUnitTest() {
         spark.start(0).getOrThrow()
         runCurrent()
 
+        val mark = sut.sparkSendMark()
         val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) {
             onWrite = {
                 sparkEvents.emit(SparkEvent(SdkEvent.PaymentSucceeded(paid), recovery.currentGeneration()))
@@ -4331,6 +4332,7 @@ class LightningRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertTrue(spark.isToldPaid("bolt11"), "The earlier try wasn't paid before the last check")
+        assertTrue(sut.isPaidByEarlierSparkSend("bolt11", mark))
         assertEquals("bolt11", payment.getOrNull())
         assertTrue(sut.isSparkSend("bolt11"), "Spark's send must stay the one that settles it")
         assertIs<Event.PaymentSuccessful>(sut.settledSparkSendEvent("bolt11"))

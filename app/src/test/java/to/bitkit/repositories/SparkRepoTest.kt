@@ -10561,7 +10561,7 @@ class SparkRepoTest : BaseUnitTest() {
         authorization.complete(true)
         advanceUntilIdle()
 
-        assertIs<PaymentPendingException>(retry.await().exceptionOrNull(), "A paid invoice reads as failed")
+        assertEquals("hash", retry.await().getOrThrow(), "A paid invoice doesn't read as paid")
         assertTrue(sut.isToldPaid("hash"))
         verify(sparkService, never()).send(any(), anyOrNull())
     }
@@ -10910,6 +10910,50 @@ class SparkRepoTest : BaseUnitTest() {
                 assertFalse("hash" in store.data.first().sparkUncertainSends, case)
                 assertIs<Event.PaymentSuccessful>(events.single(), case)
             }
+        }
+    }
+
+    @Test
+    fun `a retry refused for its key or amount counts as paid once its invoice is known as paid`() = test {
+        var isKeyLost = false
+        whenever(sparkService.sendKey(any(), any())).thenAnswer {
+            check(!isKeyLost) { "Spark is not connected" }
+            "hash-0"
+        }
+        for ((losesKey, isPaid) in listOf(false to false, false to true, true to false, true to true)) {
+            val case = "Loses its key: $losesKey, paid: $isPaid"
+            isKeyLost = false
+            val store = keyedSendStore()
+            val sut = startedForRetry(store)
+            val events = mutableListOf<Event>()
+            backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+            clearInvocations(sparkService)
+            val mark = sut.sendRecordMark()
+            val authorization = CompletableDeferred<Boolean>()
+            val sats = if (losesKey) 100uL else 200uL
+            val retry = async { sut.payInvoice("lnbc1", sats, onBeforeSend = { authorization.await() }) }
+            runCurrent()
+            val paid = sentPayment(fees = 0).copy(id = "hash-0")
+            if (isPaid) whenever(sparkService.listPayments()).thenReturn(listOf(paid))
+            val status = if (isPaid) PaymentStatus.COMPLETED else PaymentStatus.PENDING
+            assertEquals(status, sut.lightningSendStatuses()?.get("hash")?.status, case)
+            isKeyLost = losesKey
+            authorization.complete(true)
+            runCurrent()
+
+            val result = retry.await()
+            if (isPaid) {
+                assertEquals("hash", result.getOrNull(), case)
+                assertIs<Event.PaymentSuccessful>(events.single(), case)
+            } else {
+                assertIs<SparkError.SendRefused>(result.exceptionOrNull(), case)
+                assertEquals(emptyList(), events, case)
+            }
+            verify(sparkService, never()).send(any(), anyOrNull())
+            assertEquals(!isPaid, sut.holdsSend("hash"), case)
+            assertEquals(!isPaid, "hash" in store.data.first().sparkUncertainSends, case)
+            assertEquals(100uL, store.data.first().sparkSendAttempts["hash"]?.amountSats, case)
+            assertEquals(isPaid, sut.isPaidByEarlierSend("hash", mark), case)
         }
     }
 
@@ -11269,6 +11313,81 @@ class SparkRepoTest : BaseUnitTest() {
                 }
                 collecting.cancel()
             }
+        }
+    }
+
+    @Test
+    fun `a success tells whether an earlier send paid the invoice or the one just authorized`() = test {
+        for (ending in listOf("stopped", "skipped", "sent")) {
+            val sparkEvents = ownSparkEvents()
+            val sut = startedForRetry(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+            val own = sentPayment(fees = 0).copy(id = "hash-0")
+            val sent = CompletableDeferred<Payment>()
+            whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer { sent.await() }
+            clearInvocations(sparkService)
+            var mark: Long? = null
+            val isEarlier = mutableListOf<Boolean>()
+            val collecting = backgroundScope.launch {
+                sut.nodeEvents.collect { isEarlier += sut.isPaidByEarlierSend("hash", assertNotNull(mark)) }
+            }
+            val lastCheck = CompletableDeferred<Boolean>()
+            val sending = async {
+                sut.payInvoice(
+                    "lnbc1",
+                    100uL,
+                    onBeforeSend = {
+                        val isFirst = mark == null
+                        if (isFirst) mark = sut.sendRecordMark()
+                        isFirst || lastCheck.await()
+                    },
+                )
+            }
+            runCurrent()
+            if (ending == "sent") lastCheck.complete(true)
+            runCurrent()
+            val listed = if (ending == "sent") own else own.copy(id = "random-id")
+            whenever(sparkService.listPayments()).thenReturn(listOf(listed))
+            sparkEvents.emit(SdkEvent.Synced)
+            runCurrent()
+            lastCheck.complete(ending == "skipped")
+            sent.complete(own)
+            advanceUntilIdle()
+
+            assertEquals("hash", sending.await().getOrNull(), ending)
+            assertEquals(listOf(ending != "sent"), isEarlier, ending)
+            verify(sparkService, times(if (ending == "sent") 1 else 0)).send(any(), anyOrNull())
+            collecting.cancel()
+        }
+    }
+
+    @Test
+    fun `a paid send tells and saves the fee and preimage that its own answer lacks`() = test {
+        val full = sentPayment(fees = 2).copy(id = "hash-0")
+        val details = assertIs<PaymentDetails.Lightning>(full.details)
+        val noPreimage = details.copy(htlcDetails = details.htlcDetails.copy(preimage = null))
+        val sut = startedForRetry(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        val sent = CompletableDeferred<Payment>()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer { sent.await() }
+        val sending = async { sut.payInvoice("lnbc1", 100uL) }
+        runCurrent()
+        whenever(sparkService.listPayments()).thenReturn(listOf(full))
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        assertTrue(sut.isToldPaid("hash"))
+        clearInvocations(activityRepo)
+
+        sent.complete(full.copy(fees = BigInteger.ZERO, details = noPreimage))
+        advanceUntilIdle()
+
+        assertEquals("hash", sending.await().getOrNull())
+        assertEquals(listOf<Event>(Event.PaymentSuccessful("hash", "hash", "preimage", 2_000uL)), events)
+        val saved = argumentCaptor<Activity>()
+        verifyBlocking(activityRepo, atLeastOnce()) { upsertActivity(saved.capture()) }
+        for (activity in saved.allValues) {
+            val row = assertIs<Activity.Lightning>(activity).v1
+            assertEquals(2uL to "preimage", row.fee to row.preimage)
         }
     }
 

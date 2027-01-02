@@ -247,6 +247,9 @@ class SparkRepo @Inject constructor(
     private val sendRecords = AtomicLong()
     private val sendRecordedAt = ConcurrentHashMap<String, Long>()
 
+    /** The [sendRecordedAt] of the latest send of a payment hash that was handed to Spark, not stopped before. */
+    private val sendSubmittedAt = ConcurrentHashMap<String, Long>()
+
     /** The [sendRecords] as Spark answered that no send of a payment hash is open, until it is asked for it again. */
     private val toldUnsentAt = ConcurrentHashMap<String, Long>()
 
@@ -1058,18 +1061,25 @@ class SparkRepo @Inject constructor(
                 // keeps the latest attempt's key, so Spark returns that attempt's payment instead of paying again, and
                 // moves past each attempt Spark's list shows failed, as a failed key can't send again.
                 // The key's secret comes with Spark's connection, so a send that lost it is refused before it goes.
-                val (attempt, attemptId) = runSuspendCatching {
+                val key = runSuspendCatching {
                     nextSendAttempt(paymentHash, local).let { it to sparkService.sendKey(paymentHash, it) }
-                }.getOrElse { throw SparkError.SendRefused("Spark is not connected", it) }
+                }
                 val previousAttempt = cacheStore.data.first().sparkSendAttempts[paymentHash.lowercase()]
-                val isReusedKey = previousAttempt?.attempt == attempt
                 val wasHeld = sendHold(paymentHash.lowercase()) != null
+                // Before the key or the amount is refused: an earlier attempt can be paid by now, also at another
+                // amount, which then is this retry's result too.
+                paidSend(paymentHash, walletGeneration)?.let {
+                    settleSentResult(paymentHash, it, wasHeld, walletGeneration)
+                    return@runSuspendCatching alreadyPaid(paymentHash, walletGeneration)
+                }
+                val (attempt, attemptId) = key.getOrElse { throw SparkError.SendRefused("Spark is not connected", it) }
+                val isReusedKey = previousAttempt?.attempt == attempt
                 // A held send whose attempt Spark lists failed is settled by the next listing, and a send after that
                 // goes through the restore checks above, as a new key's send must. Once the hold ended, it waits too.
                 if (isKeyedRetry && !(isReusedKey && wasHeld)) throw PaymentPendingException(paymentHash)
                 // Spark returns the earlier attempt's payment for its key, so a retry at another amount is refused.
                 val sendSats = sendAmountSats(amountSats, invoice)
-                if (isReusedKey) ensureKeptAmount(previousAttempt, sendSats)
+                ensureKeptAmount(previousAttempt?.takeIf { isReusedKey }, sendSats)
 
                 // A send refused before anything went out is taken as not having used its key, so a retry refuses the
                 // same way. The hold of an earlier attempt under the same key stays, as it may have committed a
@@ -1263,10 +1273,12 @@ class SparkRepo @Inject constructor(
             cacheStore.removeSparkUncertainSend(paymentHash)
         }
         if ((wasHeld || wasToldPaid) && claimReport(payment.id, walletGeneration)) {
+            // Its answer can lack the fee or the preimage that Spark told before.
+            val told = if (isPaid) payment.asTold(paymentHash, walletGeneration) else payment
             bestEffort("save the outcome of Spark send '$paymentHash'") {
-                recordActivity(payment, walletGeneration, isOwnAttempt = true)
+                recordActivity(told, walletGeneration, isOwnAttempt = true)
             }
-            report(payment.toNodeEvent() ?: toldSuccess(paymentHash), walletGeneration)
+            report(told.toNodeEvent() ?: toldSuccess(paymentHash), walletGeneration)
         }
         // Spark's failure event during its send call was left to this result, so the result reports it.
         if (isFailed) {
@@ -1325,6 +1337,10 @@ class SparkRepo @Inject constructor(
         ?.takeIf { it.walletGeneration == walletGeneration && connectionRecovery.isCurrentGeneration(walletGeneration) }
         ?.payment
 
+    /** This paid send of [paymentHash] with all that Spark told of it, as [notePaid] keeps it. */
+    private fun Payment.asTold(paymentHash: String, walletGeneration: Long?): Payment =
+        paidSend(paymentHash, walletGeneration)?.takeIf { it.id == id } ?: this
+
     /**
      * How a send of [paymentHash] by the wallet of [walletGeneration] ends without going out, as Spark told the invoice
      * as paid; null when it didn't. Once the next wallet paid it, this send stays pending, as that isn't its outcome.
@@ -1370,6 +1386,7 @@ class SparkRepo @Inject constructor(
         onBeforeSend: suspend () -> Boolean,
     ): Result<Payment> {
         paidInstead(paymentHash, walletGeneration)?.let { return it }
+        sendRecordedAt[paymentHash.lowercase()]?.let { sendSubmittedAt[paymentHash.lowercase()] = it }
         var result = runSuspendCatching { sparkService.send(prepared, attemptId) }
         val canRetry = {
             runCatching {
@@ -3904,6 +3921,13 @@ class SparkRepo @Inject constructor(
         paymentHash != null && (sendRecordedAt[paymentHash.lowercase()] ?: 0L) > records
 
     /**
+     * Whether Spark told [paymentHash] as paid while no send recorded after [sendRecordMark] read [records] was handed
+     * to it, so an earlier send paid it.
+     */
+    fun isPaidByEarlierSend(paymentHash: String, records: Long): Boolean =
+        isToldPaid(paymentHash) && (sendSubmittedAt[paymentHash.lowercase()] ?: 0L) <= records
+
+    /**
      * Spark's started sends whose invoice is unexpired. A sync can still resume one Spark committed but lists no row
      * for, also after a restart, so it is pending until its invoice expires, the rule `trySettleUncertainSend` holds.
      */
@@ -4198,7 +4222,7 @@ class SparkRepo @Inject constructor(
             val hash = payment.sendHash(PaymentStatus.COMPLETED) ?: return@map payment
             paidIds += payment.id
             notePaidWithoutEvent(hash, payment, walletGeneration)
-            paidSend(hash, walletGeneration)?.takeIf { it.id == payment.id } ?: payment
+            payment.asTold(hash, walletGeneration)
         }
         val unlisted = toldPaid.keys.mapNotNull { paidSend(it, walletGeneration) }.filter { it.id !in paidIds }
         if (unlisted.isEmpty()) return listed

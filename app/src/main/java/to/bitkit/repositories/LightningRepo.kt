@@ -2794,7 +2794,7 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    /** Spark's count of sends, read before [earlierSend] for [hasSparkSendSince]. */
+    /** Spark's count of sends, read before [earlierSend] for [hasSparkSendSince], or for [isPaidByEarlierSparkSend]. */
     fun sparkSendMark(): Long = sparkRepo.sendRecordMark()
 
     /** Whether Spark is sending [paymentHash], or began to since [sparkSendMark] read [mark], as after its answer. */
@@ -3073,6 +3073,10 @@ class LightningRepo @Inject constructor(
 
     /** The sats, without the fee, that the send of [paymentHash] sent if Spark told it as paid in this launch. */
     fun toldSparkSats(paymentHash: String): ULong? = sparkRepo.toldPaidSats(paymentHash)
+
+    /** Whether Spark told [paymentHash] as paid while the send authorized at [mark] was never handed to it. */
+    fun isPaidByEarlierSparkSend(paymentHash: String, mark: Long): Boolean =
+        sparkRepo.isPaidByEarlierSend(paymentHash, mark)
 
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
