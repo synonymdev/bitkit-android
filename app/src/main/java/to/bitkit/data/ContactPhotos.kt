@@ -20,7 +20,6 @@ import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.ensureSetupForUpload
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.models.BackupCategory
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.io.File
@@ -62,10 +61,9 @@ class ContactPhotos @Inject constructor(
     }
 
     /**
-     * Uploads the photos the backup lacks and deletes those no edit uses any more, here and there. The backup of the
-     * edits calls it once they are stored, on every phone. So a listed photo has its edit there already, and one that
-     * neither the edits here nor those stored use is unused. Another phone can store an edit with such a photo just
-     * before it goes, and then finds it still listed, so the stored edits are read again and it is put back.
+     * Uploads the photos the backup lacks and deletes those no edit uses any more here. The backup of the edits calls it
+     * once they are stored. The backup keeps every photo: a later edit from another phone may still use one, and nothing
+     * here can tell.
      */
     suspend fun backUp() = withContext(ioDispatcher) {
         val used = mutex.withLock {
@@ -73,49 +71,14 @@ class ContactPhotos @Inject constructor(
                 directory.listFiles().orEmpty().filter { it.name !in used }.forEach { it.delete() }
             }
         }
-        if (used == pubkyStore.data.first().contactPhotosInBackup) return@withContext
+        if (pubkyStore.data.first().contactPhotosInBackup.containsAll(used)) return@withContext
 
         vssBackupClient.ensureSetupForUpload()
-        // A backup that fails after this may have stored a photo already.
-        pubkyStore.update { it.copy(contactPhotosInBackup = UNKNOWN) }
-        val stored = vssBackupClient.listKeys().getOrThrow().map { it.key }.filter { it.startsWith(PREFIX) }.toSet()
+        val stored = vssBackupClient.listKeys().getOrThrow().map { it.key }.toSet()
         (used - stored).forEach { reference ->
             file(reference)?.let { vssBackupClient.putObject(reference, it).getOrThrow() }
         }
-        val unused = stored - used
-        if (unused.isNotEmpty()) {
-            storedReferences()?.let { deleteUnused(unused - it) }
-        }
         pubkyStore.update { it.copy(contactPhotosInBackup = used) }
-    }
-
-    private suspend fun deleteUnused(unused: Set<String>) {
-        if (unused.isEmpty()) return
-        val photos = unused.associateWith { vssBackupClient.getObject(it).getOrThrow()?.value }
-        unused.forEach { vssBackupClient.deleteObject(it).getOrThrow() }
-        val usedSince = storedReferences().orEmpty()
-        photos.forEach { (reference, photo) ->
-            if (reference in usedSince && photo?.isIntact(reference) == true) {
-                vssBackupClient.putObject(reference, photo).getOrThrow()
-            }
-        }
-    }
-
-    /** The photos the stored edits use; null without stored edits. */
-    private suspend fun storedReferences(): Set<String>? =
-        vssBackupClient.getObject(BackupCategory.METADATA.name).getOrThrow()?.value
-            ?.let { referencesIn(it.decodeToString()) }
-
-    /**
-     * Has the next backup look at the stored photos again, once the edits of the [stored] copy were restored or merged:
-     * a photo of theirs may be unused here by then, and before it saw a later edit here, the other phone may have
-     * deleted the photo the edit uses. Without a photo there and here, there is nothing to look for.
-     */
-    suspend fun checkAgain(stored: ByteArray) {
-        val hasPhotos = referencesIn(stored.decodeToString()).isNotEmpty()
-        pubkyStore.update {
-            if (hasPhotos || it.contactPhotosInBackup.isNotEmpty()) it.copy(contactPhotosInBackup = UNKNOWN) else it
-        }
     }
 
     /** For the wallet wipe, once the edits are gone. The backup keeps its photos with the rest of it, for a restore. */
@@ -148,15 +111,10 @@ class ContactPhotos @Inject constructor(
         private const val PREFIX = "contact-photo:"
         private val REFERENCE = Regex("$PREFIX[0-9a-f]{64}")
 
-        /** Equals no edits' photos, so the next backup looks at the stored ones. */
-        private val UNKNOWN = setOf("")
-
         /** Well above the photos the iPhone app makes. */
         const val MAX_BYTES = 262_144
 
         fun isReference(uri: String): Boolean = REFERENCE.matches(uri)
-
-        private fun referencesIn(edits: String): Set<String> = REFERENCE.findAll(edits).map { it.value }.toSet()
     }
 }
 

@@ -94,7 +94,7 @@ data class PubkyStoreData(
      * its access would be ended again at every start.
      */
     val disconnectedApps: Map<String, Set<String>> = emptyMap(),
-    /** The photos the contacts' edits used when [ContactPhotos] last brought the backup in line with them. */
+    /** The photos the contacts' edits used when [ContactPhotos] last uploaded what the backup lacked. */
     val contactPhotosInBackup: Set<String> = emptySet(),
 ) {
     /** What stays once the identity signed out, as [PubkyStore.reset] tells. */
