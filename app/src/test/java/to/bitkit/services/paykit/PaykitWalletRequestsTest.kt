@@ -47,8 +47,8 @@ import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
-import com.synonym.paykit.WalletPause
 import com.synonym.paykit.WalletNotice
+import com.synonym.paykit.WalletPause
 import com.synonym.paykit.WalletReceiveReport
 import com.synonym.paykit.WalletRestoreState
 import dagger.Lazy
