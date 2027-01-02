@@ -126,7 +126,10 @@ data class PaykitIncomingRequest(
     val sharedEndpoints: List<String>? = null,
     /** Paykit pays nothing of it, as its record contradicts itself. A subscription's counts once the user accepted. */
     val isContradictory: Boolean = false,
-    /** What a request being paid was until then, which it is again when Paykit was never told to pay it. */
+    /**
+     * What a request being paid was until then, which it is again when Paykit was never told to pay it. Declined once
+     * the user dismissed it meanwhile.
+     */
     val statusBeforePayment: Status? = null,
     /** Its payment reference as Paykit has it, which [note] doesn't always say; null where that isn't known. */
     val paymentReference: String? = null,
@@ -171,6 +174,9 @@ data class PaykitIncomingRequest(
             if (!isPeriod(key) || !isOf(key, key(request.id))) return null
             return periodStartsAt(key)?.let { PaykitBillingPeriods.at(request.recurrence, it) }
         }
+
+        /** The key of the request that [key] names, or names a Billing Period of. */
+        fun requestKey(key: String): String = key.substringBefore(PERIOD_SEPARATOR)
 
         /** When the Billing Period that [key] names starts, null for a request's key. */
         fun periodStartsAt(key: String): ULong? = key.substringAfter(PERIOD_SEPARATOR, "").toULongOrNull()
@@ -430,9 +436,16 @@ data class PaykitIncomingRequest(
         return copy(status = if (isOutOfDate) Status.PAYABLE else status, mayBeBehind = !hadExpired)
     }
 
-    /** A one-time request as it is while Paykit keeps its decline, unless it is over or a payment may have gone out. */
+    /**
+     * A one-time request as it is while Paykit keeps its decline, unless it is over or a payment may have gone out. One
+     * being paid is declined when that payment is never made.
+     */
     fun declined(): PaykitIncomingRequest =
-        if (isOpen) copy(status = Status.DECLINED, isEndKept = true) else this
+        if (isOpen) {
+            copy(status = Status.DECLINED, isEndKept = true)
+        } else {
+            copy(statusBeforePayment = statusBeforePayment?.let { Status.DECLINED })
+        }
 
     /** Whether it can't be paid any more, or not by this wallet. */
     val isOver: Boolean

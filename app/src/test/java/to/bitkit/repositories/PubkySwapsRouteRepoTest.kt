@@ -14,6 +14,7 @@ import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -29,7 +30,9 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
@@ -50,11 +53,14 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.WipeDrainTimeout
 import to.bitkit.models.PubkyProfile
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.GivenAddressFixture
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -72,6 +78,10 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         /** The Kotlin facade holding bitkit-core's top-level functions, which Kotlin sources cannot name. */
         private val CORE: Class<*> = Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")
     }
+
+    /** A swap polls until it ends, so one a failing test leaves behind would keep the whole run from ending. */
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(60)
 
     private val keychain = mock<Keychain>()
     private val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
@@ -811,6 +821,135 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
             assertEquals(callsAtWipe, calls)
             assertTrue(caller.isCompleted)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a wipe waits for the step bitkit-core still runs for a stopped swap`() = test {
+        mockStatic(CORE).use { core ->
+            val step = CompletableDeferred<Unit>()
+            var hasEnded = false
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }.doSuspendableAnswer {
+                step.await()
+                hasEnded = true
+                status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID))
+            }
+            val caller = launch { sut.awaitClaim(SWAP_ID) }
+            runCurrent()
+            sut.resetForWipe()
+            runCurrent()
+            assertTrue(caller.isCompleted)
+
+            val wait = launch { sut.awaitStoppedWork() }
+            runCurrent()
+            assertFalse(wait.isCompleted)
+            step.complete(Unit)
+            runCurrent()
+
+            assertTrue(hasEnded, "The claim isn't cut short")
+            assertTrue(wait.isCompleted)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a wipe fails once a step bitkit-core runs takes too long`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .doSuspendableAnswer { awaitCancellation() }
+            launch { sut.awaitClaim(SWAP_ID) }
+            runCurrent()
+            sut.resetForWipe()
+
+            assertFailsWith<WipeDrainTimeout> { sut.awaitStoppedWork() }
+        }
+    }
+
+    @Test
+    fun `a swap call whose secrets were read as the wipe began never starts, and the next wallet's does`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenAnswer {
+                sut.resetForWipe()
+                null
+            }
+
+            val claim = sut.claimTxid(SWAP_ID)
+
+            assertIs<PubkySwapWalletWipedException>(claim.exceptionOrNull())
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+            // The refused call holds up no wipe.
+            sut.awaitStoppedWork()
+
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenReturn(null)
+            assertEquals(Result.success(CLAIM_TXID), sut.claimTxid(SWAP_ID))
+        }
+    }
+
+    @Test
+    fun `a wipe beginning as a swap call is admitted neither starts it nor waits for it`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            var hasSecrets = false
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenAnswer {
+                hasSecrets = true
+                null
+            }
+            var drain: Job? = null
+            whenever(keychain.loadWipePending()).thenAnswer {
+                if (hasSecrets) {
+                    sut.resetForWipe()
+                    drain = launch { sut.awaitStoppedWork() }
+                }
+                null
+            }
+
+            val claim = sut.claimTxid(SWAP_ID)
+
+            assertIs<PubkySwapWalletWipedException>(claim.exceptionOrNull())
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+            assertEquals(true, drain?.isCompleted)
+        }
+    }
+
+    @Test
+    fun `a swap call that read the erased wallet's secrets never starts once the wipe ended`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            var pendingWipe: String? = "intent"
+            whenever(keychain.loadWipePending()).thenAnswer { pendingWipe }
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenAnswer {
+                pendingWipe = null
+                null
+            }
+            sut.resetForWipe()
+
+            assertIs<PubkySwapWalletWipedException>(sut.claimTxid(SWAP_ID).exceptionOrNull())
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+        }
+    }
+
+    @Test
+    fun `no swap call starts while a wipe is pending`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            core.`when`<Any> { runBlocking { pubkySwapsCommitRoute(any(), any(), any(), anyOrNull()) } }
+                .thenReturn(swapPayment())
+            whenever(keychain.loadWipePending()).thenReturn("intent")
+            sut.resetForWipe()
+
+            assertIs<PubkySwapWalletWipedException>(sut.claimTxid(SWAP_ID).exceptionOrNull())
+            assertIs<PubkySwapWalletWipedException>(sut.commit("quote").exceptionOrNull())
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+            core.verify({ runBlocking { pubkySwapsCommitRoute(any(), any(), any(), anyOrNull()) } }, never())
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
         }
     }
 

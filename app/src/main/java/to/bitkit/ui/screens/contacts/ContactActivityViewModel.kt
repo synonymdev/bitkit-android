@@ -131,7 +131,7 @@ class ContactActivityViewModel @Inject constructor(
     }
 
     private fun List<PubkyProfile>.matchingContact(): PubkyProfile? {
-        val normalizedKey = PubkyPublicKeyFormat.normalized(publicKey) ?: publicKey
+        val normalizedKey = PubkyPublicKeyFormat.normalizedStored(publicKey) ?: publicKey
         return firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, normalizedKey) }
     }
 }

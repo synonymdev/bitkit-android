@@ -18,6 +18,14 @@ class SharedPubkyContractTest {
     }
 
     @Test
+    fun `isValidSecret accepts the secret of a pubky that starts with the letters of the prefix`() {
+        val pubky = "pubky" + "b".repeat(46) + "y"
+
+        assertTrue(SharedPubkyContract.isValidSecret(SECRET_KEY_HEX, pubky) { pubky })
+        assertTrue(SharedPubkyContract.isValidSecret(SECRET_KEY_HEX, "pubky$pubky") { pubky })
+    }
+
+    @Test
     fun `isValidSecret rejects a malformed secret`() {
         assertFalse(SharedPubkyContract.isValidSecret(SECRET_KEY_HEX.drop(2), PUBKY) { PUBKY })
         assertFalse(SharedPubkyContract.isValidSecret(SECRET_KEY_HEX.uppercase(), PUBKY) { PUBKY })
