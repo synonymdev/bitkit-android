@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
+import org.lightningdevkit.ldknode.NodeException
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -40,6 +41,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.components.KEY_DELETE
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
+import to.bitkit.utils.LdkError
 import to.bitkit.viewmodels.OnchainFeeUi
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
@@ -450,6 +452,18 @@ class SendFeeViewModelTest : BaseUnitTest() {
 
         // Max fee = min(50k, 10k) = 10k, which is 10 sats per byte by the placeholder
         assertCustomRate(createSendUiState(amount = 90_000uL), rate = "20", fee = "", isAccepted = true)
+    }
+
+    @Test
+    fun `a custom rate of savings isn't accepted when the node can't cover the lowest rate`() = test {
+        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any()))
+            .thenReturn(Result.failure(LdkError(NodeException.InsufficientFunds("insufficient funds"))))
+        sut.init(createSendUiState(amount = 90_000uL))
+        sut.onKeyPress("9")
+
+        sut.validateCustomFee()
+
+        assertEquals(false, sut.uiState.value.shouldContinue)
     }
 
     @Test

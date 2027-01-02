@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.lightningdevkit.ldknode.NodeException
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.getSatsPerVByteFor
@@ -36,6 +37,7 @@ import to.bitkit.repositories.OnchainRecoveryFeeRate
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.ui.components.KEY_DELETE
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.asNodeException
 import to.bitkit.viewmodels.SendUiState
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
@@ -298,7 +300,10 @@ class SendFeeViewModel @Inject constructor(
                 .onFailure { if (it is HwInsufficientFundsError) return false }
         }
         // What can't pay the lowest rate can't pay this one either
-        val feeFor1SatPerVByte = feeAt(1u).getOrElse { if (it is HwInsufficientFundsError) return false else 0uL }
+        val feeFor1SatPerVByte = feeAt(1u).getOrElse {
+            if (it is HwInsufficientFundsError || it.asNodeException() is NodeException.InsufficientFunds) return false
+            0uL
+        }
         if (feeFor1SatPerVByte == 0uL) return if (satsPerVByte <= MAX_VALUE) null else false
         return satsPerVByte <= (maxFee / feeFor1SatPerVByte).toUInt().coerceAtLeast(1u)
     }
