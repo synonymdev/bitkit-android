@@ -666,8 +666,9 @@ internal fun WalletPage(
     ).add(BigInteger.valueOf(usdtSats ?: 0L)).min(BigInteger.valueOf(Long.MAX_VALUE)).toLong()
     val heightStatusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val pullToRefreshState = rememberPullToRefreshState()
+    // An incoming transfer can show its banner before any transaction appears
     val hasActivity = !latestActivities.isNullOrEmpty() || usdt.transfers.isNotEmpty() ||
-        balances.showsPendingChannelReturn
+        homeUiState.banners.isNotEmpty()
 
     PullToRefreshBox(
         state = pullToRefreshState,
