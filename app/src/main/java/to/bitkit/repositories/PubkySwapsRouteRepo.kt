@@ -15,7 +15,6 @@ import com.synonym.bitkitcore.pubkySwapsRoutePaykitPayment
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -29,6 +28,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -121,7 +121,7 @@ class PubkySwapsRouteRepo @Inject constructor(
     private val dropped = ConcurrentHashMap.newKeySet<String>()
 
     /** The calls in which bitkit-core can write a swap's record. They go on when their caller is cancelled. */
-    private val recordCalls = ConcurrentHashMap.newKeySet<Deferred<*>>()
+    private val recordCalls = ConcurrentHashMap.newKeySet<Job>()
 
     private val isWatchingHolds = AtomicBoolean(false)
 
@@ -592,18 +592,16 @@ class PubkySwapsRouteRepo @Inject constructor(
         }
 
     // [wallet] is the value of [wipes] from before the secrets were read.
-    private suspend fun <T> recording(wallet: Long, call: suspend () -> T): T {
-        val running = scope.async(start = CoroutineStart.LAZY) { call() }
-        recordCalls.add(running)
-        running.invokeOnCompletion { recordCalls.remove(running) }
-        // Only once it is listed: a wipe beginning now waits for the call, and one that began before is seen here.
-        if (wipes.value != wallet || keychain.isWipePendingOrUnreadable()) {
-            running.cancel()
-            throw PubkySwapWalletWipedException()
-        }
-        running.start()
-        return running.await()
-    }
+    // It runs at once on the caller's thread, so a wipe never finds a call listed here that has yet to start.
+    private suspend fun <T> recording(wallet: Long, call: suspend () -> T): T =
+        scope.async(start = CoroutineStart.UNDISPATCHED) {
+            val running = coroutineContext.job
+            recordCalls.add(running)
+            running.invokeOnCompletion { recordCalls.remove(running) }
+            // Only once it is listed: a wipe beginning now waits for the call, and one that began before is seen here.
+            if (wipes.value != wallet || keychain.isWipePendingOrUnreadable()) throw PubkySwapWalletWipedException()
+            call()
+        }.await()
 
     private suspend fun <T> withSecrets(
         block: suspend (mnemonic: String, passphrase: String?, wallet: Long) -> T,

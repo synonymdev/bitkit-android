@@ -870,6 +870,26 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe beginning as a swap call is admitted neither starts it nor waits for it`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            var drain: Job? = null
+            whenever(keychain.loadWipePending()).thenAnswer {
+                sut.resetForWipe()
+                drain = launch { sut.awaitStoppedWork() }
+                null
+            }
+
+            val claim = sut.claimTxid(SWAP_ID)
+
+            assertIs<PubkySwapWalletWipedException>(claim.exceptionOrNull())
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+            assertEquals(true, drain?.isCompleted)
+        }
+    }
+
+    @Test
     fun `no swap call starts while a wipe is pending`() = test {
         mockStatic(CORE).use { core ->
             core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
