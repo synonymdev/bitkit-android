@@ -1707,6 +1707,68 @@ class SparkExitRepoTest : BaseUnitTest() {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun `a start whose wallet is wiped while it reads the send journal holds and lists nothing`() = test {
+        val endedAddress = "bcrt1qendedexit"
+        val ended = SparkExitFixtures.record(Phase.Done).copy(
+            funding = listOf(SparkExitRecord.Funding(index = 5u, address = endedAddress, pubkey = "02ab")),
+        )
+        listOf(savingsSendTo(endedAddress), null).forEach { attempt ->
+            SparkExitStore(File(Env.sparkExitRecordPath(0))).save(ended)
+            val sut = quotedSut(FakeSparkExitRecovering())
+            sut.load().getOrThrow()
+            sut.loadQuote().getOrThrow()
+            val journal = CompletableDeferred<Unit>()
+            whenever(lightning.currentOnchainSendAttempt()).doSuspendableAnswer {
+                journal.await()
+                attempt
+            }
+
+            val start = async { sut.start(fundFromSavings = false) }
+            runCurrent()
+            assertFalse(start.isCompleted, "the start never read the journal")
+            wiped.emit(0)
+            runCurrent()
+            journal.complete(Unit)
+
+            assertIs<SparkExitStartCancelled>(start.await().exceptionOrNull())
+            assertFalse(File(Env.sparkExitEarlierAddressesPath(0)).exists(), "the next wallet lists its address")
+            verify(sparkRepo, never()).holdForExit()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a higher fee paid while the wallet is wiped never changes the next wallet's exit`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(runningRecord())
+        val payment = CompletableDeferred<Unit>()
+        stubFunding {
+            payment.await()
+            Result.success(OnchainSendOutcome.Accepted("bump"))
+        }
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+
+        val bump = async { sut.payHigherFee(SparkExitFeeBumpOption(FeeRate.FAST, 9uL, 6_000uL, 6_400uL)) }
+        runCurrent()
+        assertFalse(bump.isCompleted, "savings never paid")
+        wiped.emit(0)
+        runCurrent()
+        val next = runningRecord().let { it.copy(createdAt = it.createdAt + 1) }
+        store.save(next)
+        sut.load().getOrThrow()
+        payment.complete(Unit)
+        bump.await()
+        sut.onAppBackgrounded()
+
+        val stored = assertNotNull(store.load())
+        assertEquals(next.createdAt, stored.createdAt)
+        assertEquals(2uL, stored.feeRateSatPerVbyte)
+        assertNull(stored.fundingPaymentTxid)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun `a quote that ends after a wipe never reaches the next wallet`() = test {
         val sut = quotedSut(FakeSparkExitRecovering())
         val gate = CompletableDeferred<Unit>()
